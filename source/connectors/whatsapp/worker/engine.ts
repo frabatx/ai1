@@ -1,0 +1,828 @@
+import {createHash} from 'node:crypto';
+import {
+	ALL_WA_PATCH_NAMES,
+	DisconnectReason,
+	generateMessageIDV2,
+	generateWAMessageFromContent,
+	proto,
+	WAMessageStatus,
+	type BaileysEventMap,
+	type WAMessage,
+	type WAMessageKey,
+} from 'baileys';
+import type {MessagePage, Thread, ThreadPage} from '../../../chat/types.js';
+import type {MediaView} from '../../../media/to-send.js';
+import {isOffline} from '../../../utils/error-text.js';
+import {isUntrustedServerError} from '../../secure-connections.js';
+import type {
+	AccountChange,
+	DropCode,
+	EndCode,
+	OutgoingMedia,
+	SavedAccount,
+	WorkerMessage,
+	WorkerMethods,
+} from '../protocol.js';
+import {getRetryDelay} from '../retry-delay.js';
+import {
+	ChatStore,
+	readRef,
+	type Chat,
+	type StoredMessage,
+} from './chat-store.js';
+import {History} from './history.js';
+import {isHiddenJid, isPhoneJid} from './jid.js';
+import {Keys} from './keys.js';
+import {getLatestVersion, openSocket, type Socket} from './library.js';
+import {downloadMedia, makeMediaMessage} from './media.js';
+import {getDownloadable, getStill} from './message-parser.js';
+import {People} from './people.js';
+import {getStatusCode, inTime, Problem} from './problem.js';
+
+/** What it says without being asked */
+export type EngineNews = Extract<
+	WorkerMessage,
+	{type: 'status' | 'over' | 'code' | 'linked' | 'settled' | 'live'}
+>;
+
+export type EngineOptions = {
+	/** Missing to link this computer for the first time */
+	readonly account?: SavedAccount;
+	/** Over once it is on the disk */
+	readonly save: (change: AccountChange) => Promise<void>;
+	readonly tell: (news: EngineNews) => void;
+	readonly open?: typeof openSocket;
+	readonly getVersion?: typeof getLatestVersion;
+};
+
+/** Not at every message, but soon: what is not there would not be asked for */
+const SAVE_CHATS_AFTER_MS = 2000;
+/** How long the first list waits for the names of chats and groups */
+const NAMES_TIMEOUT_MS = 8000;
+/** How long the phone can take to send its chats to a computer just linked */
+const FIRST_CHATS_TIMEOUT_MS = 60_000;
+/** And how long after the first ones, if it does not say it is over */
+const LAST_CHATS_TIMEOUT_MS = 15_000;
+const UPLOAD_AGAIN_TIMEOUT_MS = 20_000;
+/** Then it may have been sent: before the app stops waiting for an answer */
+const SEND_TIMEOUT_MS = 25_000;
+/** For what was said last to leave, also when the network is gone */
+const CLOSE_TIMEOUT_MS = 1000;
+/** A connection that lasts less than this has failed again */
+const STABLE_AFTER_MS = 60_000;
+const MAX_FOUND = 50;
+
+/** What WhatsApp says when it does not want this computer anymore */
+const ends: Readonly<Record<number, EndCode>> = {
+	[DisconnectReason.loggedOut]: 'logged-out',
+	[DisconnectReason.forbidden]: 'banned',
+	[DisconnectReason.connectionReplaced]: 'replaced',
+	[DisconnectReason.multideviceMismatch]: 'logged-out',
+};
+const RESTART = Number(DisconnectReason.restartRequired);
+const OUTDATED = 405;
+const RESTRICTED = 463;
+/** With these nobody knows how it ended: it may have been sent */
+const UNSURE = new Set([
+	DisconnectReason.loggedOut,
+	DisconnectReason.timedOut,
+	DisconnectReason.connectionClosed,
+	DisconnectReason.connectionReplaced,
+	409,
+]);
+
+const {HistorySyncType} = proto.HistorySync;
+const {ProtocolMessage} = proto.Message;
+
+/** The reason is inside the error the library makes */
+const getCause = (error: unknown): unknown =>
+	(error as {data?: unknown} | undefined)?.data ?? error;
+
+function getDrop(error: unknown): DropCode {
+	const cause = getCause(error);
+	if (isUntrustedServerError(cause)) return 'blocked';
+	return isOffline(cause) ? 'offline' : 'interrupted';
+}
+
+function toSendProblem(error: unknown): Problem {
+	if (error instanceof Problem) return error;
+	const code = getStatusCode(error) ?? 0;
+	if (code === RESTRICTED) return new Problem('restricted', {cause: error});
+	const isRefused = code >= 400 && code < 500 && !UNSURE.has(code);
+	return new Problem(isRefused ? 'refused' : 'uncertain', {cause: error});
+}
+
+const wait = async (ms: number) =>
+	new Promise<void>(resolve => {
+		setTimeout(resolve, ms).unref();
+	});
+
+/**
+ * Everything the app can do with WhatsApp: it joins the library, which talks to
+ * its servers, and the chats, which are in memory.
+ */
+export class Engine implements WorkerMethods {
+	private readonly options: EngineOptions;
+	private readonly keys: Keys;
+	private readonly people: People;
+	private readonly store: ChatStore;
+	private readonly history: History;
+	private readonly isNew: boolean;
+	private socket: Socket;
+	private isConnected = false;
+	private isClosed = false;
+	private connectedAt = 0;
+	private failures = 0;
+	private hasAskedVersion = false;
+	/** The chats already given, for the next page of each list */
+	private readonly given = new Map<string, Set<string>>();
+	/** Sent without knowing how it ended: they may turn out to have arrived */
+	private readonly unsure = new Map<string, WAMessage>();
+	/** Until what the phone knows of the chats has been read all over again */
+	private isCatchingUp = true;
+	private hasNames: Promise<void> | undefined;
+	/** Deleted on the phone, maybe before something new came */
+	private readonly deleted = new Set<string>();
+	private saveTimer: NodeJS.Timeout | undefined;
+	private settleTimer: NodeJS.Timeout | undefined;
+	private isSettled = false;
+
+	constructor(options: EngineOptions) {
+		this.options = options;
+		const {account, save, tell} = options;
+		this.isNew = account === undefined;
+		this.keys = new Keys(account, save);
+		this.people = new People(merge => {
+			this.store.merge(merge);
+		});
+		this.store = new ChatStore(this.people, tell);
+		this.history = new History(
+			this.store,
+			{
+				isConnected: () => this.isConnected,
+				askOlder: async (before, time, count) =>
+					this.socket.fetchMessageHistory(count, before, time),
+				askAgain: async keys => this.askAgain(keys),
+			},
+			chatId => {
+				tell({type: 'live', name: 'incomplete', value: chatId});
+			},
+		);
+		this.learnOwn();
+		this.store.restore(account?.chats ?? '');
+		this.socket = this.makeSocket();
+	}
+
+	/** Goes on trying on its own until `finish`. */
+	public start(): void {
+		// How it goes is told by the events
+		this.socket.connect().catch(() => undefined);
+	}
+
+	// The chats
+
+	public async getThreads(
+		folder: string,
+		{limit, isNextPage}: {limit: number; isNextPage: boolean},
+	): Promise<ThreadPage> {
+		if (this.isConnected) {
+			await Promise.race([this.hasNames, wait(NAMES_TIMEOUT_MS)]);
+		}
+
+		const given = isNextPage ? this.given.get(folder) : undefined;
+		const left = this.store
+			.list(folder)
+			.filter(({id}) => given?.has(id) !== true);
+		const page = left.slice(0, limit);
+		for (const {id} of await this.history.loadLast(page)) {
+			if (this.deleted.delete(id)) this.store.removeChat(id);
+		}
+
+		const threads = page
+			.filter(({id}) => this.store.lookUp(id) !== undefined)
+			.map(chat => this.store.toThread(chat));
+		this.given.set(
+			folder,
+			new Set([...(given ?? []), ...page.map(({id}) => id)]),
+		);
+		return {threads, hasMore: left.length > page.length};
+	}
+
+	public async searchThreads(query: string): Promise<Thread[]> {
+		return this.store
+			.search(query)
+			.slice(0, MAX_FOUND)
+			.map(chat => this.store.toThread(chat));
+	}
+
+	public async searchPeople(query: string): Promise<Thread[]> {
+		return this.people
+			.search(query)
+			.slice(0, MAX_FOUND)
+			.map(id => this.store.toThread(this.store.openPerson(id)));
+	}
+
+	public async openPerson(personId: string): Promise<Thread> {
+		return this.store.toThread(this.store.openPerson(personId));
+	}
+
+	public async markAsSeen(threadId: string, messageId: string): Promise<void> {
+		const chat = this.getChat(threadId);
+		const message = this.getStored(chat, messageId);
+		const unread = this.store.getUnread(chat, message);
+		if (unread.length === 0 && !chat.isMarkedUnread) return;
+
+		this.checkConnection();
+		if (unread.length > 0) {
+			await this.socket.readMessages(unread.map(({raw}) => raw.key));
+		}
+
+		if (chat.isMarkedUnread) await this.markRead(chat, true);
+		this.store.setRead(chat, message.time);
+	}
+
+	public async markAsUnread(threadId: string): Promise<void> {
+		const chat = this.getChat(threadId);
+		this.checkConnection();
+		await this.markRead(chat, false);
+		this.store.setMarkedUnread(chat, true);
+	}
+
+	public async getMessages(
+		threadId: string,
+		options: {limit: number; cursor?: string},
+	): Promise<MessagePage> {
+		const {messages, cursor} = await this.history.getPage(threadId, options);
+		const chat = this.getChat(threadId);
+		return {
+			messages: messages.map(stored => this.store.toMessage(chat, stored)),
+			cursor,
+		};
+	}
+
+	public async getMessage(threadId: string, messageId: string) {
+		const chat = this.getChat(threadId);
+		const stored = this.store.findShown(chat, messageId);
+		return stored && this.store.toMessage(chat, stored);
+	}
+
+	public async markAsOpened(
+		threadId: string,
+		messageId: string,
+	): Promise<void> {
+		const stored = this.getStored(this.getChat(threadId), messageId);
+		if (stored.isOpened) return;
+		this.checkConnection();
+		// For WhatsApp it is the same for what is seen once and for a voice
+		await this.socket.sendReceipts([stored.raw.key], 'played');
+		this.store.setOpened(stored);
+	}
+
+	/** The pieces of a photo, a video or a file, as they come. */
+	public async *download(ref: string): AsyncGenerator<Uint8Array> {
+		const [chatId, id, part] = readRef(ref) ?? [];
+		if (!chatId || !id) throw new Problem('gone');
+
+		const {raw} = this.store.findMessage(this.getChat(chatId), id) ?? {};
+		if (!raw) throw new Problem('gone');
+		const still = part === 'still' ? getStill(raw) : undefined;
+		if (still) {
+			yield still;
+			return;
+		}
+
+		const media = getDownloadable(raw);
+		if (!media) throw new Problem('gone');
+		yield* downloadMedia(media.node, media.type, async () => {
+			this.checkConnection();
+			await Promise.race([
+				this.socket.updateMediaMessage(raw),
+				wait(UPLOAD_AGAIN_TIMEOUT_MS),
+			]);
+		});
+	}
+
+	// Sending
+
+	public async sendText(
+		threadId: string,
+		text: string,
+		replyToId?: string,
+	): Promise<string> {
+		const chat = this.getChat(threadId);
+		const quoted =
+			replyToId === undefined ? undefined : this.getStored(chat, replyToId);
+		return this.send(chat, generateMessageIDV2(), {text}, quoted);
+	}
+
+	public async sendMedia(
+		threadId: string,
+		media: OutgoingMedia,
+		view: MediaView,
+	): Promise<string> {
+		const chat = this.getChat(threadId);
+		// The same if it is tried again: who has already received it sees it once
+		const hash = createHash('sha256')
+			.update(`${media.sendingId}|${chat.id}`)
+			.digest('hex');
+		const id = `3EB0${hash.slice(0, 18).toUpperCase()}`;
+		if (this.store.findMessage(chat, id)) return this.store.toShownId(chat, id);
+
+		this.checkConnection();
+		const servers = await this.getMediaServers();
+		const content = await makeMediaMessage(media, {
+			isOnce: view === 'once',
+			servers,
+		});
+		return this.send(chat, id, content);
+	}
+
+	public async sendReaction(
+		threadId: string,
+		messageId: string,
+		emoji: string,
+	): Promise<void> {
+		const chat = this.getChat(threadId);
+		const stored = this.getStored(chat, messageId);
+		await this.relay(chat, generateMessageIDV2(), {
+			reactionMessage: {
+				key: this.toKey(chat, stored),
+				text: emoji,
+				senderTimestampMs: Date.now(),
+			},
+		});
+		this.store.react(stored.raw.key, {text: emoji, key: {fromMe: true}});
+	}
+
+	public async unsend(threadId: string, messageId: string): Promise<void> {
+		const chat = this.getChat(threadId);
+		const stored = this.getStored(chat, messageId);
+		const key = this.toKey(chat, stored);
+		await this.relay(
+			chat,
+			generateMessageIDV2(),
+			{protocolMessage: {key, type: ProtocolMessage.Type.REVOKE}},
+			{edit: '7'},
+		);
+		this.store.forget([stored.raw.key]);
+	}
+
+	// The end
+
+	public async logOut(): Promise<void> {
+		this.checkConnection();
+		this.isClosed = true;
+		await this.socket.logout();
+		await this.close();
+	}
+
+	public async finish(): Promise<void> {
+		this.isClosed = true;
+		clearTimeout(this.settleTimer);
+		await this.saveChats();
+		await this.close();
+	}
+
+	private async close(): Promise<void> {
+		this.store.close();
+		await Promise.race([this.socket.destroy(), wait(CLOSE_TIMEOUT_MS)]);
+	}
+
+	private getChat(threadId: string): Chat {
+		const chat = this.store.lookUp(threadId);
+		if (chat) return chat;
+		const isPerson = isPhoneJid(threadId) || isHiddenJid(threadId);
+		if (!isPerson) throw new Problem('gone');
+		// Someone nobody has written to yet
+		return this.store.openPerson(threadId);
+	}
+
+	private getStored(chat: Chat, messageId: string): StoredMessage {
+		const stored = this.store.findShown(chat, messageId);
+		if (!stored) throw new Problem('gone');
+		return stored;
+	}
+
+	private checkConnection(): void {
+		if (!this.isConnected) throw new Problem('not-connected');
+	}
+
+	/** How to name a message to the others in a chat. */
+	private toKey(chat: Chat, {raw: {key}}: StoredMessage): WAMessageKey {
+		const {id, fromMe, participant} = key;
+		// The same chat, also if it was called in another way
+		return {remoteJid: this.store.getAddress(chat), id, fromMe, participant};
+	}
+
+	private async markRead(chat: Chat, isRead: boolean): Promise<void> {
+		const {last} = chat;
+		if (!last) return;
+		const {id, fromMe, participant, time} = last;
+		const remoteJid = this.store.getAddress(chat);
+		await this.socket.chatModify(
+			{
+				markRead: isRead,
+				lastMessages: [
+					{
+						key: {remoteJid, id, fromMe, participant},
+						messageTimestamp: Math.floor(time / 1000),
+					},
+				],
+			},
+			remoteJid,
+		);
+	}
+
+	private async getMediaServers() {
+		try {
+			return await this.socket.refreshMediaConn(false);
+		} catch (error) {
+			// Nothing has left yet
+			throw new Problem('not-told', {cause: error});
+		}
+	}
+
+	private async send(
+		chat: Chat,
+		id: string,
+		content: proto.IMessage | {readonly text: string},
+		quoted?: StoredMessage,
+	): Promise<string> {
+		const address = this.store.getAddress(chat);
+		const {me} = this.keys.state.creds;
+		// Who is called by the hidden number has to find mine too in an answer
+		const isHidden =
+			isHiddenJid(address) || quoted?.raw.key.participant?.endsWith('@lid');
+		const message = generateWAMessageFromContent(
+			address,
+			'text' in content ? {extendedTextMessage: content} : content,
+			{
+				messageId: id,
+				userJid: (isHidden ? me?.lid : undefined) ?? me?.id ?? '',
+				// Never before what it answers to, whatever this clock says
+				timestamp: new Date(Math.max(Date.now(), chat.last?.time ?? 0)),
+				ephemeralExpiration: chat.timer?.[0],
+				quoted: quoted && {...quoted.raw, key: this.toKey(chat, quoted)},
+			},
+		);
+		const sending = this.relay(chat, id, message.message!);
+		try {
+			await inTime(sending, SEND_TIMEOUT_MS, 'uncertain');
+		} catch (error) {
+			if (error instanceof Problem && error.code === 'uncertain') {
+				this.unsure.set(id, message);
+				// It may just be slow
+				sending.then(
+					() => {
+						this.confirmSent(message.key);
+					},
+					() => undefined,
+				);
+			}
+
+			throw error;
+		}
+
+		this.addOwn(message);
+		return this.store.toShownId(chat, id);
+	}
+
+	private addOwn(message: WAMessage): void {
+		this.store.tell(this.store.addMessages([message], 'own'));
+		this.planSave();
+	}
+
+	/** Over once the servers of WhatsApp have it. */
+	private async relay(
+		chat: Chat,
+		messageId: string,
+		message: proto.IMessage,
+		additionalAttributes?: Record<string, string>,
+	): Promise<void> {
+		this.checkConnection();
+		const options = {
+			messageId,
+			additionalAttributes,
+			// Missing in the types of the library
+			awaitServerAck: true,
+		};
+		try {
+			const address = this.store.getAddress(chat);
+			await this.socket.relayMessage(address, message, options);
+		} catch (error) {
+			throw toSendProblem(error);
+		}
+	}
+
+	private async askAgain(keys: WAMessageKey[]): Promise<void> {
+		const type = proto.Message.PeerDataOperationRequestType;
+		await this.socket.sendPeerDataOperationMessage({
+			placeholderMessageResendRequest: keys.map(messageKey => ({messageKey})),
+			peerDataOperationRequestType: type.PLACEHOLDER_MESSAGE_RESEND,
+		});
+	}
+
+	// The connection
+
+	private makeSocket(
+		version?: Parameters<typeof openSocket>[0]['version'],
+	): Socket {
+		const {open = openSocket} = this.options;
+		const socket = open({
+			auth: this.keys.state,
+			getMessage: async key => this.findSent(key),
+			reconnect: ({statusCode}) => this.planReconnection(statusCode),
+			version,
+		});
+		this.listen(socket.ev);
+		return socket;
+	}
+
+	/** For who could not open a message, and asks for it once more. */
+	private findSent(key: WAMessageKey): proto.IMessage | undefined {
+		const id = key.id ?? '';
+		const chat = this.store.lookUp(key.remoteJid ?? '');
+		const stored = chat && this.store.findMessage(chat, id);
+		const raw = stored?.raw ?? this.unsure.get(id);
+		const isSame = raw && raw.key.fromMe === (key.fromMe === true);
+		return isSame ? (raw.message ?? undefined) : undefined;
+	}
+
+	/** @returns after how long, or `false` for never again */
+	private planReconnection(statusCode = 0): number | false {
+		if (this.isClosed) return false;
+		// It is how it goes on once the phone has said yes
+		if (statusCode === RESTART) return 0;
+		if (statusCode === OUTDATED && !this.hasAskedVersion) {
+			this.hasAskedVersion = true;
+			void this.updateVersion();
+			return false;
+		}
+
+		const end = statusCode === OUTDATED ? 'outdated' : ends[statusCode];
+		if (!end) {
+			// Opening and dropping at once, over and over, is not a new start
+			const hasLasted = Date.now() - this.connectedAt > STABLE_AFTER_MS;
+			this.failures = this.connectedAt && hasLasted ? 1 : this.failures + 1;
+			this.connectedAt = 0;
+			return getRetryDelay(this.failures);
+		}
+
+		this.isClosed = true;
+		this.options.tell({type: 'over', reason: end});
+		return false;
+	}
+
+	/** WhatsApp wants to be told a newer version than the one of the library. */
+	private async updateVersion(): Promise<void> {
+		const {getVersion = getLatestVersion, tell} = this.options;
+		const version = await getVersion();
+		if (this.isClosed) return;
+		if (!version) {
+			this.isClosed = true;
+			tell({type: 'over', reason: 'outdated'});
+			return;
+		}
+
+		await this.socket.destroy();
+		this.socket = this.makeSocket(version);
+		this.start();
+	}
+
+	private updateConnection({
+		connection,
+		lastDisconnect,
+		qr,
+		isNewLogin,
+	}: BaileysEventMap['connection.update']): void {
+		const {tell} = this.options;
+		if (qr) tell({type: 'code', text: qr});
+		if (isNewLogin) tell({type: 'linked'});
+		if (!connection || this.isClosed) return;
+
+		this.isConnected = connection === 'open';
+		if (connection === 'open') {
+			this.connectedAt = Date.now();
+			this.learnOwn();
+			this.hasNames ??= this.catchUp();
+			if (this.isNew) this.planSettled(FIRST_CHATS_TIMEOUT_MS);
+			tell({type: 'status', status: 'connected'});
+		} else if (connection === 'connecting') {
+			tell({type: 'status', status: 'connecting'});
+		} else {
+			// It is how the login goes on, and not a problem
+			const {error} = lastDisconnect ?? {};
+			if (getStatusCode(error) === RESTART) return;
+			tell({type: 'status', status: 'disconnected', reason: getDrop(error)});
+		}
+	}
+
+	private learnOwn(): void {
+		const {me, accountSettings} = this.keys.state.creds;
+		this.people.setOwn(me?.id, me?.lid);
+		this.store.setUnarchives(accountSettings?.unarchiveChats);
+	}
+
+	/**
+	 * Reads what the phone knows of chats, contacts and groups: none of it is on
+	 * the disk. Once for each time the app is opened, then changes come on their own.
+	 */
+	private async catchUp(): Promise<void> {
+		const {socket} = this;
+		const getGroups = async () => {
+			const groups = await socket.groupFetchAllParticipating();
+			this.store.updateGroups(Object.values(groups), true);
+		};
+
+		// When it is just linked the library does it, after the first chats
+		const getChats = async () =>
+			this.isNew || socket.resyncAppState(ALL_WA_PATCH_NAMES, false);
+		const results = await Promise.allSettled([getGroups(), getChats()]);
+		// What it has read is told only now
+		socket.ev.flush();
+		const hasFailed = results.some(({status}) => status === 'rejected');
+		// The next time it connects
+		if (hasFailed) this.hasNames = undefined;
+		else this.isCatchingUp = this.isNew;
+	}
+
+	private listen(events: Socket['ev']): void {
+		events.on('connection.update', update => {
+			this.updateConnection(update);
+		});
+		events.on('creds.update', () => {
+			// The library has already written them over the ones it was given
+			this.learnOwn();
+			// Without its place on the disk the app stops on its own
+			this.keys.saveCredentials().catch(() => undefined);
+		});
+		events.on('messaging-history.set', history => {
+			this.addHistory(history);
+		});
+		events.on('messaging-history.status', ({syncType, status}) => {
+			const isLast =
+				syncType === HistorySyncType.RECENT && status === 'complete';
+			if (isLast) this.settle();
+		});
+		events.on('messages.upsert', ({messages, type, requestId}) => {
+			if (requestId) this.history.receiveAgain(messages);
+			else this.addNew(messages, type === 'append');
+			this.planSave();
+		});
+		events.on('messages.update', updates => {
+			for (const {key, update} of updates) {
+				const isThere = (update.status ?? 0) >= WAMessageStatus.SERVER_ACK;
+				if (isThere) this.confirmSent(key);
+				this.store.updateMessage(key, update);
+			}
+
+			this.planSave();
+		});
+		events.on('messages.reaction', reactions => {
+			for (const {key, reaction} of reactions) this.store.react(key, reaction);
+		});
+		events.on('message-receipt.update', receipts => {
+			for (const {key, receipt} of receipts) {
+				this.confirmSent(key);
+				this.store.addReader(key, receipt);
+			}
+		});
+		events.on('messages.delete', deleted => {
+			if ('keys' in deleted) this.store.forget(deleted.keys);
+			else if (!this.isCatchingUp) this.store.empty(deleted.jid);
+		});
+		this.listenToChats(events);
+	}
+
+	private listenToChats(events: Socket['ev']): void {
+		const update = (chats: BaileysEventMap['chats.update']) => {
+			for (const chat of chats) {
+				this.store.updateChat(chat);
+				// What it says of the past can be older than what is here
+				const isRead = chat.unreadCount === 0 && !this.isCatchingUp;
+				if (isRead && chat.id) this.store.readAll(chat.id);
+			}
+
+			this.planSave();
+		};
+
+		events.on('chats.upsert', update);
+		events.on('chats.update', update);
+		events.on('chats.delete', ids => {
+			for (const id of ids) {
+				if (this.isCatchingUp) this.deleted.add(this.people.getId(id));
+				else this.store.removeChat(id);
+			}
+
+			this.planSave();
+		});
+		events.on('contacts.upsert', contacts => {
+			this.learn(contacts);
+		});
+		events.on('contacts.update', contacts => {
+			this.learn(contacts);
+		});
+		events.on('lid-mapping.update', ({lid, pn}) => {
+			this.people.link(lid, pn);
+		});
+		events.on('groups.upsert', groups => {
+			this.store.updateGroups(groups);
+		});
+		events.on('groups.update', groups => {
+			this.store.updateGroups(groups);
+		});
+		events.on('group-participants.update', ({id, participants, action}) => {
+			this.store.updateMembers(id, participants, action);
+		});
+	}
+
+	private learn(contacts: BaileysEventMap['contacts.update']): void {
+		const changed = contacts.map(contact => this.people.learn(contact));
+		this.store.tell(changed.filter(id => id !== undefined));
+	}
+
+	private addNew(messages: readonly WAMessage[], isQueue: boolean): void {
+		// They were waiting for this computer, and one was deleted before them
+		for (const {key} of messages) {
+			this.deleted.delete(this.people.getId(key.remoteJid));
+		}
+
+		this.store.addMessages(messages, isQueue ? 'queue' : 'live');
+	}
+
+	private addHistory({
+		chats,
+		contacts,
+		messages,
+		lidPnMappings = [],
+		syncType,
+		peerDataRequestSessionId: id,
+	}: BaileysEventMap['messaging-history.set']): void {
+		for (const {lid, pn} of lidPnMappings) this.people.link(lid, pn);
+		this.learn(contacts);
+		if (syncType === HistorySyncType.ON_DEMAND) {
+			this.history.receiveOlder({id, chats, messages});
+			return;
+		}
+
+		this.store.addMessages(messages, 'history');
+		const byChat = new Map<string, WAMessage[]>();
+		for (const message of messages) {
+			const jid = message.key.remoteJid ?? '';
+			byChat.set(jid, [...(byChat.get(jid) ?? []), message]);
+		}
+
+		for (const chat of chats) {
+			this.store.addHistoryOf(chat, byChat.get(chat.id ?? '') ?? []);
+		}
+
+		this.planSave();
+		if (chats.length > 0) this.planSettled(LAST_CHATS_TIMEOUT_MS);
+	}
+
+	/** Something sent without knowing how it ended has arrived after all. */
+	private confirmSent({id}: WAMessageKey): void {
+		const message = this.unsure.get(id ?? '');
+		if (!message) return;
+		this.unsure.delete(id ?? '');
+		// The screen does not have it: it comes as from the phone
+		this.store.addMessages([message], 'live');
+	}
+
+	// What is kept on the disk
+
+	private planSave(): void {
+		this.saveTimer ??= setTimeout(() => {
+			void this.saveChats();
+		}, SAVE_CHATS_AFTER_MS);
+	}
+
+	private async saveChats(): Promise<void> {
+		clearTimeout(this.saveTimer);
+		this.saveTimer = undefined;
+		const chats = this.store.takeChanges();
+		if (chats === undefined) return;
+		try {
+			await this.options.save({chats});
+		} catch {
+			// With the next change
+			this.store.markDirty();
+		}
+	}
+
+	/** The first chats have come, unless others come in the meantime. */
+	private planSettled(timeout: number): void {
+		if (!this.isNew || this.isSettled) return;
+		clearTimeout(this.settleTimer);
+		this.settleTimer = setTimeout(() => {
+			this.settle();
+		}, timeout);
+	}
+
+	private settle(): void {
+		if (!this.isNew || this.isSettled) return;
+		this.isSettled = true;
+		clearTimeout(this.settleTimer);
+		this.options.tell({type: 'settled'});
+	}
+}

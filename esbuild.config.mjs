@@ -25,9 +25,12 @@ async function runBuild() {
 		'source/commands/**/*.tsx',
 		// What runs apart from the rest needs a file of its own
 		'source/media/photo-worker.ts',
+		'source/connectors/whatsapp/worker/main.ts',
 	];
 	// The demo is only for who works on the app
-	if (!values.production) entryPoints.push('source/demo/cli.tsx');
+	if (!values.production) {
+		entryPoints.push('source/demo/cli.tsx');
+	}
 
 	const buildOptions = {
 		entryPoints,
