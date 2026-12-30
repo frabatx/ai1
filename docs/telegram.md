@@ -62,12 +62,15 @@ Everything else is only in memory: messages, names, phone numbers and contacts a
 - What arrives comes through one connection that stays open: an idle app asks for nothing. Every half a minute it checks that the connection is still there, which is not a request.
 - What you do always goes through. What the app does on its own stays under `telegram.backgroundLimit` in an hour. The only thing that cannot be put off is asking for what was missed during an interruption, or messages would be lost.
 - When Telegram asks to wait, waits up to ten seconds go by in silence. For longer ones the app says how long, does not ask for the same thing before then, and stops what it does on its own.
+- Every request ends within half a minute, also if the network lets nothing through. Photos and files can take longer, as long as they go on.
+- When a message gets no answer, nobody knows whether it arrived: the app says so, and sending it again cannot make two of them.
+- With a slow network the app opens anyway after 8 seconds, and the chats of Telegram come when they can.
 - If the connection drops it opens again after 2 seconds, then waits twice as long each time up to 2 minutes, and never gives up.
 - When Telegram no longer knows the key, everything stops until you log in again.
 
 ## Safety
 
-- It connects only to the addresses of Telegram that are written in the library. While talking Telegram can suggest others, and those are not used. If all of them changed, the app would need an update.
+- It connects only to the addresses of Telegram that are written in the library. Telegram is not asked for others, and those it suggests while talking are not used. If all of them changed, the app would need an update.
 - It uses no proxy, and photos and files come through the same connection: never from an address on the web.
 - What was written in a message, in a name or in the name of a file is cleaned before it is shown. The name of a file can never say in which folder to save it.
 - Nothing is told to the others on its own. A chat is marked as read only while you read it, and who sent something to view once knows it only when you open it.
@@ -95,5 +98,6 @@ Things to know:
 - The photos and videos of an album are uploaded one by one, then a single request puts them all in the chat.
 - The permission to download a file lasts a few hours. When it is over, its message is asked for again.
 - Telegram counts everything that happens (`pts`), for nothing to be missed. What the app does counts too, so its answers have to be given back to the library: see `noteCount` and `askToSendText`.
+- When it stops waiting the library says `400 TIMEOUT`, as if Telegram had refused. It means that nobody knows: see `explain`.
 - After an interruption hundreds of channels can have changed. Only those already followed, and no more than ten, are caught up with one by one. For the others there is `incomplete`.
 - The tests use a made-up server (`tests/_telegram.ts`), and fail if something tries to connect.
