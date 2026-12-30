@@ -59,7 +59,10 @@ export class Keys {
 
 	/** @returns once they are on the disk */
 	public async saveCredentials(): Promise<void> {
-		await this.save({credentials: write(this.state.creds)});
+		// The name and the rest of the profile are not needed to get in
+		const {me, platform, ...rest} = this.state.creds;
+		const creds = {...rest, me: me && {id: me.id, lid: me.lid}};
+		await this.save({credentials: write(creds)});
 	}
 
 	/** Tells who had each number when the app was closed. */
