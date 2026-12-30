@@ -1,14 +1,14 @@
 import {useEffect, useRef} from 'react';
-import type {InstagramClient} from '../../client.js';
+import type {Connector} from '../../chat/connector.js';
 
-// Enough for Instagram to have what it has just told
+// Enough for the service to have what it has just told
 const FIRST_WAIT_MS = 1000;
 const INTERVAL_MS = 60_000;
 // Then it is left to who opens the chat
 const MAX_FAILURES = 4;
 
 type IncompleteNewsOptions = {
-	readonly client: Pick<InstagramClient, 'on' | 'off' | 'runInBackground'>;
+	readonly connector: Pick<Connector, 'on' | 'off' | 'runInBackground'>;
 	readonly getOpenThreadId: () => string | undefined;
 	/** Whether something is on its way that was asked for before the news */
 	readonly isLoading: () => boolean;
@@ -21,7 +21,7 @@ type IncompleteNewsOptions = {
  * once for all those that come close together.
  */
 export function useIncompleteNews(options: IncompleteNewsOptions): void {
-	const {client} = options;
+	const {connector} = options;
 	const optionsRef = useRef(options);
 	optionsRef.current = options;
 
@@ -50,13 +50,13 @@ export function useIncompleteNews(options: IncompleteNewsOptions): void {
 			threadIds.clear();
 			nextTime = Date.now() + INTERVAL_MS;
 			try {
-				await client.runInBackground(async () => {
+				await connector.runInBackground(async () => {
 					if (asked.includes(openThreadId ?? '')) await refreshMessages();
 					if (asked.some(id => id !== openThreadId)) await refreshThreads();
 				});
 				failures = 0;
 			} catch {
-				// Already logged by the client. Each time it waits longer
+				// Already logged by the connector. Each time it waits longer
 				failures++;
 				nextTime = Date.now() + INTERVAL_MS * 2 ** failures;
 				if (!isMounted || failures > MAX_FAILURES) return;
@@ -70,11 +70,11 @@ export function useIncompleteNews(options: IncompleteNewsOptions): void {
 			plan();
 		};
 
-		client.on('incomplete', handleIncomplete);
+		connector.on('incomplete', handleIncomplete);
 		return () => {
 			isMounted = false;
 			clearTimeout(timer);
-			client.off('incomplete', handleIncomplete);
+			connector.off('incomplete', handleIncomplete);
 		};
-	}, [client]);
+	}, [connector]);
 }

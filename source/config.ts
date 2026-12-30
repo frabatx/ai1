@@ -1,361 +1,145 @@
-import {existsSync} from 'node:fs';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import os from 'node:os';
+import path from 'node:path';
 import process from 'node:process';
 import yaml from 'js-yaml';
-import {createContextualLogger} from './utils/logger.js';
 import {expandTilde} from './utils/path-utils.js';
-import {DEFAULT_BACKGROUND_LIMIT} from './utils/request-guard.js';
 
-type LoginConfig = {
-	defaultUsername?: string;
-	currentUsername?: string;
+const APP_NAME = 'ai1';
+
+export type Paths = {
+	readonly configFile: string;
+	readonly dataDir: string;
+	readonly logsDir: string;
 };
 
-type ChatConfig = {
-	layout: string;
-	colors: boolean;
-	/** One row for each chat and message */
-	compact: boolean;
-	/** Move from the text to the messages with Esc, as in vim */
-	vimKeys: boolean;
-	/** Size of photos and videos inside a chat; unset, it depends on the layout */
-	previews?: 'off' | 'small' | 'large';
-	/** Show shared reels; when false they stay hidden as distractions */
-	reels: boolean;
-	/** Allow opening view-once media, which tells the sender it was seen */
-	viewOnce: boolean;
-	/** Play videos with sound */
-	sound: boolean;
-	/** Show GIFs, which come from Giphy and not from Instagram */
-	gifs: boolean;
-	/** How fast voice messages play: 1, 1.5 or 2 */
-	voiceSpeed: number;
-	/** Go on with the voice message that the same person sent right after */
-	voiceAutoplay: boolean;
-};
-
-type PrivacyConfig = {
-	invisibleMode: boolean;
-};
-
-type NotificationsConfig = {
-	desktop: boolean;
-	sound: boolean;
-};
-
-type ImageConfig = {
-	protocol?: string;
-};
-
-type AdvancedConfig = {
-	debugMode: boolean;
-	/** Most requests the app sends on its own in an hour; 0 means no limit */
-	backgroundLimit?: number;
-	/** Accept only servers whose certificate belongs to Meta */
-	strictConnection?: boolean;
-	dataDir?: string;
-	usersDir?: string;
-	cacheDir?: string;
-	mediaDir?: string;
-	generatedDir?: string;
-	logsDir?: string;
-	downloadDir?: string;
-};
-
-type Config = {
-	language: string;
-	login: LoginConfig;
-	chat: ChatConfig;
-	privacy: PrivacyConfig;
-	notifications: NotificationsConfig;
-	image: ImageConfig;
-	advanced: AdvancedConfig;
-};
-
-const APP_NAME = 'instagram-cli';
-const CONFIG_FILE_NAME = 'config.ts.yaml';
-
-// Subdirectories of dataDir. Unset ones use the layout default; relative ones
-// resolve against dataDir.
-const DATA_SUBDIRS = {
-	usersDir: 'users',
-	cacheDir: 'cache',
-	mediaDir: 'media',
-	generatedDir: 'generated',
-	logsDir: 'logs',
-	downloadDir: 'downloads',
-} as const;
-
-type DataSubdir = keyof typeof DATA_SUBDIRS;
-
-export type PathLayout = {
-	configFile: string;
-	dataDir: string;
-	/** Defaults for unset subdirectories that live outside dataDir */
-	subdirDefaults: Partial<Record<DataSubdir, string>>;
-};
-
-// Per the XDG spec, an unset, empty or relative variable means the default.
-function xdgBaseDir(
-	env: NodeJS.ProcessEnv,
-	name: string,
-	fallback: string,
-): string {
-	const value = env[name] ?? '';
-	return path.isAbsolute(value) ? value : fallback;
-}
-
-/**
- * Where config and data live. An existing ~/.instagram-cli/config.ts.yaml keeps
- * everything under ~/.instagram-cli (legacy mode); otherwise XDG locations are used.
- */
-export function resolvePathLayout(
+/** Where the app keeps its files, following the XDG specification. */
+export function getDefaultPaths(
 	env: NodeJS.ProcessEnv = process.env,
 	home: string = os.homedir(),
-): PathLayout {
-	const legacyDir = path.join(home, `.${APP_NAME}`);
-	const legacyFile = path.join(legacyDir, CONFIG_FILE_NAME);
-	if (existsSync(legacyFile)) {
-		return {configFile: legacyFile, dataDir: legacyDir, subdirDefaults: {}};
-	}
+): Paths {
+	// An unset, empty or relative variable means the default
+	const getBase = (name: string, ...fallback: string[]) => {
+		const value = env[name] ?? '';
+		const base = path.isAbsolute(value) ? value : path.join(home, ...fallback);
+		return path.join(base, APP_NAME);
+	};
 
-	const base = (name: string, ...fallback: string[]) =>
-		path.join(xdgBaseDir(env, name, path.join(home, ...fallback)), APP_NAME);
 	return {
-		configFile: path.join(base('XDG_CONFIG_HOME', '.config'), CONFIG_FILE_NAME),
-		dataDir: base('XDG_DATA_HOME', '.local', 'share'),
-		subdirDefaults: {
-			cacheDir: base('XDG_CACHE_HOME', '.cache'),
-			logsDir: path.join(base('XDG_STATE_HOME', '.local', 'state'), 'logs'),
-		},
+		configFile: path.join(getBase('XDG_CONFIG_HOME', '.config'), 'config.yaml'),
+		dataDir: getBase('XDG_DATA_HOME', '.local', 'share'),
+		logsDir: path.join(getBase('XDG_STATE_HOME', '.local', 'state'), 'logs'),
 	};
 }
 
-export function resolveDataDir(
-	advanced: AdvancedConfig,
-	layout: PathLayout,
-): string {
-	return advanced.dataDir
-		? path.resolve(expandTilde(advanced.dataDir))
-		: layout.dataDir;
-}
+type Section = Record<string, unknown>;
 
-export function resolveDataSubdir(
-	advanced: AdvancedConfig,
-	key: DataSubdir,
-	layout: PathLayout,
-): string {
-	const dataDir = resolveDataDir(advanced, layout);
-	const value = advanced[key];
-	if (value) return path.resolve(dataDir, expandTilde(value));
-	return layout.subdirDefaults[key] ?? path.join(dataDir, DATA_SUBDIRS[key]);
-}
+const isSection = (value: unknown): value is Section =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * Older versions wrote dataDir (~/.instagram-cli) and the default subdirectories
- * (~/.instagram-cli/<name>) into the config file. Drop them so they follow the
- * layout again: in legacy mode that is still ~/.instagram-cli, and a config moved
- * to XDG follows the XDG paths. Subdirectories are only dropped while dataDir is
- * the old default: anyone who set a custom dataDir back then still has their
- * sessions under ~/.instagram-cli. Returns whether anything was removed.
+ * What the user has changed, by section, as in `chat.previews`. The defaults are
+ * not written: who asks for something says what it is when it was never set.
  */
-export function dropPinnedDefaults(
-	advanced: AdvancedConfig,
-	home: string = os.homedir(),
-): boolean {
-	const legacyDir = path.join(home, `.${APP_NAME}`);
-	if (advanced.dataDir !== undefined && advanced.dataDir !== legacyDir) {
-		return false;
-	}
-
-	let removed = false;
-	if (advanced.dataDir === legacyDir) {
-		Reflect.deleteProperty(advanced, 'dataDir');
-		removed = true;
-	}
-
-	for (const [key, name] of Object.entries(DATA_SUBDIRS)) {
-		if (advanced[key as DataSubdir] === path.join(legacyDir, name)) {
-			Reflect.deleteProperty(advanced, key);
-			removed = true;
-		}
-	}
-
-	return removed;
-}
-
-const DEFAULT_CONFIG: Config = {
-	language: 'en',
-	login: {
-		defaultUsername: undefined,
-		currentUsername: undefined,
-	},
-	chat: {
-		layout: 'compact',
-		colors: true,
-		compact: false,
-		vimKeys: false,
-		reels: true,
-		viewOnce: true,
-		sound: true,
-		gifs: false,
-		voiceSpeed: 1,
-		voiceAutoplay: true,
-	},
-	privacy: {
-		invisibleMode: false,
-	},
-	notifications: {
-		desktop: false,
-		sound: false,
-	},
-	advanced: {
-		debugMode: false,
-		backgroundLimit: DEFAULT_BACKGROUND_LIMIT,
-		strictConnection: true,
-	},
-	image: {},
-};
-
 export class ConfigManager {
 	public static getInstance(): ConfigManager {
-		ConfigManager.instance ||= new ConfigManager();
+		ConfigManager.instance ??= new ConfigManager();
 		return ConfigManager.instance;
 	}
 
-	private static instance: ConfigManager;
-	private config: Config;
-	private readonly layout: PathLayout;
-	private readonly configDir: string;
-	private readonly configFile: string;
-	private readonly logger = createContextualLogger('ConfigManager');
+	private static instance: ConfigManager | undefined;
+	private readonly paths = getDefaultPaths();
+	private sections = new Map<string, Section>();
 	private pendingSave: Promise<void> = Promise.resolve();
 
 	private constructor() {
-		this.layout = resolvePathLayout();
-		this.configFile = this.layout.configFile;
-		this.configDir = path.dirname(this.configFile);
-		this.config = {...DEFAULT_CONFIG};
+		// Only one, or two could write over each other
 	}
 
+	/** Reads the file, or throws if it is there but cannot be understood. */
 	public async initialize(): Promise<void> {
-		await this.loadConfig();
-	}
-
-	public get<T = string>(keyPath: string, defaultValue?: T): T {
-		const keys = keyPath.split('.');
-		const [section, key] = keys;
-		if (section === 'advanced' && keys.length === 2 && key) {
-			if (key === 'dataDir') {
-				return resolveDataDir(this.config.advanced, this.layout) as T;
-			}
-
-			if (Object.hasOwn(DATA_SUBDIRS, key)) {
-				return resolveDataSubdir(
-					this.config.advanced,
-					key as DataSubdir,
-					this.layout,
-				) as T;
-			}
-		}
-
-		let value: any = this.config;
-
-		for (const key of keys) {
-			if (value && typeof value === 'object' && key in value) {
-				value = value[key];
-			} else {
-				return defaultValue as T;
-			}
-		}
-
-		return value as T;
-	}
-
-	public async set(keyPath: string, value: any): Promise<void> {
-		const keys = keyPath.split('.');
-		let current: any = this.config;
-
-		for (let i = 0; i < keys.length - 1; i++) {
-			const key = keys[i];
-			if (key && !(key in current)) {
-				current[key] = {};
-			}
-
-			if (key) {
-				current = current[key];
-			}
-		}
-
-		const lastKey = keys.at(-1);
-		if (lastKey) {
-			current[lastKey] = value;
-		}
-
-		await this.saveConfig();
-	}
-
-	public getConfig(): Config {
-		return {...this.config};
-	}
-
-	private async loadConfig(): Promise<void> {
+		const {configFile} = this.paths;
+		let content: unknown;
 		try {
-			await fs.mkdir(this.configDir, {recursive: true});
-
-			const configExists = await fs
-				.access(this.configFile)
-				.then(() => true)
-				.catch(() => false);
-
-			if (configExists) {
-				const configData = await fs.readFile(this.configFile, 'utf8');
-				const loadedConfig = yaml.load(configData) as Partial<Config>;
-				this.config = this.mergeConfig(DEFAULT_CONFIG, loadedConfig);
-				if (dropPinnedDefaults(this.config.advanced)) await this.saveConfig();
-			} else {
-				await this.saveConfig();
-			}
+			content = yaml.load(await fs.readFile(configFile, 'utf8')) ?? {};
 		} catch (error) {
-			this.logger.error('Error loading config:', error);
-			this.config = {...DEFAULT_CONFIG};
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+			// Going on would write over what is there at the first change
+			const {message} = error as Error;
+			throw new Error(`Cannot read ${configFile}: ${message}`, {cause: error});
 		}
+
+		if (!isSection(content)) {
+			throw new Error(`Cannot read ${configFile}: there are no settings in it`);
+		}
+
+		this.sections = new Map(
+			Object.entries(content).filter((entry): entry is [string, Section] =>
+				isSection(entry[1]),
+			),
+		);
 	}
 
-	private mergeConfig(
-		defaultConfig: Config,
-		loadedConfig: Partial<Config>,
-	): Config {
-		return {
-			...defaultConfig,
-			...loadedConfig,
-			login: {...defaultConfig.login, ...loadedConfig.login},
-			chat: {...defaultConfig.chat, ...loadedConfig.chat},
-			privacy: {...defaultConfig.privacy, ...loadedConfig.privacy},
-			notifications: {
-				...defaultConfig.notifications,
-				...loadedConfig.notifications,
-			},
-			image: {...defaultConfig.image, ...loadedConfig.image},
-			advanced: {...defaultConfig.advanced, ...loadedConfig.advanced},
-		};
+	public get<T>(key: string, fallback: T): T {
+		const [section, name] = this.split(key);
+		const values = this.sections.get(section) ?? {};
+		return Object.hasOwn(values, name) ? (values[name] as T) : fallback;
 	}
 
-	private async saveConfig(): Promise<void> {
+	/** Changes a setting at once, and then in the file; `undefined` forgets it. */
+	public async set(key: string, value: unknown): Promise<void> {
+		const [section, name] = this.split(key);
+		const {[name]: _old, ...others} = this.sections.get(section) ?? {};
+		this.sections.set(
+			section,
+			value === undefined ? others : {...others, [name]: value},
+		);
+		await this.save();
+	}
+
+	/** Sessions, downloads and whatever else must outlive the app */
+	public getDataDir(): string {
+		return this.getDirectory('advanced.dataDir', this.paths.dataDir);
+	}
+
+	public getLogsDir(): string {
+		return this.getDirectory('advanced.logsDir', this.paths.logsDir);
+	}
+
+	public getDownloadDir(): string {
+		return this.getDirectory(
+			'advanced.downloadDir',
+			path.join(this.getDataDir(), 'downloads'),
+		);
+	}
+
+	private getDirectory(key: string, fallback: string): string {
+		const chosen = this.get<string | undefined>(key, undefined);
+		return chosen ? path.resolve(expandTilde(chosen)) : fallback;
+	}
+
+	private split(key: string): [section: string, name: string] {
+		const [section, name, ...rest] = key.split('.');
+		if (!section || !name || rest.length > 0) {
+			throw new Error(`"${key}" is not a setting: use section.name`);
+		}
+
+		return [section, name];
+	}
+
+	private async save(): Promise<void> {
 		// One write at a time, or quick changes could mix in the file
-		this.pendingSave = this.pendingSave.then(async () => this.writeConfig());
-		return this.pendingSave;
-	}
-
-	private async writeConfig(): Promise<void> {
-		try {
-			await fs.mkdir(this.configDir, {recursive: true});
-			const yamlContent = yaml.dump(this.config);
-			await fs.writeFile(this.configFile, yamlContent, 'utf8');
-		} catch (error) {
-			this.logger.error('Error saving config:', error);
-		}
+		const saving = this.pendingSave.then(async () => {
+			const {configFile} = this.paths;
+			await fs.mkdir(path.dirname(configFile), {recursive: true, mode: 0o700});
+			const sections = [...this.sections].filter(
+				([, values]) => Object.keys(values).length > 0,
+			);
+			await fs.writeFile(configFile, yaml.dump(Object.fromEntries(sections)), {
+				mode: 0o600,
+			});
+		});
+		this.pendingSave = saving.catch(() => undefined);
+		return saving;
 	}
 }

@@ -171,6 +171,6 @@ test.serial('Ctrl+W deletes a word, Ctrl+U the rest', async t => {
 	t.true(lastFrame()!.includes('one two \u001B[7m'));
 	stdin.write('\u0015');
 	await delay(100);
-	t.regex(stripVTControlCharacters(String(lastFrame())), /❯ Message/);
+	t.regex(stripVTControlCharacters(String(lastFrame())), /> Message/);
 	unmount();
 });

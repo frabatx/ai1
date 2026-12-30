@@ -1,18 +1,15 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
-import type {Message} from '../source/types/instagram.js';
-import type {LiveConnection} from '../source/utils/live-connection.js';
+import type {Message} from '../source/chat/types.js';
+import type {LiveConnection} from '../source/connectors/instagram/live-connection.js';
 import {
 	describeAddress,
-	describeError,
 	describeShape,
-} from '../source/utils/shape.js';
+} from '../source/connectors/instagram/shape.js';
+import {describeError} from '../source/utils/error-text.js';
 import {makeNetworkError} from './_fake-chat.js';
-// eslint-disable-next-line import-x/no-unassigned-import -- it changes the environment
-import './_temporary-home.js';
-
-const {InstagramClient} = await import('../source/client.js');
+import {makeClient as makeEmptyClient} from './_instagram.js';
 
 const ME = '1001';
 const makeItem = (id: string, changes: Record<string, unknown> = {}) => ({
@@ -32,26 +29,25 @@ const makeLike = (id: string, userId = 1002) =>
 	});
 
 const makeClient = () => {
-	const client = new InstagramClient('someone');
+	const {account, client, ig} = makeEmptyClient();
 	const requests: Array<Record<string, unknown>> = [];
 	const inner = client as unknown as {
-		ig: Record<string, unknown> & {state: Record<string, unknown>};
 		handleLiveEvent: (wrapper: unknown) => void;
 	};
 	let items: unknown[] = [];
-	Object.defineProperty(inner.ig.state, 'cookieUserId', {value: ME});
-	Object.defineProperty(inner.ig.state, 'cookieCsrfToken', {value: 'token'});
-	inner.ig['feed'] = {
+	ig['feed'] = {
 		directThread: () => ({items: async () => items, cursor: undefined}),
 	};
-	inner.ig['request'] = {
+	ig['request'] = {
 		async send(options: Record<string, unknown>) {
 			requests.push(options);
 		},
 		sign: (form: unknown) => form,
 	};
 	return {
+		account,
 		client,
+		ig,
 		requests,
 		setItems(newItems: unknown[]) {
 			items = newItems;
@@ -142,7 +138,7 @@ test('view-once media that arrives now is a message like the others', t => {
 		threadId: '7',
 		itemType: 'view_once',
 		mediaKind: 'video',
-		media: {video_versions: [{url}]},
+		media: {videos: [{ref: url}]},
 		isOutgoing: false,
 		isOver: false,
 	});
@@ -199,21 +195,21 @@ test('what was opened here stays so, whatever Instagram says for now', async t =
 		['a', 0, false],
 		['b', 0, false],
 	]);
-	await client.markViewOnceAsOpened('7', 'a');
-	await client.markViewOnceAsOpened('7', 'b');
+	await client.markAsOpened('7', 'a', false);
+	await client.markAsOpened('7', 'b', false);
 	t.deepEqual(await read(), [
 		['a', 1, true],
 		['b', 1, false],
 	]);
-	await client.markViewOnceAsOpened('7', 'b', true);
+	await client.markAsOpened('7', 'b', true);
 	t.deepEqual(await read(), [
 		['a', 1, true],
 		['b', 2, true],
 	]);
 	t.is(requests.length, 3);
 
-	await client.shutdown();
-	await t.throwsAsync(client.markViewOnceAsOpened('7', 'c'), {
+	await client.close();
+	await t.throwsAsync(client.markAsOpened('7', 'c', false), {
 		message: 'The app is closing',
 	});
 	t.is(requests.length, 3);
@@ -221,7 +217,7 @@ test('what was opened here stays so, whatever Instagram says for now', async t =
 
 test('a chat goes back among those to read', async t => {
 	const {client, requests} = makeClient();
-	await client.markThreadAsUnread('7');
+	await client.markAsUnread('7');
 	t.is(requests.length, 1);
 	t.like(requests[0], {
 		url: '/api/v1/direct_v2/threads/7/mark_unread/',
@@ -230,10 +226,9 @@ test('a chat goes back among those to read', async t => {
 });
 
 test('the live connection can be opened again, unless the app is closing', async t => {
-	const {client} = makeClient();
+	const {client, ig} = makeClient();
 	const inner = client as unknown as {
-		ig: {feed: Record<string, unknown>};
-		realtimeStatus: string;
+		status: string;
 		liveConnection: LiveConnection | undefined;
 	};
 	let attempts = 0;
@@ -241,19 +236,19 @@ test('the live connection can be opened again, unless the app is closing', async
 		throw makeNetworkError();
 	};
 
-	inner.ig.feed['directInbox'] = () => ({
+	ig['feed']!['directInbox'] = () => ({
 		async request() {
 			attempts++;
 			return answer();
 		},
 	});
 
-	inner.realtimeStatus = 'error';
+	inner.status = 'error';
 	for (const expected of [1, 2]) {
 		// eslint-disable-next-line no-await-in-loop -- one after the other
-		await t.throwsAsync(client.retryRealtime(), {message: /ENOTFOUND/});
+		await t.throwsAsync(client.reconnect(), {message: /ENOTFOUND/});
 		t.is(attempts, expected);
-		t.true(client.hasLostRealtime());
+		t.true(client.isLost());
 	}
 
 	// For good: Instagram answered
@@ -261,31 +256,30 @@ test('the live connection can be opened again, unless the app is closing', async
 		throw new Error('login_required');
 	};
 
-	await t.throwsAsync(client.retryRealtime(), {message: 'login_required'});
-	t.false(client.hasLostRealtime());
+	await t.throwsAsync(client.reconnect(), {message: 'login_required'});
+	t.false(client.isLost());
 
 	// Closed while the answer was on its way
 	answer = async () => {
-		await client.shutdown();
+		await client.close();
 		return {seq_id: 1, snapshot_at_ms: 1};
 	};
 
-	await client.retryRealtime();
-	t.not(client.getRealtimeStatus(), 'connected');
-	inner.realtimeStatus = 'error';
-	await client.retryRealtime();
+	await client.reconnect();
+	t.not(client.getStatus(), 'connected');
+	inner.status = 'error';
+	await client.reconnect();
 	t.is(attempts, 4);
 });
 
 test('nothing is marked once the app closes, or while requests are paused', async t => {
-	const {client, requests} = makeClient();
+	const {account, client, requests} = makeClient();
 	const inner = client as unknown as {
 		realtime: unknown;
-		realtimeStatus: string;
-		requestGuard: {restore: (pause: unknown) => void};
+		status: string;
 	};
 	let problem: (() => void) | undefined;
-	inner.realtimeStatus = 'connected';
+	inner.status = 'connected';
 	inner.realtime = {
 		direct: {
 			markAsSeen: async () =>
@@ -296,14 +290,14 @@ test('nothing is marked once the app closes, or while requests are paused', asyn
 				}),
 		},
 	};
-	const marking = client.markItemAsSeen('7', '1');
-	await client.shutdown();
+	const marking = client.markAsSeen('7', '1', true);
+	await client.close();
 	problem!();
 	await marking;
 	t.deepEqual(requests, []);
 
-	inner.requestGuard.restore({pausedUntil: Date.now() + 60_000, strikes: 1});
-	await t.throwsAsync(client.markItemAsSeen('7', '1'), {
+	account.guard.restore({pausedUntil: Date.now() + 60_000, strikes: 1});
+	await t.throwsAsync(client.markAsSeen('7', '1', true), {
 		message: /slow down/,
 	});
 });

@@ -1,20 +1,19 @@
 import React from 'react';
 import {Box, Text} from 'ink';
 import Image, {useTerminalInfo} from 'ink-picture';
-import type {MediaCandidate} from '../../types/instagram.js';
+import type {MediaFile} from '../../chat/types.js';
 import type {ChatSettings} from '../../utils/chat-settings.js';
-import {fitInArea} from '../../utils/video-player.js';
+import {fitInArea} from '../../media/video-player.js';
 import {useImageProtocol} from '../hooks/use-image-protocol.js';
+import {usePhotoFile} from '../hooks/use-photo-file.js';
 import {useVoicePlayback} from '../hooks/use-voice-player.js';
 
 type MediaPreviewProperties = {
 	readonly label: string;
-	readonly image?: MediaCandidate;
+	readonly image?: MediaFile;
 	/** Number to pass to `:view`; missing when the media cannot be opened */
 	readonly viewNumber?: number;
 	readonly size: ChatSettings['previews'];
-	/** Rows under the messages, where a picture must not end up */
-	readonly footerRows?: number;
 };
 
 const MAX_CELLS = {
@@ -22,8 +21,9 @@ const MAX_CELLS = {
 	large: {columns: 30, rows: 12},
 };
 const HEADER_ROWS = 1;
-// Composer, help line and the row FullScreen leaves free
-const COMPACT_FOOTER_ROWS = 3;
+// Under the messages, where a picture must not end up: composer, help line and
+// the row FullScreen leaves free
+const FOOTER_ROWS = 3;
 
 /** A photo or video inside a chat: a thumbnail and how to open it. */
 export default function MediaPreview({
@@ -31,11 +31,11 @@ export default function MediaPreview({
 	image,
 	viewNumber,
 	size,
-	footerRows = COMPACT_FOOTER_ROWS,
 }: MediaPreviewProperties) {
 	const imageProtocol = useImageProtocol();
 	const headerRows = useVoicePlayback(Boolean) ? HEADER_ROWS + 1 : HEADER_ROWS;
 	const {cellWidth, cellHeight} = useTerminalInfo();
+	const {data} = usePhotoFile(size === 'off' ? undefined : image);
 	const description = (
 		<Text dimColor={viewNumber === undefined}>
 			{viewNumber !== undefined && <Text color="yellow">[{viewNumber}] </Text>}
@@ -48,7 +48,9 @@ export default function MediaPreview({
 	}
 
 	const fitted = fitInArea(
-		image.width && image.height ? image : {width: 1, height: 1},
+		image.width && image.height
+			? {width: image.width, height: image.height}
+			: {width: 1, height: 1},
 		{...MAX_CELLS[size], cellWidth, cellHeight},
 	);
 
@@ -59,22 +61,24 @@ export default function MediaPreview({
 				height={Math.ceil(fitted.height / cellHeight)}
 				flexShrink={0}
 			>
-				<Image
-					src={image.url}
-					alt=" "
-					objectFit="contain"
-					protocol={{full: imageProtocol}}
-					getVisibility={({position, terminalHeight, defaultVisibility}) => {
-						if (position.row < headerRows) {
-							return 'partial';
-						}
+				{data && (
+					<Image
+						src={data}
+						alt=" "
+						objectFit="contain"
+						protocol={{full: imageProtocol}}
+						getVisibility={({position, terminalHeight, defaultVisibility}) => {
+							if (position.row < headerRows) {
+								return 'partial';
+							}
 
-						const visibleBottom = Math.max(0, terminalHeight - footerRows);
-						return position.row + position.height > visibleBottom
-							? 'partial'
-							: defaultVisibility;
-					}}
-				/>
+							const visibleBottom = Math.max(0, terminalHeight - FOOTER_ROWS);
+							return position.row + position.height > visibleBottom
+								? 'partial'
+								: defaultVisibility;
+						}}
+					/>
+				)}
 			</Box>
 			{description}
 		</Box>

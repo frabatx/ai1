@@ -1,15 +1,15 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
-import type {Message, VoiceMessage} from '../source/types/instagram.js';
-import type {startPlayback} from '../source/utils/video-player.js';
+import type {Message, VoiceMessage} from '../source/chat/types.js';
+import type {startPlayback} from '../source/media/video-player.js';
 import {
 	createVoicePlayer,
 	formatVoiceTime,
 	getNextVoice,
 	getVoiceProgress,
-} from '../source/utils/voice-player.js';
-import {getWaveBars} from '../source/utils/waveform.js';
+} from '../source/media/voice-player.js';
+import {getWaveBars} from '../source/media/waveform.js';
 
 const makeVoice = (id: string, durationMs?: number): VoiceMessage => ({
 	id,
@@ -19,7 +19,7 @@ const makeVoice = (id: string, durationMs?: number): VoiceMessage => ({
 	username: 'alice',
 	isOutgoing: false,
 	itemType: 'voice',
-	audioUrl: `https://cdn.example/${id}.m4a`,
+	file: {ref: `${id}.m4a`},
 	durationMs,
 });
 
@@ -46,14 +46,14 @@ const makePlayer = (chat: Message[] = []) => {
 				sound.isStopped = true;
 			};
 		},
-		download(url) {
-			downloads.push(url);
+		download({ref}) {
+			downloads.push(ref);
 			return {
 				async *read() {
 					yield new Uint8Array();
 				},
 				stop() {
-					downloads.push(`stop ${url}`);
+					downloads.push(`stop ${ref}`);
 				},
 			};
 		},
@@ -103,11 +103,7 @@ test('one voice message at a time', t => {
 	t.true(sounds[0]!.isStopped);
 	t.like(player.getPlayback(), {isPlaying: true, position: 0});
 	t.is(player.getPlayback()!.message.id, 'two');
-	t.deepEqual(downloads, [
-		'https://cdn.example/one.m4a',
-		'stop https://cdn.example/one.m4a',
-		'https://cdn.example/two.m4a',
-	]);
+	t.deepEqual(downloads, ['one.m4a', 'stop one.m4a', 'two.m4a']);
 });
 
 test('at the end it goes away, and hearing it again downloads nothing', t => {
@@ -124,7 +120,7 @@ test('at the end it goes away, and hearing it again downloads nothing', t => {
 	player.close();
 	t.true(sounds[1]!.isStopped);
 	t.is(player.getPlayback(), undefined);
-	t.is(downloads.at(-1), 'stop https://cdn.example/one.m4a');
+	t.is(downloads.at(-1), 'stop one.m4a');
 });
 
 test('the speed changes from the same point and stays for the next ones', t => {
@@ -174,7 +170,7 @@ test('skipping many times starts the sound only once', async t => {
 	player.skip(5);
 	t.is(player.getPlayback(), undefined);
 	// It may still have been downloading
-	t.is(downloads.at(-1), 'stop https://cdn.example/one.m4a');
+	t.is(downloads.at(-1), 'stop one.m4a');
 	player.skip(5);
 	player.moveTo(0.5);
 	t.is(player.getPlayback(), undefined);
@@ -217,7 +213,7 @@ test('voice messages in a row play one after the other', async t => {
 	await delay(250);
 	t.deepEqual(
 		downloads.filter(url => !url.startsWith('stop')),
-		['https://cdn.example/one.m4a', 'https://cdn.example/three.m4a'],
+		['one.m4a', 'three.m4a'],
 	);
 	sounds.at(-1)!.onEnd();
 	t.is(player.getPlayback(), undefined);

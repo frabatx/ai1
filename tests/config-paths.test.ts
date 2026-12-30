@@ -1,200 +1,75 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
-import fs from 'node:fs';
-import os from 'node:os';
+
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'ava';
-import {
-	dropPinnedDefaults,
-	resolveDataDir,
-	resolveDataSubdir,
-	resolvePathLayout,
-} from '../source/config.js';
+import {configFile, dataDir} from './_temporary-home.js';
 
-// Each test gets an empty fake home directory under one temporary root
-const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ig-config-'));
-const makeHome = () => fs.mkdtempSync(path.join(tempRoot, 'home-'));
+const {ConfigManager, getDefaultPaths} = await import('../source/config.js');
 
-test.after.always(() => {
-	fs.rmSync(tempRoot, {recursive: true, force: true});
-});
-
-test('an existing ~/.instagram-cli config keeps everything there', t => {
-	const home = makeHome();
-	const legacyDir = path.join(home, '.instagram-cli');
-	fs.mkdirSync(legacyDir);
-	fs.writeFileSync(path.join(legacyDir, 'config.ts.yaml'), '');
-
-	const layout = resolvePathLayout({XDG_DATA_HOME: '/xdg/data'}, home);
-	const advanced = {debugMode: false};
-
-	t.is(layout.configFile, path.join(legacyDir, 'config.ts.yaml'));
-	t.is(resolveDataDir(advanced, layout), legacyDir);
-	t.is(
-		resolveDataSubdir(advanced, 'usersDir', layout),
-		path.join(legacyDir, 'users'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'cacheDir', layout),
-		path.join(legacyDir, 'cache'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'logsDir', layout),
-		path.join(legacyDir, 'logs'),
-	);
-});
-
-test('without a legacy config, XDG variables are used', t => {
-	const home = makeHome();
-	const layout = resolvePathLayout(
+test('the files go where the XDG variables say', t => {
+	t.deepEqual(
+		getDefaultPaths(
+			{
+				XDG_CONFIG_HOME: '/xdg/config',
+				XDG_DATA_HOME: '/xdg/data',
+				XDG_STATE_HOME: '/xdg/state',
+			},
+			'/home/me',
+		),
 		{
-			XDG_CONFIG_HOME: '/xdg/config',
-			XDG_DATA_HOME: '/xdg/data',
-			XDG_CACHE_HOME: '/xdg/cache',
-			XDG_STATE_HOME: '/xdg/state',
+			configFile: '/xdg/config/ai1/config.yaml',
+			dataDir: '/xdg/data/ai1',
+			logsDir: '/xdg/state/ai1/logs',
 		},
-		home,
 	);
-	const advanced = {debugMode: false};
-
-	t.is(
-		layout.configFile,
-		path.join('/xdg/config', 'instagram-cli', 'config.ts.yaml'),
-	);
-	t.is(
-		resolveDataDir(advanced, layout),
-		path.join('/xdg/data', 'instagram-cli'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'usersDir', layout),
-		path.join('/xdg/data', 'instagram-cli', 'users'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'cacheDir', layout),
-		path.join('/xdg/cache', 'instagram-cli'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'logsDir', layout),
-		path.join('/xdg/state', 'instagram-cli', 'logs'),
+	// Missing, empty and relative ones do not count
+	t.deepEqual(
+		getDefaultPaths(
+			{XDG_CONFIG_HOME: '', XDG_DATA_HOME: 'relative/data'},
+			'/home/me',
+		),
+		{
+			configFile: '/home/me/.config/ai1/config.yaml',
+			dataDir: '/home/me/.local/share/ai1',
+			logsDir: '/home/me/.local/state/ai1/logs',
+		},
 	);
 });
 
-test('unset, empty or relative XDG variables use the spec defaults', t => {
-	const home = makeHome();
-	const layout = resolvePathLayout(
-		{XDG_CONFIG_HOME: '', XDG_DATA_HOME: 'relative/data'},
-		home,
-	);
+test.serial('only what was changed is written, for its owner', async t => {
+	const config = ConfigManager.getInstance();
+	await config.initialize();
+	t.is(config.get('chat.previews', 'small'), 'small');
+	t.is(config.getDownloadDir(), path.join(dataDir, 'downloads'));
 
-	t.is(
-		layout.configFile,
-		path.join(home, '.config', 'instagram-cli', 'config.ts.yaml'),
-	);
-	t.is(layout.dataDir, path.join(home, '.local', 'share', 'instagram-cli'));
-	t.is(
-		layout.subdirDefaults.cacheDir,
-		path.join(home, '.cache', 'instagram-cli'),
-	);
-	t.is(
-		layout.subdirDefaults.logsDir,
-		path.join(home, '.local', 'state', 'instagram-cli', 'logs'),
-	);
+	await Promise.all([
+		config.set('chat.previews', 'large'),
+		config.set('advanced.downloadDir', '~/photos'),
+		config.set('chat.reels', false),
+	]);
+	t.is(config.get('chat.previews', 'small'), 'large');
+	t.regex(config.getDownloadDir(), /^\/.*\/photos$/);
+	const {mode} = await fs.stat(configFile);
+	t.is(mode & 0o777, 0o600);
+
+	await config.set('advanced.downloadDir', undefined);
+	await config.set('chat.reels', undefined);
+	t.is(await fs.readFile(configFile, 'utf8'), 'chat:\n  previews: large\n');
+	// Not something that every object has
+	t.is(config.get('chat.constructor', 'none'), 'none');
+	await t.throwsAsync(config.set('previews', 1), {message: /section.name/});
 });
 
-test('dataDir and explicit overrides are respected', t => {
-	const home = makeHome();
-	const layout = resolvePathLayout({XDG_CACHE_HOME: '/xdg/cache'}, home);
-	const advanced = {
-		debugMode: false,
-		dataDir: '/data/ig',
-		mediaDir: 'pictures',
-		logsDir: '/var/log/ig',
-	};
-
-	t.is(
-		resolveDataSubdir(advanced, 'usersDir', layout),
-		path.resolve('/data/ig/users'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'mediaDir', layout),
-		path.resolve('/data/ig/pictures'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'logsDir', layout),
-		path.resolve('/var/log/ig'),
-	);
-	// Cache stays in XDG_CACHE_HOME unless set explicitly
-	t.is(
-		resolveDataSubdir(advanced, 'cacheDir', layout),
-		path.join('/xdg/cache', 'instagram-cli'),
-	);
-});
-
-test('pinned default subdirectories are dropped only with the default dataDir', t => {
-	const home = makeHome();
-	const legacyDir = path.join(home, '.instagram-cli');
-	const pinned = {
-		usersDir: path.join(legacyDir, 'users'),
-		cacheDir: '/custom/cache',
-	};
-
-	const withDefault = {debugMode: false, dataDir: legacyDir, ...pinned};
-	t.true(dropPinnedDefaults(withDefault, home));
-	t.deepEqual(withDefault, {debugMode: false, cacheDir: '/custom/cache'});
-
-	// Sessions are still in ~/.instagram-cli/users, so keep pointing there
-	const withCustom = {debugMode: false, dataDir: '/data/ig', ...pinned};
-	t.false(dropPinnedDefaults(withCustom, home));
-	t.is(withCustom.usersDir, path.join(legacyDir, 'users'));
-});
-
-test('an old fully pinned config moved to XDG resolves to XDG paths', t => {
-	const home = makeHome();
-	const legacyDir = path.join(home, '.instagram-cli');
-	// No ~/.instagram-cli/config.ts.yaml any more, so this is XDG mode
-	const layout = resolvePathLayout({}, home);
-	const advanced = {
-		debugMode: false,
-		dataDir: legacyDir,
-		usersDir: path.join(legacyDir, 'users'),
-		cacheDir: path.join(legacyDir, 'cache'),
-		logsDir: path.join(legacyDir, 'logs'),
-	};
-
-	dropPinnedDefaults(advanced, home);
-
-	const xdgData = path.join(home, '.local', 'share', 'instagram-cli');
-	t.is(resolveDataDir(advanced, layout), xdgData);
-	t.is(
-		resolveDataSubdir(advanced, 'usersDir', layout),
-		path.join(xdgData, 'users'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'cacheDir', layout),
-		path.join(home, '.cache', 'instagram-cli'),
-	);
-	t.is(
-		resolveDataSubdir(advanced, 'logsDir', layout),
-		path.join(home, '.local', 'state', 'instagram-cli', 'logs'),
-	);
-});
-
-test('the same pinned config still resolves to ~/.instagram-cli in legacy mode', t => {
-	const home = makeHome();
-	const legacyDir = path.join(home, '.instagram-cli');
-	fs.mkdirSync(legacyDir);
-	fs.writeFileSync(path.join(legacyDir, 'config.ts.yaml'), '');
-	const layout = resolvePathLayout({}, home);
-	const advanced = {
-		debugMode: false,
-		dataDir: legacyDir,
-		usersDir: path.join(legacyDir, 'users'),
-	};
-
-	dropPinnedDefaults(advanced, home);
-
-	t.is(resolveDataDir(advanced, layout), legacyDir);
-	t.is(
-		resolveDataSubdir(advanced, 'usersDir', layout),
-		path.join(legacyDir, 'users'),
-	);
+test.serial('a file that cannot be read is not written over', async t => {
+	const config = ConfigManager.getInstance();
+	await fs.mkdir(path.dirname(configFile), {recursive: true});
+	for (const broken of ['chat: {', 'just some words', '- a\n- b']) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await fs.writeFile(configFile, broken);
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await t.throwsAsync(config.initialize(), {message: /^Cannot read/});
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		t.is(await fs.readFile(configFile, 'utf8'), broken);
+	}
 });

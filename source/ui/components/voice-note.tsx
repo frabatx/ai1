@@ -1,7 +1,7 @@
 import React from 'react';
 import {Text, useWindowSize} from 'ink';
-import type {VoiceMessage} from '../../types/instagram.js';
-import {formatVoiceTime, getVoiceProgress} from '../../utils/voice-player.js';
+import type {VoiceMessage} from '../../chat/types.js';
+import {formatVoiceTime, getVoiceProgress} from '../../media/voice-player.js';
 import {useVoicePlayback} from '../hooks/use-voice-player.js';
 import Waveform from './waveform.js';
 

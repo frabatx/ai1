@@ -5,10 +5,9 @@ import test from 'ava';
 import {MessageSyncMessageTypes} from 'instagram_mqtt';
 import {
 	parseMessageItem,
-	getBestMediaUrl,
 	getSeenByOthersAt,
-} from '../source/utils/message-parser.js';
-import type {MessageMedia, TextMessage} from '../source/types/instagram.js';
+} from '../source/connectors/instagram/message-parser.js';
+import type {TextMessage} from '../source/chat/types.js';
 
 const mockContext = {
 	userCache: new Map<string, string>(),
@@ -59,47 +58,6 @@ test('parseMessageItem skips items without item_id', t => {
 	const result = parseMessageItem(rawMessage as any, 'thread_1', mockContext);
 
 	t.is(result, undefined);
-});
-
-test('getBestMediaUrl picks highest quality video', t => {
-	const media: MessageMedia = {
-		id: 'media_1',
-		media_type: 2,
-		original_width: 1920,
-		original_height: 1080,
-		video_versions: [
-			{url: 'low.mp4', width: 320, height: 240, type: 104},
-			{url: 'high.mp4', width: 1920, height: 1080, type: 103},
-			{url: 'mid.mp4', width: 1280, height: 720, type: 103},
-		] as any,
-	};
-
-	const best = getBestMediaUrl(media);
-
-	t.truthy(best);
-	t.is(best?.url, 'high.mp4');
-	t.is(best?.type, 'video');
-});
-
-test('getBestMediaUrl picks highest quality image', t => {
-	const media: MessageMedia = {
-		id: 'media_2',
-		media_type: 1,
-		original_width: 1080,
-		original_height: 1080,
-		image_versions2: {
-			candidates: [
-				{url: 'low.jpg', width: 320, height: 240},
-				{url: 'high.jpg', width: 1080, height: 1080},
-			],
-		},
-	} as unknown as MessageMedia;
-
-	const best = getBestMediaUrl(media);
-
-	t.truthy(best);
-	t.is(best?.url, 'high.jpg');
-	t.is(best?.type, 'image');
 });
 
 test('getSeenByOthersAt ignores who is reading and malformed times', t => {

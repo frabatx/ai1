@@ -1,68 +1,140 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
-import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import process from 'node:process';
 import test from 'ava';
-import {SessionManager} from '../source/session.js';
-import {ConfigManager} from '../source/config.js';
+import {dataDir} from './_temporary-home.js';
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+const {SessionStore} =
+	await import('../source/connectors/instagram/session.js');
+const {lock, SecretFile, unlock} =
+	await import('../source/storage/secret-file.js');
+const {getSecretKey, makeKeyFile} =
+	await import('../source/storage/secret-key.js');
 
-const configManager = ConfigManager.getInstance();
+const session = {cookies: 'very secret', constants: {APP_VERSION: '1'}};
+const getMode = async (filePath: string) => {
+	const {mode} = await fs.stat(filePath);
+	return mode & 0o777;
+};
 
-async function withTempUsersDir(
-	fn: (tmpDir: string) => Promise<void>,
-): Promise<void> {
-	await configManager.initialize();
-	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ig-cli-test-'));
-	const originalUsersDir = configManager.get('advanced.usersDir');
-
-	try {
-		await configManager.set('advanced.usersDir', tmpDir);
-		await fn(tmpDir);
-	} finally {
-		await configManager.set('advanced.usersDir', originalUsersDir);
-		await fs.rm(tmpDir, {recursive: true, force: true});
+test('what is locked opens only with its key and its name', t => {
+	const key = new Uint8Array(32).fill(1);
+	const data = lock(key, 'mine', 'hello');
+	t.is(unlock(key, 'mine', data), 'hello');
+	t.notDeepEqual(lock(key, 'mine', 'hello'), data);
+	t.throws(() => unlock(new Uint8Array(32).fill(2), 'mine', data));
+	t.throws(() => unlock(key, 'yours', data));
+	const changed = Uint8Array.from(data);
+	changed.set([changed.at(-1)! ^ 1], changed.length - 1);
+	t.throws(() => unlock(key, 'mine', changed));
+	for (const other of [new Uint8Array(), new TextEncoder().encode('{}')]) {
+		t.throws(() => unlock(key, 'mine', other), {
+			message: 'This file was not written by the app',
+		});
 	}
-}
+});
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
+test('a session is kept locked, and only for its owner', async t => {
+	const store = new SessionStore('alice');
+	t.is(await store.loadSession(), undefined);
+	await store.saveSession(session);
+	const directory = path.join(dataDir, 'instagram/alice');
+	const file = path.join(directory, 'session');
+	t.is(await getMode(file), 0o600);
+	t.is(await getMode(directory), 0o700);
+	t.is(await getMode(process.env['AI1_KEY_FILE']!), 0o600);
+	const content = await fs.readFile(file, 'latin1');
+	t.false(content.includes('secret'));
 
-test.serial(
-	'SessionManager: session file is written with owner-only permissions',
-	async t => {
-		await withTempUsersDir(async tmpDir => {
-			const manager = new SessionManager('test-user');
-			await manager.saveSession({test: 'data'});
+	const again = new SessionStore('alice');
+	t.deepEqual(await again.loadSession(), {cookies: 'very secret'});
+	// Under the name of someone else it is of no use
+	const other = path.join(dataDir, 'instagram/bob');
+	await fs.mkdir(other, {recursive: true});
+	await fs.copyFile(file, path.join(other, 'session'));
+	await t.throwsAsync(new SessionStore('bob').loadSession());
 
-			const sessionPath = path.join(tmpDir, 'test-user', 'session.ts.json');
-			const stat = await fs.stat(sessionPath);
+	await again.deleteSession();
+	t.is(await again.loadSession(), undefined);
+	t.deepEqual(await fs.readdir(directory), []);
+});
 
-			t.is(
-				stat.mode & 0o777,
-				0o600,
-				'Session file should be owner read/write only (0o600)',
-			);
-		});
-	},
-);
+test('no username leads out of the folder of the sessions', async t => {
+	for (const name of ['.', '..']) {
+		t.throws(() => new SessionStore(name), {message: /not a username/});
+	}
 
-test.serial(
-	'SessionManager: session directory is created with owner-only permissions',
-	async t => {
-		await withTempUsersDir(async tmpDir => {
-			const manager = new SessionManager('test-user-dir');
-			await manager.saveSession({test: 'data'});
+	await new SessionStore('../../away').saveSession(session);
+	const names = await fs.readdir(path.join(dataDir, 'instagram'));
+	t.true(names.includes('..%2F..%2Faway'));
+});
 
-			const dirPath = path.join(tmpDir, 'test-user-dir');
-			const stat = await fs.stat(dirPath);
+test('writes come one at a time, and the last one stays', async t => {
+	const filePath = path.join(dataDir, 'many');
+	let asked = 0;
+	const file = new SecretFile(filePath, 'many', async () => {
+		asked++;
+		if (asked === 1) throw new Error('The Keychain is locked');
+		return new Uint8Array(32);
+	});
+	await t.throwsAsync(file.write('zero'), {message: /locked/});
+	await Promise.all(['one', 'two', 'three'].map(async x => file.write(x)));
+	t.is(asked, 2);
+	t.is(await file.read(), 'three');
 
-			t.is(
-				stat.mode & 0o777,
-				0o700,
-				'Session directory should be owner-only (0o700)',
-			);
-		});
-	},
-);
+	// Nothing new to write
+	const {mtimeMs} = await fs.stat(filePath);
+	await file.write('three');
+	const after = await fs.stat(filePath);
+	t.is(after.mtimeMs, mtimeMs);
+});
+
+test('the key is made once, and never replaced', async t => {
+	const filePath = path.join(dataDir, 'keys/one');
+	const store = makeKeyFile(filePath);
+	const key = await getSecretKey(store);
+	t.is(key.length, 32);
+	t.deepEqual(await getSecretKey(store), key);
+	await t.throwsAsync(store.add('another'), {code: 'EEXIST'});
+	t.deepEqual(await fs.readdir(path.dirname(filePath)), ['one']);
+
+	// Asked for twice at once, it is the same
+	const other = makeKeyFile(path.join(dataDir, 'keys/two'));
+	const [first, second] = await Promise.all([
+		getSecretKey(other),
+		getSecretKey(other),
+	]);
+	t.deepEqual(first, second);
+
+	// A new one would make the old files useless
+	let isReplaced = false;
+	await fs.writeFile(filePath, 'not a key');
+	await t.throwsAsync(getSecretKey(store), {message: /not a valid one/});
+	await t.throwsAsync(
+		getSecretKey({
+			async read() {
+				throw new Error('The Keychain did not give the key');
+			},
+			async add() {
+				isReplaced = true;
+			},
+		}),
+		{message: 'The Keychain did not give the key'},
+	);
+	t.false(isReplaced);
+});
+
+test('a pause of the requests outlives the app', async t => {
+	const store = new SessionStore('carol');
+	t.is(await store.loadRequestPause(), undefined);
+	const pause = {pausedUntil: 1_800_000_000_000, strikes: 2};
+	await store.saveRequestPause(pause);
+	t.deepEqual(await store.loadRequestPause(), pause);
+	await fs.writeFile(
+		path.join(dataDir, 'instagram/carol/request-pause.json'),
+		'{"pausedUntil":"soon"}',
+	);
+	t.is(await store.loadRequestPause(), undefined);
+});

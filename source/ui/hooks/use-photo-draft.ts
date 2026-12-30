@@ -1,25 +1,26 @@
 import {useEffect, useRef, useState} from 'react';
-import type {Message, Thread} from '../../types/instagram.js';
-import type {ClipboardContent} from '../../utils/clipboard.js';
-import {acceptFirstMessage} from '../../utils/chat-commands.js';
+import type {Message, Thread} from '../../chat/types.js';
+import type {ClipboardContent} from '../../media/clipboard.js';
+import {acceptFirstMessage} from '../../chat/chat-commands.js';
 import {getErrorText, notLoadedMessage} from '../../utils/error-text.js';
-import {describeSendProblem, isUncertain} from '../../utils/photo-sender.js';
+import {describeSendProblem, isUncertain} from '../../chat/send-problem.js';
 import {
 	PHOTO_VIEWS,
 	preparePhoto,
 	type Photo,
 	type PhotoView,
-} from '../../utils/photo.js';
+} from '../../media/photo.js';
 
 export type PhotoDraft = {
 	readonly photo: Photo;
 	readonly view: PhotoView;
 	readonly isSending: boolean;
-	/** Whether it was sent already without a clear answer from Instagram */
+	/** Whether it was sent already without a clear answer */
 	readonly isUncertain?: boolean;
 };
 
 type PhotoDraftOptions = {
+	readonly serviceName: string;
 	readonly thread: Thread | undefined;
 	readonly messages: Message[];
 	/** Whether the chat is loaded, and something can be sent */
@@ -57,7 +58,7 @@ export type PhotoDraftActions = {
 	readonly sendDraft: (draft: PhotoDraft) => Promise<boolean>;
 };
 
-/** Whether Instagram shows a photo in another way than the one chosen. */
+/** Whether a photo is shown in another way than the one chosen. */
 export const isSentOtherwise = (message: Message, view: PhotoView): boolean =>
 	view !== 'keep' &&
 	(message.itemType === 'media' ||
@@ -65,6 +66,7 @@ export const isSentOtherwise = (message: Message, view: PhotoView): boolean =>
 
 /** A photo from the clipboard, waiting in a chat to be sent. */
 export function usePhotoDraft({
+	serviceName,
 	thread,
 	messages,
 	isReady,
@@ -124,19 +126,19 @@ export function usePhotoDraft({
 		if (wrong.length === 0) return;
 
 		onError(
-			'Careful: Instagram did not make that photo disappear. To take it back: Tab, choose it, : and unsend',
+			`Careful: ${serviceName} did not make that photo disappear. To take it back: Tab, choose it, : and unsend`,
 		);
 		setSentViews(previous => {
 			const others = new Map(previous);
 			for (const {id} of wrong) others.delete(id);
 			return others;
 		});
-	}, [messages, sentViews, onError]);
+	}, [messages, sentViews, onError, serviceName]);
 
-	const getProblem = ({id, isRequest}: Thread) => {
+	const getProblem = ({id, isRequest, personId}: Thread) => {
 		if (isRequest) return acceptFirstMessage;
 		// The id of a new chat changes once it is loaded
-		if (id.startsWith('PENDING_')) return notLoadedMessage;
+		if (personId !== undefined) return notLoadedMessage;
 		return draftsRef.current.get(id)?.isSending
 			? 'Wait: the photo is still on its way'
 			: undefined;

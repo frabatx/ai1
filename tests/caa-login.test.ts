@@ -2,7 +2,7 @@
 
 import test from 'ava';
 import {IgApiClient} from 'instagram-private-api';
-import {CaaTransport} from '../source/utils/caa-transport.js';
+import {CaaTransport} from '../source/connectors/instagram/caa-transport.js';
 import {getLogger} from '../source/utils/logger.js';
 import {
 	CaaLogin,
@@ -10,7 +10,7 @@ import {
 	extractEmbeddedLogin,
 	extractLoginContext,
 	summarizeCaaResponse,
-} from '../source/utils/caa-login.js';
+} from '../source/connectors/instagram/caa-login.js';
 
 const twoStepApp = 'com.bloks.www.two_step_verification.entrypoint';
 const apApp = 'com.bloks.www.ap.two_step_verification.entrypoint_async';

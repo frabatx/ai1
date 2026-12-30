@@ -3,15 +3,17 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Box, Text, useInput, useStdout, useWindowSize} from 'ink';
 import open from 'open';
 import Image, {useTerminalInfo, type ImageProtocolName} from 'ink-picture';
-import type {ViewerItem} from '../../utils/viewable.js';
+import type {ViewerItem} from '../../chat/viewable.js';
 import {
 	clearFrames,
 	encodeFrame,
 	getVideoLayout,
 	startPlayback,
-} from '../../utils/video-player.js';
+} from '../../media/video-player.js';
 import {createContextualLogger} from '../../utils/logger.js';
-import {downloadMedia, type MediaDownload} from '../../utils/media-download.js';
+import type {MediaDownload} from '../../media/media-download.js';
+import {useConnector} from '../context/connector-context.js';
+import {usePhotoFile} from '../hooks/use-photo-file.js';
 import FullScreen from './full-screen.js';
 
 type MediaViewerProperties = {
@@ -38,7 +40,13 @@ export default function MediaViewer({
 	const {stdout} = useStdout();
 	const terminal = useTerminalInfo();
 	const isPlayable = item.kind === 'video';
-	const photo = useMemo(() => item.data && Buffer.from(item.data), [item]);
+	const connector = useConnector();
+	const webAddress = item.isEphemeral
+		? undefined
+		: connector.getWebAddress(item.file);
+	// What disappears is already here, and must not stay among the others
+	const given = useMemo(() => item.data && Buffer.from(item.data), [item]);
+	const photo = usePhotoFile(isPlayable || given ? undefined : item.file);
 	const canPlay = terminal.supportsKittyGraphics;
 
 	const [playback, setPlayback] = useState({
@@ -61,7 +69,7 @@ export default function MediaViewer({
 	const areaRows = Math.max(1, rows - 3);
 	const layout = useMemo(
 		() =>
-			getVideoLayout(item, {
+			getVideoLayout(item.file, {
 				row: 2,
 				column: 1,
 				rows: areaRows,
@@ -83,7 +91,7 @@ export default function MediaViewer({
 		if (!playback.isPlaying) return;
 
 		// Once for the whole time it is on screen
-		downloadRef.current ??= item.download ?? downloadMedia(item.url);
+		downloadRef.current ??= item.download ?? connector.download(item.file);
 		return startPlayback({
 			media: downloadRef.current,
 			size: {width: layout.pixelWidth, height: layout.pixelHeight},
@@ -117,7 +125,17 @@ export default function MediaViewer({
 				setError(message);
 			},
 		});
-	}, [item, layout, playback, hasSound, stdout, onClose, seek, forgetDownload]);
+	}, [
+		connector,
+		item,
+		layout,
+		playback,
+		hasSound,
+		stdout,
+		onClose,
+		seek,
+		forgetDownload,
+	]);
 
 	useEffect(() => forgetDownload, [item, forgetDownload]);
 
@@ -133,8 +151,8 @@ export default function MediaViewer({
 	useInput((input, key) => {
 		if (key.escape || input === 'q') {
 			onClose();
-		} else if (input === 'o' && !item.isEphemeral) {
-			void open(item.url);
+		} else if (input === 'o' && webAddress) {
+			void open(webAddress);
 		} else if (!isPlayable || !canPlay) {
 			// The keys below only make sense for something that plays
 		} else if (input === ' ') {
@@ -150,6 +168,8 @@ export default function MediaViewer({
 		}
 	});
 
+	const picture = given ?? photo.data;
+	const problem = error ?? photo.problem;
 	const keys = [
 		isPlayable && canPlay
 			? `${playback.isPlaying ? '▶' : '⏸'} ${formatPosition(seconds)}   Space ${
@@ -160,7 +180,7 @@ export default function MediaViewer({
 			? `←→ ${SEEK_SECONDS} seconds`
 			: undefined,
 		isPlayable && canPlay ? `m ${hasSound ? 'mute' : 'unmute'}` : undefined,
-		item.isEphemeral ? undefined : 'o open in browser',
+		webAddress && 'o open in browser',
 		'Esc close',
 	]
 		.filter(Boolean)
@@ -181,11 +201,11 @@ export default function MediaViewer({
 					alignItems="center"
 					justifyContent="center"
 				>
-					{error ? (
-						<Text color="red">{error}</Text>
-					) : item.kind === 'image' ? (
+					{problem ? (
+						<Text color="red">{problem}</Text>
+					) : picture ? (
 						<Image
-							src={photo ?? item.url}
+							src={picture}
 							width={columns}
 							height={areaRows}
 							objectFit="contain"
@@ -193,7 +213,9 @@ export default function MediaViewer({
 							protocol={{full: protocol}}
 						/>
 					) : canPlay ? null : (
-						<Text dimColor>This terminal cannot show videos.</Text>
+						<Text dimColor>
+							{isPlayable ? 'This terminal cannot show videos.' : 'Loading...'}
+						</Text>
 					)}
 				</Box>
 				<Box paddingX={1} height={1} flexShrink={0}>

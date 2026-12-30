@@ -5,9 +5,12 @@ import test from 'ava';
 // eslint-disable-next-line import-x/no-unassigned-import -- it changes the environment
 import './_temporary-home.js';
 
-const {isTrustedMediaUrl, sanitizeDeep, sanitizeText} =
+const {sanitizeDeep, sanitizeText} =
 	await import('../source/utils/safe-content.js');
-const {parseMessageItem} = await import('../source/utils/message-parser.js');
+const {isTrustedAddress} =
+	await import('../source/connectors/instagram/trusted-media.js');
+const {parseMessageItem} =
+	await import('../source/connectors/instagram/message-parser.js');
 const {ConfigManager} = await import('../source/config.js');
 
 const context = {
@@ -44,18 +47,18 @@ test('nested text is cleaned, dates are left alone', t => {
 });
 
 test.serial('media only comes from the servers of Instagram', t => {
-	t.true(isTrustedMediaUrl('https://scontent-mxp1-1.cdninstagram.com/a.jpg'));
-	t.true(isTrustedMediaUrl('https://video.xx.fbcdn.net/a.mp4'));
+	t.true(isTrustedAddress('https://scontent-mxp1-1.cdninstagram.com/a.jpg'));
+	t.true(isTrustedAddress('https://video.xx.fbcdn.net/a.mp4'));
 	const untrusted = [
 		'http://scontent.cdninstagram.com/a.jpg',
 		'file:///etc/passwd',
 		'/etc/passwd',
 		'https://cdninstagram.com.bad.example/a.jpg',
 		'https://badcdninstagram.com/a.jpg',
-		undefined,
+		'',
 	];
 	t.deepEqual(
-		untrusted.filter(address => isTrustedMediaUrl(address)),
+		untrusted.filter(address => isTrustedAddress(address)),
 		[],
 	);
 });
@@ -78,11 +81,7 @@ test('messages are safe as soon as they are read', t => {
 		},
 	});
 	t.like(media, {
-		media: {
-			image_versions2: {
-				candidates: [{url: 'https://a.fbcdn.net/a.jpg'}],
-			},
-		},
+		media: {photos: [{ref: 'https://a.fbcdn.net/a.jpg'}]},
 	});
 
 	t.like(
@@ -97,8 +96,8 @@ test('messages are safe as soon as they are read', t => {
 test.serial('a voice never comes from the servers of the GIFs', async t => {
 	const gif = 'https://media.giphy.com/a.m4a';
 	const audio = {audio_src: gif};
-	await ConfigManager.getInstance().set('chat.gifs', true);
-	t.true(isTrustedMediaUrl(gif));
+	await ConfigManager.getInstance().set('instagram.gifs', true);
+	t.true(isTrustedAddress(gif));
 	t.like(parse({item_type: 'voice_media', voice_media: {media: {audio}}}), {
 		itemType: 'placeholder',
 		text: '[Voice message]',
@@ -107,7 +106,7 @@ test.serial('a voice never comes from the servers of the GIFs', async t => {
 	t.like(parse({item_type: 'voice_media', voice_media: {media: {audio}}}), {
 		itemType: 'voice',
 	});
-	await ConfigManager.getInstance().set('chat.gifs', false);
+	await ConfigManager.getInstance().set('instagram.gifs', false);
 });
 
 test('a message in an unknown shape does not hide the others', t => {

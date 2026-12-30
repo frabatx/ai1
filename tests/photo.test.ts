@@ -5,14 +5,14 @@ import {Buffer} from 'node:buffer';
 import test from 'ava';
 import {IgApiClient} from 'instagram-private-api';
 import {Jimp} from 'jimp';
-import {preparePhoto, type PhotoView} from '../source/utils/photo.js';
-import {RequestLimitError} from '../source/utils/request-guard.js';
+import {preparePhoto, type PhotoView} from '../source/media/photo.js';
+import {RequestLimitError} from '../source/connectors/instagram/request-guard.js';
 import {
 	explainLostAnswer,
-	isUncertain,
 	sendUploadedPhoto,
 	uploadPhoto,
-} from '../source/utils/photo-sender.js';
+} from '../source/connectors/instagram/photo-sender.js';
+import {isUncertain} from '../source/chat/send-problem.js';
 
 const makePicture = async (
 	width: number,

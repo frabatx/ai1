@@ -21,11 +21,8 @@ if (values.production) {
 
 async function runBuild() {
 	const entryPoints = ['source/cli.ts', 'source/commands/**/*.tsx'];
-
-	// Include mocks if not production
-	if (!values.production) {
-		entryPoints.push('source/mocks/cli.mock.ts');
-	}
+	// The demo is only for who works on the app
+	if (!values.production) entryPoints.push('source/demo/cli.tsx');
 
 	const buildOptions = {
 		entryPoints,

@@ -1,0 +1,185 @@
+// What the screen knows of a conversation, whichever service it comes from
+
+/**
+ * A photo, a video or a sound in one of its sizes. Only the service it comes
+ * from knows how to get it from `ref`.
+ */
+export type MediaFile = {
+	readonly ref: string;
+	readonly width?: number;
+	readonly height?: number;
+};
+
+export type Media = {
+	readonly id: string;
+	readonly kind: 'photo' | 'video';
+	/** The photo, or a still of the video, in every size there is */
+	readonly photos: readonly MediaFile[];
+	readonly videos: readonly MediaFile[];
+};
+
+/** Something published, that someone shared in a chat */
+export type Post = {
+	readonly id: string;
+	readonly author: string;
+	readonly caption?: string;
+	readonly publishedAt?: Date;
+	readonly likeCount: number;
+	readonly commentCount: number;
+	/** More than one for an album */
+	readonly items: readonly Media[];
+};
+
+export type Reaction = {
+	readonly emoji: string;
+	readonly senderId: string;
+};
+
+export type RepliedToMessage = {
+	readonly id: string;
+	readonly userId: string;
+	readonly username: string;
+	readonly text?: string;
+	readonly itemType: string;
+};
+
+type BaseMessage = {
+	readonly id: string;
+	readonly timestamp: Date;
+	/** The same moment as the service gives it, to put in order what is close */
+	readonly microseconds?: number;
+	readonly userId: string;
+	readonly username: string;
+	readonly isOutgoing: boolean;
+	readonly threadId: string;
+	readonly reactions?: readonly Reaction[];
+	readonly repliedTo?: RepliedToMessage;
+	/** Set on what was written here, until the service sends it back */
+	readonly delivery?: 'sending' | 'sent';
+};
+
+export type TextMessage = BaseMessage & {
+	readonly itemType: 'text';
+	readonly text: string;
+};
+
+export type MediaMessage = BaseMessage & {
+	readonly itemType: 'media';
+	readonly media: Media;
+};
+
+export type LinkMessage = BaseMessage & {
+	readonly itemType: 'link';
+	readonly link: {readonly url: string; readonly text: string};
+};
+
+export type PlaceholderMessage = BaseMessage & {
+	readonly itemType: 'placeholder';
+	readonly text: string;
+	/** Something shown only in the list, such as a like */
+	readonly isHidden?: boolean;
+};
+
+export type ShareMessage = BaseMessage & {
+	readonly itemType: 'share';
+	readonly shareKind: 'post' | 'reel' | 'story';
+	readonly post: Post;
+	/** Set when only a preview came with the message: the post to ask for */
+	readonly fetchId?: string;
+};
+
+/** Photo or video that disappears after being opened */
+export type ViewOnceMessage = BaseMessage & {
+	readonly itemType: 'view_once';
+	/** `replayable` media can be opened a second time */
+	readonly viewMode: 'once' | 'replayable';
+	readonly mediaKind: Media['kind'];
+	/** Missing when it did not come: it may do so if asked again */
+	readonly media?: Media;
+	/** How many times the current user opened it */
+	readonly openCount: number;
+	/** Whether it was opened as many times as it could be */
+	readonly isOver?: boolean;
+};
+
+export type VoiceMessage = BaseMessage & {
+	readonly itemType: 'voice';
+	readonly file: MediaFile;
+	readonly durationMs?: number;
+	/** How loud it is from the beginning to the end */
+	readonly waveform?: readonly number[];
+};
+
+export type Message =
+	| TextMessage
+	| MediaMessage
+	| LinkMessage
+	| PlaceholderMessage
+	| ShareMessage
+	| ViewOnceMessage
+	| VoiceMessage;
+
+export type MessagePage = {
+	/** Oldest first */
+	readonly messages: Message[];
+	/** Where the older ones start; missing when there are no more */
+	readonly cursor: string | undefined;
+	/** Last thing the others did without writing, such as a like */
+	readonly activity?: Message;
+};
+
+export type User = {
+	readonly id: string;
+	readonly username: string;
+	readonly fullName: string;
+};
+
+export type Thread = {
+	readonly id: string;
+	readonly title: string;
+	readonly users: readonly User[];
+	readonly lastMessage?: Message;
+	readonly lastActivity: Date;
+	readonly unread: boolean;
+	/** Put among those to read by hand, on any device */
+	readonly isMarkedUnread?: boolean;
+	readonly muted: boolean;
+	/** Message request that has not been accepted yet */
+	readonly isRequest?: boolean;
+	/** Also when only one other person is left */
+	readonly isGroup?: boolean;
+	/** The others have seen what was written until this moment */
+	readonly seenAt?: Date;
+	/** Someone found by searching: the chat with them is still to be opened */
+	readonly personId?: string;
+};
+
+export type ThreadPage = {
+	readonly threads: Thread[];
+	readonly hasMore: boolean;
+};
+
+/** What is on screen */
+export type ChatState = {
+	readonly currentThread?: Thread;
+	readonly threads: Thread[];
+	readonly messages: Message[];
+	readonly loading: boolean;
+	readonly loadingMoreThreads?: boolean;
+	readonly error?: string;
+	readonly messageCursor?: string;
+	readonly hasMoreThreads?: boolean;
+	/** An id and not a position: messages can be added on both sides */
+	readonly selectedMessageId: string | undefined;
+	readonly isSelectionMode: boolean;
+};
+
+export type ReactionEvent = Reaction & {
+	readonly threadId: string;
+	readonly messageId: string;
+};
+
+export type SeenEvent = {
+	readonly threadId: string;
+	readonly messageId: string;
+};

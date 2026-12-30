@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test, {type ExecutionContext} from 'ava';
-import type {Message, Thread} from '../source/types/instagram.js';
-import {Inbox} from '../source/utils/inbox.js';
+import type {Message, Thread} from '../source/chat/types.js';
+import {Inbox} from '../source/chat/inbox.js';
 import {makeGate} from './_fake-chat.js';
 
 // What is to read, whatever comes twice, late or together. Times are in seconds
@@ -51,10 +51,16 @@ const makeThread = (
 const makeInbox = (...threads: Thread[]) => {
 	const sent: string[] = [];
 	const answer: {gate?: Promise<void>; problem?: Error} = {};
-	const inbox = new Inbox(async (_threadId, itemId, isLive) => {
-		sent.push(`${itemId}${isLive ? ' live' : ''}`);
-		await answer.gate;
-		if (answer.problem) throw answer.problem;
+	const inbox = new Inbox({
+		folders: [
+			{id: 'primary', label: 'Primary'},
+			{id: 'requests', label: 'Requests', isRequests: true},
+		],
+		async markAsSeen(_threadId, messageId, isLive) {
+			sent.push(`${messageId}${isLive ? ' live' : ''}`);
+			await answer.gate;
+			if (answer.problem) throw answer.problem;
+		},
 	});
 	const load = (loaded: Thread[], askedAt = inbox.now(), hasMore = true) => {
 		inbox.addFirstPage('primary', {threads: loaded, hasMore, askedAt});

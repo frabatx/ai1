@@ -3,8 +3,10 @@ import {Box, Text} from 'ink';
 import TextInput from './text-input.js';
 
 export default function LoginForm({
+	title,
 	onSubmit,
 }: {
+	readonly title: string;
 	readonly onSubmit: (username: string, password: string) => void;
 }) {
 	const [username, setUsername] = useState('');
@@ -13,7 +15,7 @@ export default function LoginForm({
 
 	return (
 		<Box flexDirection="column">
-			<Text>Instagram Login</Text>
+			<Text>{title}</Text>
 			{step === 'username' ? (
 				<TextInput
 					showCursor
@@ -21,7 +23,7 @@ export default function LoginForm({
 					value={username}
 					onChange={setUsername}
 					onSubmit={() => {
-						setStep('password');
+						if (username.trim()) setStep('password');
 					}}
 				/>
 			) : (
@@ -31,7 +33,7 @@ export default function LoginForm({
 					value={password}
 					onChange={setPassword}
 					onSubmit={() => {
-						onSubmit(username, password);
+						if (password) onSubmit(username.trim(), password);
 					}}
 				/>
 			)}

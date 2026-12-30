@@ -1,6 +1,4 @@
 import {ConfigManager} from '../config.js';
-import {getChatSettings} from './chat-settings.js';
-import {DEFAULT_BACKGROUND_LIMIT} from './request-guard.js';
 
 type SettingValue = string | number | boolean;
 
@@ -9,29 +7,22 @@ export type AppSetting = {
 	readonly key: string;
 	readonly label: string;
 	readonly help: string;
-	readonly defaultValue: SettingValue | (() => SettingValue);
+	readonly defaultValue: SettingValue;
 	readonly options: ReadonlyArray<{value: SettingValue; label: string}>;
 };
 
-const onOff = [
+export const onOff = [
 	{value: true, label: 'on'},
 	{value: false, label: 'off'},
 ];
 
-/** What can be changed from inside the app */
+/** What can be changed from inside the app, whichever the service */
 export const appSettings: readonly AppSetting[] = [
-	{
-		key: 'chat.compact',
-		label: 'Compact view',
-		help: 'One row for each chat and message, to see more of them.',
-		defaultValue: false,
-		options: onOff,
-	},
 	{
 		key: 'chat.previews',
 		label: 'Thumbnails',
 		help: 'Size of photos and videos inside a conversation.',
-		defaultValue: () => getChatSettings().previews,
+		defaultValue: 'small',
 		options: [
 			{value: 'off', label: 'off'},
 			{value: 'small', label: 'small'},
@@ -78,13 +69,6 @@ export const appSettings: readonly AppSetting[] = [
 		options: onOff,
 	},
 	{
-		key: 'chat.gifs',
-		label: 'GIFs',
-		help: 'They are kept by Giphy, not by Instagram: when on, Giphy sees your address and which GIF you look at. Shows when you open the chat again.',
-		defaultValue: false,
-		options: onOff,
-	},
-	{
 		key: 'chat.vimKeys',
 		label: 'Vim keys',
 		help: 'In a chat, Esc goes from writing to the messages: j and k move, i goes back to writing, Esc again goes to the list.',
@@ -105,33 +89,13 @@ export const appSettings: readonly AppSetting[] = [
 		defaultValue: false,
 		options: onOff,
 	},
-	{
-		key: 'advanced.backgroundLimit',
-		label: 'Automatic requests',
-		help: 'Most checks per hour the app makes on its own. What you do yourself always goes through.',
-		defaultValue: DEFAULT_BACKGROUND_LIMIT,
-		options: [
-			{value: 10, label: '10 per hour'},
-			{value: 20, label: '20 per hour'},
-			{value: 40, label: '40 per hour'},
-			{value: 0, label: 'no limit'},
-		],
-	},
-	{
-		key: 'advanced.strictConnection',
-		label: 'Strict connection',
-		help: 'Talks only to the servers of Instagram, checking that they belong to Meta. Turn off only for a company proxy you trust. Changes when you open the app again.',
-		defaultValue: true,
-		options: onOff,
-	},
 ];
 
-export function getSettingValue({key, defaultValue}: AppSetting): SettingValue {
-	return ConfigManager.getInstance().get<SettingValue>(
-		key,
-		typeof defaultValue === 'function' ? defaultValue() : defaultValue,
-	);
-}
+export const getSettingValue = ({
+	key,
+	defaultValue,
+}: AppSetting): SettingValue =>
+	ConfigManager.getInstance().get(key, defaultValue);
 
 /** Label of the current value, also when it was typed by hand in the config */
 export function getSettingLabel(setting: AppSetting): string {

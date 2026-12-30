@@ -5,7 +5,7 @@ import {
 	getMediaIdFromUrl,
 	parseInstagramRedirectUrl,
 	parseRichContent,
-} from '../source/utils/rich-media-parser.js';
+} from '../source/connectors/instagram/rich-media-parser.js';
 
 const me = '1001';
 const image = {
@@ -88,8 +88,8 @@ test('reels are parsed from both the full and the preview-only format', t => {
 		},
 		me,
 	);
-	t.like(full, {itemType: 'media_share', shareKind: 'reel'});
-	t.true(full?.itemType === 'media_share' && full.fetchMediaId === undefined);
+	t.like(full, {itemType: 'share', shareKind: 'reel'});
+	t.true(full?.itemType === 'share' && full.fetchId === undefined);
 
 	const preview = parseRichContent(
 		{
@@ -105,9 +105,9 @@ test('reels are parsed from both the full and the preview-only format', t => {
 		me,
 	);
 	t.like(preview, {
-		itemType: 'media_share',
+		itemType: 'share',
 		shareKind: 'reel',
-		fetchMediaId: '42',
+		fetchId: '42',
 	});
 });
 
@@ -196,7 +196,7 @@ test('voice messages, GIFs and expired stories', t => {
 		),
 		{
 			itemType: 'voice',
-			audioUrl: 'https://cdn.example/v.m4a',
+			file: {ref: 'https://cdn.example/v.m4a'},
 			durationMs: 900,
 			waveform: [0.1, 1, 0],
 		},
@@ -246,7 +246,7 @@ test('a shared story is never an unknown type', t => {
 			target_url: 'https://www.instagram.com/stories/bob/99?utm_source=x',
 			header_title_text: 'bob',
 		}),
-		{itemType: 'media_share', shareKind: 'story', fetchMediaId: '99'},
+		{itemType: 'share', shareKind: 'story', fetchId: '99'},
 	);
 
 	// Without a number there is still the picture that came with it
@@ -255,10 +255,8 @@ test('a shared story is never an unknown type', t => {
 		preview_url: 'https://cdn.example/p.jpg',
 		header_title_text: 'bob',
 	});
-	t.like(picture, {itemType: 'media_share', shareKind: 'story'});
-	t.true(
-		picture?.itemType === 'media_share' && picture.fetchMediaId === undefined,
-	);
+	t.like(picture, {itemType: 'share', shareKind: 'story'});
+	t.true(picture?.itemType === 'share' && picture.fetchId === undefined);
 
 	t.deepEqual(parse({title_text: 'No longer available'}), {
 		itemType: 'placeholder',
@@ -284,7 +282,7 @@ test('a card that is not a post leads where it says', t => {
 		link: {text: 'A shop', url: 'https://shop.example/item?id=42'},
 	});
 	t.like(parse('https://www.instagram.com/reel/AAA/?id=42_7'), {
-		itemType: 'media_share',
+		itemType: 'share',
 		shareKind: 'reel',
 	});
 	t.is(parse(), undefined);
@@ -305,8 +303,8 @@ test('a preview without a size gets a usual one', t => {
 			preview_url: 'https://scontent.cdninstagram.com/a.jpg',
 		};
 		const content = parseRichContent({item_type: type, [type]: [share]}, '1');
-		return content?.itemType === 'media_share'
-			? content.mediaSharePost.image_versions2?.candidates?.[0]
+		return content?.itemType === 'share'
+			? content.post.items[0]?.photos[0]
 			: undefined;
 	};
 

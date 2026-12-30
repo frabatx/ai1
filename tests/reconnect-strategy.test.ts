@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
-import {ReconnectStrategy} from '../source/utils/reconnect-strategy.js';
+import {ReconnectStrategy} from '../source/connectors/instagram/reconnect-strategy.js';
 
 test('waits longer after each failure, up to two minutes, without giving up', t => {
 	const strategy = new ReconnectStrategy(() => 0);

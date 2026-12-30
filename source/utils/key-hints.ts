@@ -5,8 +5,6 @@ export type KeyHint = readonly [key: string, action: string];
 
 type KeyHintsState = {
 	readonly screen: 'threads' | 'chat' | 'search';
-	/** The roomier layout can also be left with Esc, as it always could */
-	readonly isCompact: boolean;
 	/** Esc goes from the text to the messages, and from there to the list */
 	readonly hasVimKeys: boolean;
 	readonly isSettingsQuery: boolean;
@@ -54,7 +52,7 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 				['s', 'settings'],
 				['r', 'refresh'],
 			],
-			back: [state.isCompact ? 'q' : 'Esc', 'quit'],
+			back: ['q', 'quit'],
 		};
 	}
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import {Box, Text, useInput} from 'ink';
 import {useTerminalInfo} from 'ink-picture';
-import type {ViewOnceMessage} from '../../types/instagram.js';
+import type {ViewOnceMessage} from '../../chat/types.js';
 
 type ViewOncePromptProperties = {
 	readonly message: ViewOnceMessage;

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {chatCommands} from './chat-commands.js';
+import {chatCommands} from '../chat/chat-commands.js';
 import {expandTilde} from './path-utils.js';
 
 export type CommandSuggestion = {

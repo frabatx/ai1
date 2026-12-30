@@ -2,13 +2,13 @@ import React, {useCallback, useRef} from 'react';
 import {Box, Text, useInput, useWindowSize, type DOMElement} from 'ink';
 import stringWidth from 'string-width';
 import type {KeyHint} from '../../utils/key-hints.js';
-import {getSenderName} from '../../utils/message-display.js';
+import {getSenderName} from '../../chat/message-display.js';
 import {truncateText} from '../../utils/text-utils.js';
 import {
 	formatVoiceTime,
 	getVoiceProgress,
 	type VoicePlayer,
-} from '../../utils/voice-player.js';
+} from '../../media/voice-player.js';
 import {useMouse} from '../context/mouse-context.js';
 import {measureAbsoluteLayout} from '../hooks/layout.js';
 import {useVoicePlayback} from '../hooks/use-voice-player.js';
@@ -23,14 +23,13 @@ const MIN_COLUMNS = 45;
 
 type VoiceBarProperties = {
 	readonly player: VoicePlayer;
-	readonly isCompact: boolean;
 };
 
 /**
  * The voice message being listened to, on a row that stays there in the list
  * and in any chat. Its keys need Ctrl, so they work also while writing.
  */
-export default function VoiceBar({player, isCompact}: VoiceBarProperties) {
+export default function VoiceBar({player}: VoiceBarProperties) {
 	const {columns} = useWindowSize();
 	const playback = useVoicePlayback(current => current, player);
 	// eslint-disable-next-line @typescript-eslint/no-restricted-types
@@ -128,7 +127,6 @@ export default function VoiceBar({player, isCompact}: VoiceBarProperties) {
 			height={1}
 			flexShrink={0}
 			columnGap={GAP}
-			paddingLeft={isCompact ? 0 : 1}
 			paddingRight={1}
 		>
 			<Box flexShrink={1} minWidth={1}>

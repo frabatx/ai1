@@ -1,38 +1,19 @@
 ---
 name: Bug report
-about: Create a report to help us improve
-title: ''
-labels: ''
-assignees: ''
+about: Something does not work
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+**What happens, and what should happen**
 
-**To Reproduce**
-Steps to reproduce the behavior:
+**How to make it happen again**
 
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+Say if it happens with `npm run demo` too.
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+**Where**
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+- System and terminal:
+- `ai1 --version` and `node --version`:
 
-**System Information:**
+**Logs, if they help**
 
-- OS: [e.g. Ubuntu 22.04]
-- Terminal: [e.g. Kitty 0.26.5]
-- Client: [TypeScript or Python]
-- Instagram CLI Version: (paste in the entire output of `instagram-cli version`)
-
-**Logs (optional)**
-
-Paste in the latest log file from your logs directory here (run `instagram-cli config advanced.logsDir` to find it). You may want to redact sensitive data like your username for privacy.
-
-**Additional context**
-Add any other context about the problem here.
+They are in `~/.local/state/ai1/logs`. They have no messages or passwords, but read them before pasting: take out names and anything of yours or of others.

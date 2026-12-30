@@ -2,7 +2,7 @@
 
 import http2 from 'node:http2';
 import test from 'ava';
-import {CaaTransport} from '../source/utils/caa-transport.js';
+import {CaaTransport} from '../source/connectors/instagram/caa-transport.js';
 
 test.serial('CaaTransport closes and invalidates session on close()', t => {
 	const transport = new CaaTransport('example.com');
