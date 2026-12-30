@@ -13,37 +13,42 @@
 | `problems.ts`                                                   | What went wrong, in plain words                                      |
 | `worker/main.ts`, `worker/network.ts`                           | Where that process starts, and which servers it can reach            |
 | `worker/engine.ts`, `worker/library.ts`, `worker/keys.ts`       | Sending, receiving and connecting, with the library                  |
+| `worker/outbox.ts`                                              | What was sent, until WhatsApp says that it has it                    |
 | `worker/chat-store.ts`, `worker/people.ts`, `worker/history.ts` | The chats in memory, who is who, and the old messages from the phone |
 | `worker/message-parser.ts`, `worker/media.ts`                   | From the messages of WhatsApp to the types of `chat/types.ts`        |
+| `worker/unwrap.ts`                                              | The only place that opens what a message is wrapped in               |
 
 ## Login
 
 1. `ai1 login whatsapp` shows a QR code, which changes every few seconds. On the phone: Settings, Linked devices, Link a device.
 2. Once the phone says yes the keys are saved, and the phone sends its recent chats.
-3. `ai1 logout whatsapp` unlinks this computer and removes the keys. If the phone can't be told, for example without a network, the keys are removed anyway and the command says to remove AI1 from the phone.
+3. A login that stops half way deletes only what it has written: if another window has linked an account in the meantime, that one stays.
+4. `ai1 logout whatsapp` unlinks this computer and removes the keys. If the phone can't be told, for example without a network, the keys are removed anyway and the command says to remove AI1 from the phone.
 
 It can be unlinked from the phone too, in Settings, Linked devices: the app says so and removes the keys. WhatsApp also unlinks every computer when the phone isn't used for two weeks.
 
 ## A process of its own
 
-The library runs in another process (`worker/`), started with the permissions of Node.js: it can read only the code of the app and of its libraries, can't write files or start programs, and doesn't get the environment variables. If it crashes, the other chats go on and it starts again.
+The library runs in another process (`worker/`), started with the permissions of Node.js: it can read only the code of the app and of its libraries, can't write files or start programs, and doesn't get the environment variables. If it crashes, the other chats go on and it starts again, once the one before is really over. After 5 times in a row it stops, and the app says so.
 
 - The app is the only one to read and write the keys. It gives them to the process at the start, and gets back what changes.
 - Both check what the other says before using it. Problems travel as codes, because the text of an error could have names or numbers.
-- `worker/network.ts` lets it reach only `whatsapp.net` and `whatsapp.com`, on the secure port, with a certificate that belongs to Meta. This is code of ours inside the process and not a limit of the system: Node.js can only allow the network or refuse all of it.
+- `worker/network.ts` lets it reach only `whatsapp.net` and `whatsapp.com`, on the secure port, with a certificate that belongs to Meta. The library is loaded only after this is in place (`worker/main.ts`).
+- This is code of ours inside the process and not a limit of the system: Node.js can only allow the network or refuse all of it. It protects from mistakes, wrong addresses and who gets in the middle, not from a library written on purpose to get around it.
 
 ## The keys
 
 Each message changes the keys that open the next ones, so an old copy of them is of no use, and a lost key is a message that doesn't open anymore.
 
-- WhatsApp is told that a message has arrived only after its keys are on the disk. If they can't be saved, the app stops WhatsApp and says why.
-- Two programs with the same keys would spoil them, so only one window at a time has WhatsApp. The others say so, and the rest of the chats work there.
+- WhatsApp is told that a message has arrived only after its keys are on the disk. The first time one can't be saved, the app stops WhatsApp and says why, rather than going on with keys that are not the ones on the disk. It starts again from those.
+- Two programs with the same keys would spoil them, so only one window at a time has WhatsApp. The others say so, and the rest of the chats work there. A window that is only suspended, or left open while the computer slept, keeps its place: it is free again only when that program is over (`storage/with-lock.ts`).
+- Of your profile only the number and the hidden id are kept, which WhatsApp needs to let this computer in. The name and the username are not.
 
 ## Where the messages are
 
 WhatsApp doesn't keep them on its servers: they are on the phone. The new ones come here too, while the old ones have to be asked to the phone.
 
-No message is ever on this computer's disk. In the encrypted file, next to the keys, there are only the chats: their ids (which can be phone numbers), the id and time of the last message, until when you have read, and how long messages last. No texts, no names.
+No message is ever on this computer's disk. In the encrypted file, next to the keys, there are only the chats: their ids (which can be phone numbers), the id and time of the last message, how many are to read, and how long messages last. No texts, no names.
 
 So when the app opens:
 
@@ -52,6 +57,8 @@ So when the app opens:
 3. opening a chat asks the phone for the messages before.
 
 If the phone is off or doesn't answer, the app says that they are only there. The phone may also not give the ones older than some weeks.
+
+In memory there are at most 5000 messages, in all the chats together. Beyond that the oldest ones go away, starting from the chats you used the longest ago, and are asked to the phone again if you go back there. Only the chat where you are going back can have more.
 
 ## What works
 
@@ -63,24 +70,25 @@ If the phone is off or doesn't answer, the app says that they are only there. Th
 
 ## What doesn't, and why
 
-- **View once**: WhatsApp gives them only to the phone, most of the time. The app says that one has come.
+- **View once**: WhatsApp gives them only to the phone, most of the time. The app says that one has come. When it does come here it opens once, and who sent it is told.
 - **Several photos in one message**: for WhatsApp each is a message, and only some of them could arrive.
 - **Polls, contacts, places, events and calls** are only told in words.
-- **Channels and statuses** are left out.
+- **Channels and statuses**, also those of a group, are left out.
 - **Previews of links**: making them means opening the site, which would know about you.
 
 ## What the others see
 
-- Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
+- Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`, and only until the message that was really seen. Writing in a chat doesn't tell that you have read it. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
 - The app never says that you are online or writing. The library did say it when your profile name changed: `patches/` fixes that.
+- While the app is open a signal without contents goes to WhatsApp every 30 seconds, as from WhatsApp Web, to keep the connection open. It is the only thing that leaves when nothing happens.
 - They can't tell that you wrote from here, but your phone lists AI1 among the linked devices.
 
 ## Things to know
 
-- One person can have two ids: the phone number, and one that hides it (`@lid`). `People` keeps them together, so that there is one chat for each.
+- One person can have two ids: the phone number, and one that hides it (`@lid`). `People` keeps them together, so that there is one chat for each. A number can pass to someone else, the other id can't: the app writes to that one as soon as it is known, and if it isn't clear who has a number now it refuses to send, rather than writing to the wrong person.
 - The id of a message is unique only in its chat, and who writes chooses it. So the screen gets it with that of the chat before (`toShownId`), and in another chat it finds nothing.
 - The other services don't wait for this one: after 8 seconds the app opens anyway, and asks for the chats again once WhatsApp is connected. Every request ends within half a minute, also with the phone off. Only photos and videos can take longer, depending on their size.
-- If the answer to something sent is lost, it may have arrived. A photo tried again has the same id, so who already has it doesn't see it twice. A text is not sent again on its own.
+- If the answer to something sent is lost, it may have arrived. A text or a photo tried again has the same id (it comes from `sendingId`), so who already has it doesn't see it twice. Nothing is sent again on its own. If the yes of WhatsApp comes later, for that chat and that message, it appears in the chat; after a day it is no longer waited for.
 - After a drop it connects again after 2 seconds, then waits twice as long each time up to 2 minutes, and never gives up. It stops only if this computer was unlinked, the number was blocked, the keys are used somewhere else or WhatsApp wants a newer version.
 - `patches/baileys+*.patch` changes two things in the library: the one above, and telling when a view-once photo has come without its content.
 - A voice message heard on the phone is no longer to hear here too, but not in groups: there the library doesn't tell listening from reading.

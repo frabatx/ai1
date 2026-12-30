@@ -17,9 +17,9 @@
 All of them can be read only by the user of the computer who made them.
 
 - **Session**: AES-256-GCM, with a random key that is in the Keychain on macOS. Where there is no Keychain the key is in a file next to the data: it protects a session copied on its own, not one copied with its key. `AI1_KEY_FILE` puts it elsewhere. A key file that others can read is refused, and without its key a session can't be opened: log in again.
-- **The file of WhatsApp** has the keys that open its messages and, for each chat, its id (which can be a phone number), the id and the time of the last message and until when you have read. No texts and no names.
-- **More windows**: a session removed or changed by another window is not written again by the ones still open. They take turns on each file (`storage/with-lock.ts`).
-- **View-once media** is never saved, and its sender is always told.
+- **The file of WhatsApp** has your number, the keys that open its messages, each with the id of who it is for, and for each chat its ids, the id and the time of the last message, how many are to read and for how long messages last. The ids can be phone numbers. No texts and no names, not even yours.
+- **More windows**: a session removed or changed by another window is not written again by the ones still open. They take turns on each file (`storage/with-lock.ts`), and WhatsApp is open in only one of them. The turn is taken only from a program that is over: one that is suspended, or that was open while the computer slept, keeps it.
+- **View-once media** is never saved, and its sender is always told. Of the one of WhatsApp, once it is opened, not even what is needed to get it again stays in memory, and an answer to it never has it inside.
 - **Sounds and videos** go to FFmpeg through a pipe. When the index of an MP4 is at its end, `media/mp4-index.ts` moves it first in memory, so that FFmpeg needs no temporary file.
 - **Desktop notifications** are off at the start: the name and the message go through the notification center of the system, which can keep them.
 - **Logs** have only words of the app, times, and the class of each error with its number or a code of the system (`describeError`), never its message: that can say who and what. Of the requests, `connectors/instagram/library-logs.ts` writes the address without names, numbers and searches, and the reason of a refusal when it is one of a few known codes, such as `login_required`.
@@ -38,6 +38,8 @@ Otherwise the connection is closed before anything is sent. A redirect is never 
 
 **WhatsApp** encrypts messages from one phone to the other, and its library runs in a process of its own, which reads only its own code and reaches only its own servers: see [whatsapp.md](whatsapp.md#a-process-of-its-own). There is no way to turn its checks off.
 
+These checks are code of the app, in the same process as the libraries. They protect from mistakes, from a wrong address and from who gets in the middle. They don't stop a library written on purpose to get around them.
+
 The GIFs of Instagram are kept by Giphy: they are not loaded until `instagram.gifs` is on. What is opened in the browser with `o` follows the rules of the browser.
 
 The settings (`s` in the list) show which servers of Instagram were reached and who they belong to.
@@ -46,7 +48,7 @@ The settings (`s` in the list) show which servers of Instagram were reached and 
 
 - A program that runs with your user, or who controls the computer, can read the screen, the keyboard and the memory of the app.
 - Instagram and Telegram can read what you write, as with their own apps: the chats that are encrypted end to end are not supported there. WhatsApp can't, but it knows who you write to and when.
-- Each library in `package.json`, apart from the one of WhatsApp, can do all that the app does: that is why there are few.
+- Each library in `package.json`, apart from the one of WhatsApp, can do all that the app does: that is why there are few. The one of WhatsApp can't read files or start programs, but if it was written to do harm it could send elsewhere what it works with: the keys and the messages of WhatsApp.
 
 ## For who writes code
 
