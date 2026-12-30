@@ -30,6 +30,8 @@ const MAX_REQUESTS_PER_PAGE = 10;
 /** A page with nothing in it cannot be shown before, a list can */
 const PAGE_TIMEOUT_MS = 10_000;
 const LIST_TIMEOUT_MS = 3000;
+/** For the last message, once those before it have come */
+const LAST_TIMEOUT_MS = 2000;
 /** Once it did not answer it is likely off: the others do not wait as much */
 const SILENT_TIMEOUT_MS = 3000;
 const SILENCE_MS = 60_000;
@@ -94,7 +96,11 @@ export class History {
 		if (missing.length === 0 || !this.phone.isConnected()) return [];
 
 		const isSilent = Date.now() < this.silentUntil;
-		await this.askLast(missing, isSilent ? 0 : LIST_TIMEOUT_MS);
+		if (!(await this.askLast(missing))) return [];
+		await this.waitFor(
+			() => missing.every(({messages}) => messages.length > 0),
+			isSilent ? 0 : LIST_TIMEOUT_MS,
+		);
 		const without = missing.filter(({messages}) => messages.length === 0);
 		if (without.length < missing.length) return without;
 		this.silentUntil = Date.now() + SILENCE_MS;
@@ -178,15 +184,12 @@ export class History {
 		// It gives what comes before a message, not that message
 		const isUnknown = chat.messages.length === 0;
 		try {
-			const [id, hasLast] = await Promise.all([
-				this.phone.askOlder(
-					this.toKey(chat, before),
-					before.time,
-					MESSAGES_PER_REQUEST,
-				),
-				!isUnknown || this.askLast([chat], this.getTimeout()),
-			]);
-			if (!hasLast) this.late.add(chat.id);
+			if (isUnknown) await this.askLast([chat]);
+			const id = await this.phone.askOlder(
+				this.toKey(chat, before),
+				before.time,
+				MESSAGES_PER_REQUEST,
+			);
 			const hasCome = await this.waitFor(
 				() => this.answers.has(id) || this.getOldest(chat)?.id !== before.id,
 				this.getTimeout(),
@@ -199,6 +202,11 @@ export class History {
 
 			this.noteEnd(chat, before, this.answers.get(id));
 			this.answers.delete(id);
+			// They were asked together, but the last one may be no longer there
+			const hasLast =
+				!isUnknown ||
+				(await this.waitFor(() => this.hasLast(chat, before), LAST_TIMEOUT_MS));
+			if (!hasLast) this.late.add(chat.id);
 			return undefined;
 		} catch {
 			return this.phone.isConnected() ? 'not-told' : 'not-connected';
@@ -219,26 +227,23 @@ export class History {
 		if (!isFurther || isEnd) chat.isWhole = true;
 	}
 
-	/** @returns whether they all came in time */
-	private async askLast(
-		chats: readonly Chat[],
-		timeout: number,
-	): Promise<boolean> {
+	private hasLast({messages}: Chat, last: Anchor): boolean {
+		return messages.some(({id}) => id === last.id);
+	}
+
+	/** @returns whether the question left */
+	private async askLast(chats: readonly Chat[]): Promise<boolean> {
 		for (const {id} of chats) this.asked.add(id);
 		try {
 			await this.phone.askAgain(
 				chats.map(chat => this.toKey(chat, chat.last!)),
 			);
+			return true;
 		} catch {
 			// The next time the list is looked at
 			for (const {id} of chats) this.asked.delete(id);
 			return false;
 		}
-
-		return this.waitFor(
-			() => chats.every(({messages}) => messages.length > 0),
-			timeout,
-		);
 	}
 
 	private toKey(chat: Chat, {id, fromMe, participant}: Anchor): WAMessageKey {
