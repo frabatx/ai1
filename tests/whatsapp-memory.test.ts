@@ -3,10 +3,17 @@
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 
 import test from 'ava';
-import {proto, type WAMessage} from 'baileys';
+import {proto, WAMessageStatus, type WAMessage} from 'baileys';
 import {ChatStore} from '../source/connectors/whatsapp/worker/chat-store.js';
 import {People} from '../source/connectors/whatsapp/worker/people.js';
-import {anna, inChat, makeMessage, openEngine, toBytes} from './_whatsapp.js';
+import {
+	anna,
+	inChat,
+	makeMessage,
+	mineIn,
+	openEngine,
+	toBytes,
+} from './_whatsapp.js';
 
 const {ON_DEMAND} = proto.HistorySync.HistorySyncType;
 const page = {limit: 20, isNextPage: false};
@@ -231,4 +238,21 @@ test('many messages of the same chat are read quickly', t => {
 	const before = performance.now();
 	store.addMessages(many.toReversed(), 'history');
 	t.true(performance.now() - before < 5000);
+});
+
+test('who read a message is remembered without keeping the whole message', t => {
+	const store = openStore();
+	const messages = Array.from({length: 5001}, (_, index) =>
+		makeMessage(
+			{id: 'A', remoteJid: getNumber(index), fromMe: true},
+			'Hi',
+			index,
+			{status: WAMessageStatus.READ},
+		),
+	);
+	store.addMessages(messages, 'history');
+	const oldest = store.list('chats').at(-1)!;
+	t.is(oldest.messages.length, 0);
+	t.is(store.toThread(oldest).seenId, mineIn(oldest.id, 'A'));
+	t.false('raw' in oldest.seen!);
 });

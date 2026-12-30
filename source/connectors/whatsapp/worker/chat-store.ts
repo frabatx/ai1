@@ -140,6 +140,9 @@ const toLast = ({raw, id, fromMe, time, expiresAt}: StoredMessage) => ({
 	expiresAt,
 });
 
+/** The message itself can be let go, also when it was the last one seen. */
+const toSeen = ({id, time, order}: StoredMessage) => ({id, time, order});
+
 /** Where a message comes from: only the first two are news */
 export type Origin = 'live' | 'queue' | 'history' | 'own';
 
@@ -1554,7 +1557,7 @@ export class ChatStore {
 	private noteLatest(chat: Chat, stored: StoredMessage): void {
 		const {raw, fromMe, time, order, isPast} = stored;
 		const isSeen = fromMe && !chat.isGroup && (raw.status ?? 0) >= Status.READ;
-		if (isSeen && order > (chat.seen?.order ?? 0)) chat.seen = stored;
+		if (isSeen && order > (chat.seen?.order ?? 0)) chat.seen = toSeen(stored);
 		// The past comes from the newest: one of the same second is before it
 		const {last} = chat;
 		const isLatest = isPast
@@ -1715,7 +1718,7 @@ export class ChatStore {
 
 	private setSeen(chat: Chat, stored: StoredMessage): void {
 		if (stored.order <= (chat.seen?.order ?? 0)) return;
-		chat.seen = stored;
+		chat.seen = toSeen(stored);
 		this.emit({
 			type: 'live',
 			name: 'seen',
