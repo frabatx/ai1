@@ -39,13 +39,30 @@ export function resolveUserPath(
 // backslash before the special characters (Ghostty, Terminal.app) or in quotes
 // (VS Code). Names can have other kinds of spaces, such as those of screenshots
 const DROPPED_PATH = String.raw`'(/[^']*)'|"(/[^"]*)"|(/(?:\\.|[^ \t\r\n\\'"])*)`;
+// Windows Terminal quotes paths with spaces. Backslashes are separators.
+const DRIVE_PATH = String.raw`'([A-Za-z]:[\\/](?:[^']|'')*)'|"([A-Za-z]:[\\/][^"]*)"|([A-Za-z]:[\\/][^ \t\r\n"]*)`;
+const PATH_TOKEN = `${DROPPED_PATH}|${DRIVE_PATH}`;
 const ONLY_PATHS = new RegExp(
-	String.raw`^[ \t\r\n]*(?:(?:${DROPPED_PATH})(?:[ \t\r\n]+|$))+$`,
+	String.raw`^[ \t\r\n]*(?:(?:${PATH_TOKEN})(?:[ \t\r\n]+|$))+$`,
 	's',
 );
 
 /** Whether a text is only made of what look like paths of files. */
 export const isOnlyPaths = (text: string): boolean => ONLY_PATHS.test(text);
+
+/** Split terminal input without treating a Windows separator as an escape. */
+export function parseDroppedPaths(text: string): string[] | undefined {
+	if (!isOnlyPaths(text)) return undefined;
+	return [...text.matchAll(new RegExp(PATH_TOKEN, 'gs'))].map(
+		([, single, double, plain, quotedDrive, doubleDrive, drive]) =>
+			single ??
+			double ??
+			quotedDrive?.replaceAll("''", "'") ??
+			doubleDrive ??
+			drive ??
+			plain!.replaceAll(/\\(.)/gs, '$1'),
+	);
+}
 
 /**
  * The files dropped on the terminal, which writes their paths as if they were
@@ -57,12 +74,8 @@ export const isOnlyPaths = (text: string): boolean => ONLY_PATHS.test(text);
 export async function findDroppedFiles(
 	text: string,
 ): Promise<string[] | undefined> {
-	if (!isOnlyPaths(text)) return undefined;
-
-	const paths = [...text.matchAll(new RegExp(DROPPED_PATH, 'gs'))].map(
-		([, single, double, plain = '']) =>
-			single ?? double ?? plain.replaceAll(/\\(.)/gs, '$1'),
-	);
+	const paths = parseDroppedPaths(text);
+	if (!paths?.every(file => path.isAbsolute(file))) return undefined;
 	const areFiles = await Promise.all(
 		paths.map(async filePath => {
 			try {

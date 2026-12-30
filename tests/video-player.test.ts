@@ -170,7 +170,7 @@ test('a video whose index is at the end is given with the index first', async t 
 });
 
 test('only sound without a picture can be faster and tells where it is', t => {
-	const voice = getFfmpegArguments({hasSound: true, speed: 1.5});
+	const voice = getFfmpegArguments({hasSound: true, speed: 1.5}, 'linux');
 	t.is(voice[voice.indexOf('-af') + 1], 'atempo=1.5');
 	t.is(voice[voice.indexOf('-progress') + 1], 'pipe:1');
 	// It would hold it to the normal speed
@@ -183,6 +183,24 @@ test('only sound without a picture can be faster and tells where it is', t => {
 	t.true(video.includes('-re'));
 	// The frames go there
 	t.false(video.includes('-progress'));
+});
+
+test('Windows plays decoded audio over a separate pipe and keeps progress off it', t => {
+	const voice = getFfmpegArguments({hasSound: true, speed: 1.5}, 'win32');
+	t.is(voice[voice.indexOf('-progress') + 1], 'pipe:2');
+	t.is(voice[voice.indexOf('-readrate') + 1], '1.5');
+	t.deepEqual(voice.slice(-3), ['-f', 'wav', 'pipe:1']);
+	const video = getFfmpegArguments(
+		{size: {width: 2, height: 2}, hasSound: true},
+		'win32',
+	);
+	t.true(video.includes('pipe:1'));
+	t.deepEqual(video.slice(-3), ['-f', 'wav', 'pipe:3']);
+	t.deepEqual(getFfmpegArguments({hasSound: true}, 'linux').slice(-3), [
+		'-f',
+		'pulse',
+		'ai1',
+	]);
 });
 
 test('the position is read whichever way it comes', t => {

@@ -10,7 +10,7 @@ You need:
 - **[FFmpeg](https://ffmpeg.org)** 4.4 or later, for videos and voice messages (`brew install ffmpeg`);
 - **a terminal with the Kitty graphics protocol**, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/), for videos and sharp photos. In the others photos are drawn as well as they can, and videos don't play.
 
-It is made and tried on macOS. It should work on Linux too, where pasting photos needs `wl-paste` or `xclip`.
+On Linux, use FFmpeg with PulseAudio output and a PulseAudio server or PipeWire's PulseAudio compatibility service. Pasting photos uses `wl-paste` on Wayland or `xclip` on X11. The following commands work on macOS and Linux.
 
 ```bash
 git clone https://github.com/frabatx/ai1.git
@@ -24,6 +24,22 @@ ai1                     # opens your chats
 ```
 
 To update: `git pull`, `npm ci` and `npm run build`. To remove it: `ai1 logout` for each service, then `npm unlink -g ai1`. If you also want to delete the folders [below](#where-the-files-are), first move elsewhere the photos and videos you downloaded: they are in there too.
+
+### Windows Terminal
+
+Native Windows support is experimental. Use PowerShell from the project directory with Git and Node.js 22.20+ or 24.12+ installed. For playback, put both `ffmpeg.exe` and `ffplay.exe` from a recent FFmpeg distribution on `PATH`. Use a local NTFS directory for the data and session key. Keep it private to your Windows account.
+
+```powershell
+npm.cmd ci
+npm.cmd run demo
+# Quit the demo with q before continuing.
+npm.cmd run build
+node .\dist\cli.js --help
+node .\dist\cli.js login whatsapp
+node .\dist\cli.js
+```
+
+For a global command, run `npm.cmd link` and use `ai1.cmd`. These commands work without changing PowerShell's execution policy. If the terminal takes `Ctrl+V`, use `:upload "C:\Photos\my photo.jpg"` or drop the file. A terminal without Kitty graphics still supports text, voice playback and photo previews. Video playback inside the terminal needs Kitty graphics.
 
 ## Logging in
 
@@ -90,7 +106,11 @@ What could not be sent comes back to where you wrote it, to be sent again or cha
 
 In the chat list, press `r` to retry the connection and reload the list. `Sync delayed` means the live connection is open but the list or messages still need attention. You can keep using the chats that loaded.
 
-In a WhatsApp chat, keep your phone connected and type `:check`, then press Enter. AI1 asks the phone for recent history before the latest message it knows about. The command stays in AI1. It sends no chat text. An incomplete check leaves a warning and holds automatic read receipts. A successful reload only confirms what the phone returned. If a conversation matters, compare it with WhatsApp on the phone, especially if the latest message itself is missing.
+While WhatsApp is connected, AI1 checks up to three recently visited chats, starting with the open one. It schedules at most one chat per minute. A chat becomes eligible five minutes after the last request for its latest page. A closed chat drops out after 30 minutes. Background checks never mark a closed chat as read.
+
+`Live` describes the connection. When space permits, `Checked 14:32` shows when the phone last answered a history check successfully. Keep the phone connected and type `:check` in the chat, then press Enter, to check immediately. The command sends no chat text. If the check fails, AI1 keeps the messages, warns you and pauses automatic read receipts.
+
+AI1 asks for history before the latest message it knows about. It cannot detect a message omitted from both live updates and the phone's reply, including a newer message never announced here. Compare important conversations with WhatsApp on your phone.
 
 ## Settings
 

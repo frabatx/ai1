@@ -119,7 +119,9 @@ export const clearFrames = FRAME_IDS.map(
 ).join('');
 
 export const missingPlayerMessage =
-	'Playing this needs ffmpeg (brew install ffmpeg)';
+	process.platform === 'darwin'
+		? 'Playing this needs ffmpeg (brew install ffmpeg)'
+		: 'Playing this needs ffmpeg on PATH';
 
 /** With this set, ffmpeg would write on the disk what it does */
 const getPlayerEnvironment = () => ({...process.env, FFREPORT: undefined});
@@ -179,16 +181,24 @@ type PlaybackOptions = {
 };
 
 /** Builds the ffmpeg arguments: frames go to stdout, sound to the speakers. */
-export function getFfmpegArguments({
-	size,
-	hasSound,
-	startAt = 0,
-	speed = 1,
-}: Pick<PlaybackOptions, 'size' | 'hasSound' | 'startAt' | 'speed'>): string[] {
+export function getFfmpegArguments(
+	{
+		size,
+		hasSound,
+		startAt = 0,
+		speed = 1,
+	}: Pick<PlaybackOptions, 'size' | 'hasSound' | 'startAt' | 'speed'>,
+	platform = process.platform,
+): string[] {
 	const result = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
 	if (!size) {
 		// Tells how much was played, five times per second
-		result.push('-progress', 'pipe:1', '-stats_period', '0.2');
+		result.push(
+			'-progress',
+			platform === 'win32' ? 'pipe:2' : 'pipe:1',
+			'-stats_period',
+			'0.2',
+		);
 	}
 
 	if (startAt > 0) {
@@ -201,6 +211,10 @@ export function getFfmpegArguments({
 	if (size) {
 		// The speakers keep the pace on their own, the frames don't
 		result.push('-re');
+	} else if (platform === 'win32') {
+		// The second player can buffer audio. Keep the receipt and playhead
+		// close to what is actually playing.
+		result.push('-readrate', String(speed));
 	}
 
 	result.push('-i', 'pipe:0');
@@ -224,10 +238,11 @@ export function getFfmpegArguments({
 			'-map',
 			'0:a:0',
 			...(!size && speed !== 1 ? ['-af', `atempo=${speed}`] : []),
-			...(process.platform === 'darwin'
-				? ['-f', 'audiotoolbox', '-']
-				: ['-f', 'pulse', 'ai1']),
 		);
+		if (platform === 'win32')
+			result.push('-f', 'wav', size ? 'pipe:3' : 'pipe:1');
+		else if (platform === 'darwin') result.push('-f', 'audiotoolbox', '-');
+		else result.push('-f', 'pulse', 'ai1');
 	}
 
 	return result;
@@ -257,17 +272,22 @@ export function makeProgressReader(
  *
  * @returns a function that stops the playback
  */
-export function startPlayback(options: PlaybackOptions): () => void {
+export function startPlayback(
+	options: PlaybackOptions,
+	platform = process.platform,
+): () => void {
 	const {size, startAt = 0, speed = 1} = options;
 	const {onFrame, onProgress, onEnd, onError} = options;
 	const frameSize = size ? size.width * size.height * 3 : 0;
 	let child: ChildProcess | undefined;
+	let speakers: ChildProcess | undefined;
 	let isStopped = false;
 
 	const stop = () => {
 		isStopped = true;
 		process.off('exit', stop);
 		child?.kill('SIGKILL');
+		speakers?.kill('SIGKILL');
 	};
 
 	const feed = async (input: Writable) => {
@@ -300,16 +320,62 @@ export function startPlayback(options: PlaybackOptions): () => void {
 			onProgress?.(startAt + played * speed);
 		});
 		const frame = new Uint8Array(frameSize);
+		const usePlayer = platform === 'win32' && hasSound;
 		const current = spawn(
 			'ffmpeg',
-			getFfmpegArguments({...options, hasSound}),
+			getFfmpegArguments({...options, hasSound}, platform),
 			{
-				stdio: ['pipe', 'pipe', 'pipe'],
+				stdio: ['pipe', 'pipe', 'pipe', usePlayer && size ? 'pipe' : 'ignore'],
+				windowsHide: true,
 				env: getPlayerEnvironment(),
 			},
 		);
 		child = current;
-		void feed(current.stdin);
+		void feed(current.stdin!);
+
+		// FFmpeg builds for Windows have no PulseAudio output. Only decoded
+		// WAV goes to ffplay and it can read only its input pipe.
+		let playerDone: Promise<boolean> | undefined;
+		if (usePlayer) {
+			const player = spawn(
+				'ffplay',
+				[
+					'-nodisp',
+					'-autoexit',
+					'-loglevel',
+					'error',
+					'-protocol_whitelist',
+					'pipe',
+					'-f',
+					'wav',
+					'-i',
+					'pipe:0',
+				],
+				{
+					stdio: ['pipe', 'ignore', 'ignore'],
+					windowsHide: true,
+					env: getPlayerEnvironment(),
+				},
+			);
+			speakers = player;
+			playerDone = new Promise(resolve => {
+				player.once('error', () => {
+					if (!isStopped && player === speakers) {
+						stop();
+						onError('Playing sound on Windows needs ffplay on PATH');
+					}
+
+					resolve(false);
+				});
+				player.once('close', code => {
+					resolve(code === 0);
+				});
+			});
+			const sound = size ? current.stdio[3] : current.stdout;
+			if (sound instanceof Readable)
+				void pipeline(sound, player.stdin).catch(() => undefined);
+			if (!size) current.stderr!.on('data', readProgress);
+		}
 
 		const draw = async (complete: Uint8Array) => {
 			isDrawing = true;
@@ -317,30 +383,32 @@ export function startPlayback(options: PlaybackOptions): () => void {
 			isDrawing = false;
 		};
 
-		current.stdout.on('data', (chunk: Uint8Array) => {
-			if (isStopped) return;
-			if (!size) {
-				readProgress(chunk);
-				return;
-			}
-
-			let offset = 0;
-			while (offset < chunk.length) {
-				const copied = Math.min(chunk.length - offset, frameSize - filled);
-				frame.set(chunk.subarray(offset, offset + copied), filled);
-				offset += copied;
-				filled += copied;
-				if (filled === frameSize) {
-					filled = 0;
-					frames++;
-					onProgress?.(startAt + frames / VIDEO_FPS);
-					if (!isDrawing) void draw(Uint8Array.from(frame));
+		if (size !== undefined || !usePlayer)
+			current.stdout!.on('data', (chunk: Uint8Array) => {
+				if (isStopped) return;
+				if (!size) {
+					readProgress(chunk);
+					return;
 				}
-			}
-		});
-		current.stderr.setEncoding('utf8');
-		current.stderr.on('data', (chunk: string) => {
-			errorOutput = (errorOutput + chunk).slice(-500);
+
+				let offset = 0;
+				while (offset < chunk.length) {
+					const copied = Math.min(chunk.length - offset, frameSize - filled);
+					frame.set(chunk.subarray(offset, offset + copied), filled);
+					offset += copied;
+					filled += copied;
+					if (filled === frameSize) {
+						filled = 0;
+						frames++;
+						onProgress?.(startAt + frames / VIDEO_FPS);
+						if (!isDrawing) void draw(Uint8Array.from(frame));
+					}
+				}
+			});
+		current.stderr!.on('data', (chunk: Uint8Array) => {
+			errorOutput = (errorOutput + Buffer.from(chunk).toString('utf8')).slice(
+				-500,
+			);
 		});
 		current.on('error', error => {
 			if (isStopped) return;
@@ -351,7 +419,7 @@ export function startPlayback(options: PlaybackOptions): () => void {
 					: getErrorText(error),
 			);
 		});
-		current.on('close', code => {
+		current.on('close', async code => {
 			if (isStopped) return;
 			// Videos without sound make ffmpeg fail before the first frame
 			if (
@@ -361,8 +429,20 @@ export function startPlayback(options: PlaybackOptions): () => void {
 				frames === 0 &&
 				errorOutput.includes('matches no streams')
 			) {
+				speakers?.kill('SIGKILL');
+				speakers = undefined;
 				run(false);
 				return;
+			}
+
+			if (playerDone && code === 0) {
+				const played = await playerDone;
+				if (isStopped) return;
+				if (!played) {
+					stop();
+					onError('Could not play audio with ffplay');
+					return;
+				}
 			}
 
 			stop();

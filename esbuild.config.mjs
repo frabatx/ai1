@@ -1,4 +1,5 @@
-import {rmSync} from 'node:fs';
+import {chmodSync, rmSync} from 'node:fs';
+import process from 'node:process';
 import {parseArgs} from 'node:util';
 import * as esbuild from 'esbuild';
 
@@ -51,6 +52,9 @@ async function runBuild() {
 		console.log('Watching for changes...');
 	} else {
 		await esbuild.build(buildOptions);
+		// npm link points straight to this file on macOS and Linux, even
+		// after a production build has replaced the entire output folder.
+		if (process.platform !== 'win32') chmodSync('dist/cli.js', 0o755);
 		console.log('Build complete!');
 	}
 }

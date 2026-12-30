@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process';
 import {Buffer} from 'node:buffer';
 import process from 'node:process';
 import {promisify} from 'node:util';
+import {runPowerShell} from '../utils/windows.js';
 
 const run = promisify(execFile);
 const LIMITS = {timeout: 10_000, maxBuffer: 200 * 1024 * 1024};
@@ -9,7 +10,7 @@ const LIMITS = {timeout: 10_000, maxBuffer: 200 * 1024 * 1024};
 export type ClipboardContent = {
 	/** The file with the picture */
 	readonly picture?: Uint8Array;
-	/** The paths of the files copied in the Finder */
+	/** The paths of the files copied in the file manager */
 	readonly files?: readonly string[];
 	readonly text?: string;
 };
@@ -45,6 +46,10 @@ async function readMacClipboard(): Promise<ClipboardContent> {
 		['-l', 'JavaScript', '-e', MAC_SCRIPT],
 		LIMITS,
 	);
+	return parseClipboard(stdout);
+}
+
+export function parseClipboard(stdout: string): ClipboardContent {
 	const {files, picture, text} = JSON.parse(stdout) as {
 		files?: string[];
 		picture?: string;
@@ -53,6 +58,27 @@ async function readMacClipboard(): Promise<ClipboardContent> {
 	if (files) return {files};
 	return picture ? {picture: Buffer.from(picture, 'base64')} : {text};
 }
+
+const WINDOWS_SCRIPT = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$board = [System.Windows.Forms.Clipboard]
+if ($board::ContainsFileDropList()) {
+    $result = @{files = @($board::GetFileDropList())}
+} elseif ($board::ContainsImage()) {
+    $image = $board::GetImage()
+    $stream = [System.IO.MemoryStream]::new()
+    try {
+        $image.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+        $result = @{picture = [Convert]::ToBase64String($stream.ToArray())}
+    } finally {
+        $stream.Dispose()
+        $image.Dispose()
+    }
+} else {
+    $result = @{text = $board::GetText()}
+}
+ConvertTo-Json -Compress -InputObject $result`;
 
 async function readLinuxClipboard(): Promise<ClipboardContent> {
 	const [command, ...options] = process.env['WAYLAND_DISPLAY']
@@ -88,6 +114,12 @@ export async function readClipboard(): Promise<ClipboardContent> {
 
 		case 'linux': {
 			return readLinuxClipboard();
+		}
+
+		case 'win32': {
+			return parseClipboard(
+				await runPowerShell(WINDOWS_SCRIPT, LIMITS.maxBuffer),
+			);
 		}
 
 		default: {

@@ -14,15 +14,17 @@
 | Settings                      | `config.yaml`                                    | Has the username, no secrets                                 |
 | Logs                          | `<logs>/session-*.log`                           | Those older than two weeks go when the app opens             |
 
-All of them can be read only by the user of the computer who made them.
+On macOS and Linux AI1 requests owner-only permissions for new private files. On Windows the files inherit the permissions of their directory. Keep the data and key in a private local user directory.
 
 Photo preparation keeps the source in memory while its draft needs it to switch quality. Both sizes are fresh JPEGs with camera metadata removed. Only the prepared image and its preview can reach the connector. Mention suggestions use names already available in the chat and make no network requests.
 
-- **Session**: AES-256-GCM, with a random key that is in the Keychain on macOS. Where there is no Keychain the key is in a file next to the data: it protects a session copied on its own, not one copied with its key. `AI1_KEY_FILE` puts it elsewhere. A key file that others can read is refused, and without its key a session can't be opened: log in again.
+- **Sessions** use AES-256-GCM with a random key in the macOS Keychain or in a file next to the data on Linux and Windows. Copying that file together with the session gives access to both. `AI1_KEY_FILE` puts the key elsewhere. AI1 checks owner and mode bits on macOS and Linux. It does not inspect Windows ACLs.
+- **History checks** can ask the phone for recent messages in up to three WhatsApp chats while you are idle. Checking a closed chat sends no read receipts. The last check time stays in memory.
 - **The file of WhatsApp** has your number, the keys that open its messages, each with the id of who it is for, and for each chat its ids, the id and the time of the last message, how many are to read and for how long messages last. The ids can be phone numbers. No texts and no names, not even yours.
 - **More windows**: a session removed or changed by another window is not written again by the ones still open. They take turns on each file (`storage/with-lock.ts`), and WhatsApp is open in only one of them. The turn is taken only from a program that is over: one that is suspended, or that was open while the computer slept, keeps it.
 - **View-once media** is never saved, and its sender is always told. Of the one of WhatsApp, once it is opened, not even what is needed to get it again stays in memory, and an answer to it never has it inside.
-- **Sounds and videos** go to FFmpeg through a pipe. When the index of an MP4 is at its end, `media/mp4-index.ts` moves it first in memory, so that FFmpeg needs no temporary file.
+- **Sounds and videos** go to FFmpeg through a pipe. On Windows, decoded sound goes through another pipe to FFplay. When the index of an MP4 is at its end, `media/mp4-index.ts` moves it first in memory, so that FFmpeg needs no temporary file.
+- **Windows PowerShell** reads the clipboard on a paste request and checks the start time of processes that hold local file locks. Clipboard contents travel through a pipe and are never inserted into a command.
 - **Desktop notifications** are off at the start: the name and the message go through the notification center of the system, which can keep them.
 - **Logs** have only words of the app, times, and the class of each error with its number or a code of the system (`describeError`), never its message: that can say who and what. Of the requests, `connectors/instagram/library-logs.ts` writes the address without names, numbers and searches, and the reason of a refusal when it is one of a few known codes, such as `login_required`.
 - **Settings** written by hand that make no sense never show, play or send more than the defaults: `sound: "false"`, with the quotes, is off. `ai1 config` says which ones.

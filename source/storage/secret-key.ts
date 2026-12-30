@@ -74,16 +74,20 @@ export const keychain: KeyStore = {
 
 /** Windows has no such permissions, and no users with a number */
 const isPrivate = (stats: Stats): boolean =>
-	process.platform === 'win32' ||
-	(stats.isFile() &&
-		stats.uid === process.getuid?.() &&
-		(stats.mode & 0o077) === 0);
+	stats.isFile() &&
+	(process.platform === 'win32' ||
+		(stats.uid === process.getuid?.() && (stats.mode & 0o077) === 0));
 
 /** A file only its owner can read, where there is no Keychain. */
 export const makeKeyFile = (filePath: string): KeyStore => ({
 	async read() {
 		let file;
 		try {
+			if (process.platform === 'win32') {
+				const entry = await fs.lstat(filePath);
+				if (entry.isSymbolicLink()) throw new Error('it is a link');
+			}
+
 			file = await fs.open(
 				filePath,
 				constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),

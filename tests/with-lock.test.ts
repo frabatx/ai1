@@ -297,3 +297,34 @@ serial('nothing is left of the place used to free another one', async t => {
 		[],
 	);
 });
+
+test('portable - two processes cannot use the same WhatsApp window and an exit releases it', async t => {
+	const file = path.join(dataDir, 'test window');
+	const {kill} = await startHolder(t, 'window', file);
+	const window = new WindowLock(file);
+	await t.throwsAsync(window.take(), {name: 'OtherWindowError'});
+	await kill();
+	await window.take();
+	await window.leave();
+	await t.throwsAsync(fs.lstat(file), {code: 'ENOENT'});
+});
+
+test('portable - concurrent settings saves are serialized, including on an error', async t => {
+	const file = path.join(dataDir, 'test config');
+	await t.throwsAsync(
+		withLock(file, async () => {
+			throw new Error('test');
+		}),
+	);
+	let count = 0;
+	await Promise.all(
+		Array.from({length: 5}, async () =>
+			withLock(file, async () => {
+				const before = count;
+				await fs.stat(dataDir);
+				count = before + 1;
+			}),
+		),
+	);
+	t.is(count, 5);
+});

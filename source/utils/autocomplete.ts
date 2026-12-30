@@ -42,7 +42,10 @@ export async function getFilePathSuggestions(query: string): Promise<string[]> {
 		const resolvedQueryPath = expandTilde(query);
 
 		const isQueryDirectory =
-			query.endsWith('/') || query === '.' || query === '..';
+			query.endsWith('/') ||
+			query.endsWith(path.sep) ||
+			query === '.' ||
+			query === '..';
 
 		const searchDir = isQueryDirectory
 			? resolvedQueryPath
@@ -71,7 +74,7 @@ export async function getFilePathSuggestions(query: string): Promise<string[]> {
 					? query
 					: query.slice(0, query.length - filterPrefix.length);
 				if (entry.isDirectory()) {
-					return `${base}${entry.name}/`;
+					return `${base}${entry.name}${path.sep}`;
 				}
 
 				return `${base}${entry.name}`;

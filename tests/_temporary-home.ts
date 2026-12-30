@@ -7,6 +7,7 @@ import process from 'node:process';
 // real files, and the real Keychain, must never be touched
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ai1-test-'));
 process.env['HOME'] = home;
+if (process.platform === 'win32') process.env['USERPROFILE'] = home;
 process.env['XDG_CONFIG_HOME'] = path.join(home, 'config');
 process.env['XDG_DATA_HOME'] = path.join(home, 'data');
 process.env['XDG_STATE_HOME'] = path.join(home, 'state');

@@ -6,6 +6,7 @@ import process from 'node:process';
 import {setTimeout as wait} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import zod from 'zod';
+import {runPowerShell} from '../utils/windows.js';
 
 const RETRY_MS = 20;
 /** For a place that is free and taken again, over and over, while it looks */
@@ -37,6 +38,13 @@ let ownStart: Promise<string> | undefined;
  */
 async function getStart(pid: number): Promise<string> {
 	try {
+		if (process.platform === 'win32') {
+			// A numeric pid from the OS or the validated owner record.
+			return await runPowerShell(
+				`(Get-Process -Id ${pid}).StartTime.ToUniversalTime().Ticks`,
+			);
+		}
+
 		if (process.platform !== 'linux') {
 			const {stdout} = await run('/bin/ps', ['-o', 'lstart=', '-p', `${pid}`], {
 				// The same words, whoever asks
@@ -80,11 +88,29 @@ const getCode = (error: unknown): string | undefined =>
 /** @throws if the disk does not answer: it is not the same as a free place */
 async function read(place: string): Promise<string | undefined> {
 	try {
+		if (process.platform === 'win32') {
+			const stat = await fs.lstat(place);
+			if (!stat.isFile() || stat.size > 1024) return undefined;
+			return await fs.readFile(place, 'utf8');
+		}
+
 		return await fs.readlink(place);
 	} catch (error) {
 		// There is nothing, or it is not a link
 		if (['ENOENT', 'EINVAL'].includes(getCode(error) ?? '')) return undefined;
 		throw error;
+	}
+}
+
+/** Publish the entire record at once. Windows does not need symlink privileges. */
+async function claim(place: string, mine: string): Promise<void> {
+	if (process.platform !== 'win32') return fs.symlink(mine, place);
+	const temporary = path.join(path.dirname(place), randomUUID());
+	await fs.writeFile(temporary, mine, {flag: 'wx', mode: 0o600});
+	try {
+		await fs.link(temporary, place);
+	} finally {
+		await fs.rm(temporary, {force: true}).catch(() => undefined);
 	}
 }
 
@@ -113,8 +139,7 @@ async function leaveLater(leave: Leave): Promise<void> {
  * Takes a place that only one program at a time can have, and that is free again
  * once that program is over, also if it crashed.
  *
- * It is a link that leads nowhere: it is made with what is written in it, all at
- * once, and only if there is none.
+ * The owner record is published only if the name is still free.
  *
  * @param alive - the owners already found to be there, not to ask each time
  * @returns how to leave it, or nothing if someone else has it
@@ -134,7 +159,7 @@ export async function takePlace(
 	await Promise.all([...leftover.keys()].map(async leave => leaveLater(leave)));
 	for (let round = 0; round < MAX_ROUNDS; round++) {
 		try {
-			await fs.symlink(mine, place);
+			await claim(place, mine);
 			return async () => {
 				if ((await read(place)) === mine) await fs.unlink(place);
 			};

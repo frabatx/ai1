@@ -286,7 +286,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 			if (isOwnRef(file.ref)) return 'Just sent: it can be saved in a moment.';
 
 			const filePath = typed
-				? resolveUserPath(typed)
+				? resolveUserPath(typed.replace(/^(["'])(.*)\1$/, '$2'))
 				: path.join(ConfigManager.getInstance().getDownloadDir(), name);
 			const target = path.extname(filePath)
 				? filePath

@@ -7,6 +7,11 @@ import test from 'ava';
 import {Jimp} from 'jimp';
 import type {Hub} from '../source/chat/hub.js';
 import type {ChatCommandContext} from '../source/chat/chat-commands.js';
+import {parseClipboard} from '../source/media/clipboard.js';
+import {
+	findDroppedFiles,
+	parseDroppedPaths,
+} from '../source/utils/path-utils.js';
 import {notLoadedMessage} from '../source/utils/error-text.js';
 import {FakeConnector, makeMessage, makeThread} from './_fake-chat.js';
 import {makeVideo} from './_made-up-video.js';
@@ -234,4 +239,47 @@ test('what is not done says so, to give the text back', async t => {
 		);
 		t.like(result, {isCommand: true, isDone: false});
 	}
+});
+
+test('portable - Windows Terminal paths keep drive letters, backslashes, spaces and apostrophes', t => {
+	t.deepEqual(
+		parseDroppedPaths(
+			String.raw`"C:\My photos\été.png" 'D:\it''s here.mov' E:/file.jpg`,
+		),
+		[
+			String.raw`C:\My photos\été.png`,
+			String.raw`D:\it's here.mov`,
+			'E:/file.jpg',
+		],
+	);
+	t.deepEqual(parseDroppedPaths('C:\\folder\\file.png\r\nD:\\p.jpg'), [
+		String.raw`C:\folder\file.png`,
+		String.raw`D:\p.jpg`,
+	]);
+	for (const text of [
+		String.raw`look C:\p.jpg`,
+		String.raw`C:\p.jpg please`,
+		'C:relative.png',
+		String.raw`"C:\x.png`,
+		'https://example.test/a.jpg',
+	]) {
+		t.is(parseDroppedPaths(text), undefined);
+	}
+});
+
+test('portable - a quoted local file can be dropped on this system', async t => {
+	await fs.mkdir(dataDir, {recursive: true});
+	const file = path.join(dataDir, 'a b.png');
+	await fs.writeFile(file, 'placeholder');
+	t.deepEqual(await findDroppedFiles(`"${file}"`), [file]);
+	t.is(await findDroppedFiles(`"${file}" "${file}.missing"`), undefined);
+});
+
+test('portable - the clipboard handles one copied file as a list, a PNG or Unicode text', t => {
+	const files = [String.raw`C:\Folder name\à.png`];
+	t.deepEqual(parseClipboard(JSON.stringify({files})), {files});
+	t.deepEqual(parseClipboard('{"picture":"YWJj"}'), {
+		picture: Buffer.from('abc'),
+	});
+	t.deepEqual(parseClipboard('{"text":"  è  "}'), {text: '  è  '});
 });
