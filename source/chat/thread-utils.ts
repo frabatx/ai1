@@ -165,35 +165,22 @@ export function mergeMessages(
  * Brings an open chat up to date with its latest page, after a time without
  * the live connection.
  *
- * @param before - What there was when asking, if the page is the whole chat
+ * @param before - What there was when asking: if it is not in its place in the
+ * page it was taken back
+ * @param isWhole - Whether nothing comes before the page
  * @returns `hasGap` when too much was missed to join the two: only the latest
  * page is kept, and older messages have to be loaded again from its cursor
  */
 export function catchUpMessages(
 	current: Message[],
 	latestPage: Message[],
-	before?: ReadonlySet<string>,
+	{before, isWhole}: {before: ReadonlySet<string>; isWhole: boolean},
 ): {messages: Message[]; hasGap: boolean} {
-	const first = latestPage[0]?.timestamp.getTime();
-	const last = latestPage.at(-1)?.timestamp.getTime();
-	if (first === undefined || last === undefined) {
-		// Everything was taken back, but for what came in the meantime
-		const messages = current.filter(
-			({id, delivery}) => delivery !== undefined || !before?.has(id),
-		);
-		return {messages, hasGap: false};
-	}
-
 	const latestIds = new Set(latestPage.map(({id}) => id));
-	const isGone = (message: Message) => {
-		const time = message.timestamp.getTime();
-		return (
-			!latestIds.has(message.id) &&
-			!message.delivery &&
-			time > first &&
-			time < last
-		);
-	};
+	const first = isWhole ? -Infinity : latestPage[0]?.timestamp.getTime();
+	const last = latestPage.at(-1)?.timestamp.getTime() ?? -Infinity;
+	// Nothing can be said of an empty page with others before it
+	if (first === undefined) return {messages: current, hasGap: false};
 
 	const received = current.filter(({delivery}) => !delivery);
 	const hasGap =
@@ -201,13 +188,13 @@ export function catchUpMessages(
 		received.every(
 			({id, timestamp}) => !latestIds.has(id) && timestamp.getTime() < first,
 		);
-	return {
-		messages: mergeMessages(
-			hasGap
-				? current.filter(({delivery}) => delivery)
-				: current.filter(message => !isGone(message)),
-			latestPage,
-		),
-		hasGap,
-	};
+	const kept = current.filter(({id, delivery, timestamp}) => {
+		if (delivery) return true;
+		if (hasGap) return false;
+		const time = timestamp.getTime();
+		// What is newer than the page may have come after it
+		const isExpected = before.has(id) || time < last;
+		return latestIds.has(id) || time <= first || !isExpected;
+	});
+	return {messages: mergeMessages(kept, latestPage), hasGap};
 }

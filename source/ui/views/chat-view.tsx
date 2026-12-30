@@ -37,11 +37,7 @@ import {
 	parseAndDispatchChatCommand,
 } from '../../chat/chat-commands.js';
 import FullScreen from '../components/full-screen.js';
-import {
-	hasPhotoPath,
-	onePhotoMessage,
-	prepareText,
-} from '../../chat/preprocess.js';
+import {onePhotoMessage, prepareText} from '../../chat/preprocess.js';
 import {describeSendProblem} from '../../chat/send-problem.js';
 import {expandEmojis} from '../../utils/emoji.js';
 import SearchInput from '../components/search-input.js';
@@ -86,6 +82,7 @@ import {sendDesktopNotification} from '../../utils/desktop-notifier.js';
 import {getErrorText, isConnectionProblem} from '../../utils/error-text.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
 import {Inbox} from '../../chat/inbox.js';
+import {getSettledIds} from '../../chat/read-state.js';
 import {getKeyHints, getSelectionStep} from '../../utils/key-hints.js';
 import type {startPlayback} from '../../media/video-player.js';
 import {addViewNumbers, canStillOpen, isViewable} from '../../chat/viewable.js';
@@ -543,14 +540,14 @@ export default function ChatView({
 
 		const visit = visitRef.current;
 		const askedAt = inbox.now();
-		const before = new Set(messagesRef.current.map(({id}) => id));
+		const before = getSettledIds(messagesRef.current);
 		const page = await connector.getMessages(thread.id);
 		if (visitRef.current !== visit) return false;
 
 		const {messages: latest, cursor} = page;
 		const known = new Set(messagesRef.current.map(({id}) => id));
 		const catchUp = (current: Message[]) =>
-			catchUpMessages(current, latest, cursor ? undefined : before);
+			catchUpMessages(current, latest, {before, isWhole: !cursor});
 		const {hasGap} = catchUp(messagesRef.current);
 		inbox.addPage(thread.id, page, askedAt);
 		setChatState(previous => ({
@@ -891,8 +888,12 @@ export default function ChatView({
 
 		const draft = photo.getDraft();
 		if (draft) {
-			if (text && !isRest && (await hasPhotoPath(text))) {
-				keep(onePhotoMessage);
+			try {
+				const isWritten = text !== '' && !isRest;
+				const found = isWritten ? await prepareText(text) : undefined;
+				if (found?.photo) throw new Error(onePhotoMessage);
+			} catch (error) {
+				keep(getErrorText(error));
 				return;
 			}
 

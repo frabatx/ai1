@@ -428,6 +428,13 @@ test('a photo in the text does not go with the one attached', async t => {
 	await waitFor('One photo at a time');
 	await waitFor('● View once');
 	await waitFor('look');
+
+	// Nor does the path of something else, as if it were a word
+	const secret = path.join(directory, 'private.txt');
+	await fs.writeFile(secret, 'private');
+	await press('\u0015', `look #${secret} ok`, ENTER);
+	await waitFor('With # only photos can be sent');
+	await waitFor('● View once');
 	t.false(connector.names().some(name => /^(photo|send)/.test(String(name))));
 });
 
@@ -487,8 +494,7 @@ test('no other photo goes with an answer while one is attached', async t => {
 test('Enter counts only for the photo that was there', async t => {
 	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ai1-photo-'));
 	t.teardown(async () => fs.rm(directory, {recursive: true}));
-	const file = path.join(directory, 'slow.txt');
-	await fs.writeFile(file, 'text');
+	const file = path.join(directory, 'missing.png');
 	// Its disk answers only when told
 	let answer = () => {};
 	const isAnswering = new Promise<void>(resolve => {
@@ -516,7 +522,7 @@ test('Enter counts only for the photo that was there', async t => {
 	answer();
 	await waitFor('Not sent: the photo has changed');
 	await waitFor('● Keep in chat');
-	await waitFor('slow.txt');
+	await waitFor('missing.png');
 	t.false(connector.names().some(name => /^(photo|send)/.test(String(name))));
 });
 

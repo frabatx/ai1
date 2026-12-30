@@ -39,10 +39,19 @@ type Section = Record<string, unknown>;
 const isSection = (value: unknown): value is Section =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 
+type Place = readonly [section: string, name: string];
+
+function find(content: Section, [section, name]: Place): unknown {
+	const values = Object.hasOwn(content, section) ? content[section] : undefined;
+	return isSection(values) && Object.hasOwn(values, name)
+		? values[name]
+		: undefined;
+}
+
 /** Changes a setting, or forgets it when it is `undefined`. */
 function change(
 	content: Section,
-	[section, name]: readonly [section: string, name: string],
+	[section, name]: Place,
 	value: unknown,
 ): Section {
 	const {[section]: old, ...others} = content;
@@ -66,7 +75,7 @@ export class ConfigManager {
 	private static instance: ConfigManager | undefined;
 	private readonly paths = getDefaultPaths();
 	private content: Section = {};
-	private pendingSave: Promise<void> = Promise.resolve();
+	private pendingSave: Promise<unknown> = Promise.resolve();
 
 	private constructor() {
 		// Only one, or two could write over each other
@@ -79,24 +88,24 @@ export class ConfigManager {
 
 	/** Whatever is written there, also by hand: it can be anything. */
 	public get(key: string): unknown {
-		const [section, name] = this.split(key);
-		const values = Object.hasOwn(this.content, section)
-			? this.content[section]
-			: undefined;
-		return isSection(values) && Object.hasOwn(values, name)
-			? values[name]
-			: undefined;
+		return find(this.content, this.split(key));
 	}
 
-	/** Changes a setting at once, and then in the file; `undefined` forgets it. */
-	public async set(key: string, value: unknown): Promise<void> {
+	/**
+	 * Changes a setting at once, and then in the file; `undefined` forgets it.
+	 *
+	 * @returns what was in the file, that another window can have changed
+	 */
+	public async set(key: string, value: unknown): Promise<unknown> {
 		const place = this.split(key);
 		this.content = change(this.content, place, value);
 		// One at a time, on what is there now: another window can have changed it
 		const saving = this.pendingSave.then(async () =>
 			withLock(this.paths.configFile, async () => {
-				const latest = change(await this.read(), place, value);
-				await writeWhole(await this.findFile(), yaml.dump(latest));
+				const latest = await this.read();
+				const text = yaml.dump(change(latest, place, value));
+				await writeWhole(await this.findFile(), text);
+				return find(latest, place);
 			}),
 		);
 		this.pendingSave = saving.catch(() => undefined);
@@ -126,7 +135,7 @@ export class ConfigManager {
 			: fallback;
 	}
 
-	private split(key: string): [section: string, name: string] {
+	private split(key: string): Place {
 		const [section, name, ...rest] = key.split('.');
 		if (!section || !name || rest.length > 0) {
 			throw new Error(`"${key}" is not a setting: use section.name`);

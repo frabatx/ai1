@@ -5,6 +5,15 @@ import {getMicroseconds, isHidden} from './thread-utils.js';
 // For this long the answers can still be as things were before a change
 export const SETTLE_MS = 60_000;
 
+/** What a page asked for now must have, if it is still there. */
+export const getSettledIds = (messages: Message[]): ReadonlySet<string> =>
+	new Set(
+		messages
+			// The latest can take a while to be there
+			.filter(({timestamp}) => Date.now() - timestamp.getTime() > SETTLE_MS)
+			.map(({id}) => id),
+	);
+
 /** What has to be known of a message, and nothing of what it says */
 type Item = {
 	readonly id: string;

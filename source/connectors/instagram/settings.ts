@@ -47,11 +47,13 @@ export const isStrictConnectionWanted = () =>
 
 const usernameKey = 'instagram.username';
 
-/** Who has logged in on this computer */
-export function getSavedUsername(): string | undefined {
-	const username = ConfigManager.getInstance().get(usernameKey);
-	return typeof username === 'string' && username ? username : undefined;
-}
+const toUsername = (value: unknown): string | undefined =>
+	typeof value === 'string' && value ? value : undefined;
 
+/** Who has logged in on this computer */
+export const getSavedUsername = (): string | undefined =>
+	toUsername(ConfigManager.getInstance().get(usernameKey));
+
+/** @returns who was there before, also if it was from another window */
 export const saveUsername = async (username: string | undefined) =>
-	ConfigManager.getInstance().set(usernameKey, username);
+	toUsername(await ConfigManager.getInstance().set(usernameKey, username));

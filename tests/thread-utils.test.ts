@@ -7,6 +7,7 @@ import {
 	refreshThreadList,
 	updateThreadByMessage,
 } from '../source/chat/thread-utils.js';
+import {getSettledIds} from '../source/chat/read-state.js';
 import type {Thread, Message} from '../source/chat/types.js';
 import {makeMessage, makeThread} from './_fake-chat.js';
 
@@ -52,23 +53,33 @@ test('what was opened here stays opened after loading the chat again', t => {
 
 test('catching up adds what was missed and removes what was unsent', t => {
 	const open = [at('a', 1), at('b', 2), at('unsent', 3), at('live', 9)];
-	const {messages, hasGap} = catchUpMessages(open, [
-		at('b', 2),
-		at('c', 4),
-		at('d', 5),
-	]);
+	const page = [at('b', 2), at('c', 4), at('d', 5)];
+	const nothing = {before: new Set<string>(), isWhole: false};
+	const {messages, hasGap} = catchUpMessages(open, page, nothing);
 	t.false(hasGap);
 	t.deepEqual(toIds(messages), ['a', 'b', 'c', 'd', 'live']);
+
+	// The last one was unsent too, and there is nothing before the page
+	const before = new Set(['a', 'b', 'unsent', 'live']);
+	for (const [isWhole, left] of [
+		[false, ['a', 'b', 'c', 'd']],
+		[true, ['b', 'c', 'd']],
+	] as const) {
+		const known = catchUpMessages(open, page, {before, isWhole});
+		t.deepEqual(toIds(known.messages), left);
+	}
 });
 
 test('nothing is left of a chat that was emptied elsewhere', t => {
 	const mine = {...at('mine', 6), delivery: 'sent'} as const;
 	const open = [at('a', 1), mine, at('live', 9)];
 	const before = new Set(['a', 'mine']);
-	const left = catchUpMessages(open, [], before).messages;
-	t.deepEqual(toIds(left), ['mine', 'live']);
-	// Not known to be the whole chat
-	t.deepEqual(catchUpMessages(open, []).messages, open);
+	const read = (isWhole: boolean) =>
+		toIds(catchUpMessages(open, [], {before, isWhole}).messages);
+	t.deepEqual(read(true), ['mine', 'live']);
+	t.deepEqual(read(false), ['a', 'mine', 'live']);
+	const recent = {...at('recent', 0), timestamp: new Date()};
+	t.deepEqual([...getSettledIds([at('a', 1), recent])], ['a']);
 });
 
 test('after missing more than a page the chat starts again from the latest', t => {
@@ -76,6 +87,7 @@ test('after missing more than a page the chat starts again from the latest', t =
 	const {messages, hasGap} = catchUpMessages(
 		[at('a', 1), at('b', 2), sending],
 		[at('y', 8), at('z', 9)],
+		{before: new Set(['a', 'b']), isWhole: false},
 	);
 	t.true(hasGap);
 	t.deepEqual(toIds(messages), ['mine', 'y', 'z']);

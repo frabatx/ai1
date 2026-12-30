@@ -20,7 +20,7 @@
 1. `ai1 login instagram` first tries the session that is already there; `--new` skips this.
 2. Otherwise it asks for username and password, which go to `InstagramAccount.login()`.
 3. If Instagram wants a code (`verificationMessage`), it asks for that and gives it to `submitLoginCode()`. The code can come from the authenticator app, from a text message (`--sms`) or be a backup code.
-4. The session is saved once Instagram has answered to it, and from then on as it changes: neither a wrong password nor a session that ends at once takes the place of a good one. If it can't be saved the login has failed, and says why. There is one user at a time: the session of the one before is removed.
+4. The session is saved after trying it, and from then on as it changes: neither a wrong password nor a session that Instagram ends at once takes the place of a good one. If the network drops right then it is saved all the same. If it can't be saved the login has failed, and says why. There is one user at a time: the session of the one before is removed.
 
 Instagram turned off the old address for logging in (`accounts/login`), so `caa-login.ts` does what the Android app does now, as found out by [instagrapi](https://github.com/subzeroid/instagrapi):
 

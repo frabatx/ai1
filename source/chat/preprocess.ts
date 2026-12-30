@@ -40,12 +40,6 @@ async function findFiles(text: string): Promise<NamedFile[]> {
 	return files.filter(file => file !== undefined);
 }
 
-/** Whether sending this text would send a photo from a file. */
-export async function hasPhotoPath(text: string): Promise<boolean> {
-	const files = await findFiles(await normalizeDroppedPath(text));
-	return files.some(({isPhoto}) => isPhoto);
-}
-
 /**
  * Finds the photo named in a text, still without sending it, and the text that
  * goes after it. No other file is read: a text can come from anywhere.

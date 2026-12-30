@@ -254,16 +254,17 @@ export class InstagramAccount {
 	/** A session of anyone but the saved user could be neither used nor removed. */
 	private async becomeSavedUser(): Promise<void> {
 		const {username, store} = this;
-		const previous = getSavedUsername();
-		// Some disks take two names for the same if only the capitals change
-		const isSame = previous?.toLowerCase() === username?.toLowerCase();
-		try {
-			await saveUsername(username);
-		} catch (error) {
-			if (!isSame) await store?.deleteSession();
-			throw error;
+		const isMe = (other?: string) =>
+			other?.toLowerCase() === username?.toLowerCase();
+		const known = getSavedUsername();
+		const previous = await saveUsername(username).catch(
+			async (error: unknown) => {
+				if (!isMe(known)) await store?.deleteSession();
+				throw error;
+			},
+		);
+		if (previous && !isMe(previous)) {
+			await new SessionStore(previous).deleteSession();
 		}
-
-		if (previous && !isSame) await new SessionStore(previous).deleteSession();
 	}
 }

@@ -63,6 +63,15 @@ test('a session is kept locked, and only for its owner', async t => {
 	t.deepEqual(await fs.readdir(directory), []);
 });
 
+test('a session is of the same user with capitals or without', async t => {
+	await new SessionStore('Grace').saveSession(session);
+	t.deepEqual(await new SessionStore('grace').loadSession(), {
+		cookies: 'very secret',
+	});
+	const names = await fs.readdir(path.join(dataDir, 'instagram'));
+	t.true(names.includes('grace'));
+});
+
 test('no username leads out of the folder of the sessions', async t => {
 	for (const name of ['.', '..']) {
 		t.throws(() => new SessionStore(name), {message: /not a username/});
@@ -198,6 +207,13 @@ test('who crashed while working on a file does not stop the others', async t => 
 	// Never two together
 	for (const at of [0, 2, 4]) t.is(order[at], order[at + 1]);
 	await t.throwsAsync(fs.access(`${filePath}.lock`), {code: 'ENOENT'});
+
+	// Taken for crashed while it was only slow: it does not free the others
+	await withLock(filePath, async () => {
+		await fs.rmdir(`${filePath}.lock`);
+		await fs.mkdir(`${filePath}.lock`);
+	});
+	await t.notThrowsAsync(fs.rmdir(`${filePath}.lock`));
 });
 
 test('a pause of the requests outlives the app', async t => {

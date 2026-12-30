@@ -8,7 +8,7 @@ import test, {type ExecutionContext} from 'ava';
 import {render} from 'ink-testing-library';
 import type {LoginResult} from '../source/connectors/instagram/account.js';
 import {ENTER, delay} from './_fake-chat.js';
-import {dataDir} from './_temporary-home.js';
+import {configFile, dataDir} from './_temporary-home.js';
 
 const {InstagramAccount} =
 	await import('../source/connectors/instagram/account.js');
@@ -146,9 +146,11 @@ test.serial('a login that cannot be kept is not a login', async t => {
 		return account.submitLoginCode('123456');
 	};
 
-	const file = path.join(dataDir, 'instagram/erin/session');
-	const isThere = async () =>
-		fs.access(file).then(
+	const getFile = (name: string) =>
+		path.join(dataDir, 'instagram', name, 'session');
+	const file = getFile('erin');
+	const isThere = async (name: string) =>
+		fs.access(getFile(name)).then(
 			() => true,
 			() => false,
 		);
@@ -176,15 +178,21 @@ test.serial('a login that cannot be kept is not a login', async t => {
 	await keepSession();
 	await saveUsername('alice');
 	t.like(await logIn(), {success: true});
-	await t.throwsAsync(
-		fs.access(path.join(dataDir, 'instagram/alice/session')),
-		{code: 'ENOENT'},
-	);
+	t.false(await isThere('alice'));
+
+	// Also when that one logged in from another window
+	const settings = ConfigManager.getInstance();
+	await keepSession();
+	await saveUsername('carol');
+	const text = await fs.readFile(configFile, 'utf8');
+	await fs.writeFile(configFile, text.replace('carol', 'alice'));
+	t.is(getSavedUsername(), 'carol');
+	t.like(await logIn(), {success: true});
+	t.false(await isThere('alice'));
 
 	// Nor does a session that nobody could find again stay there
 	await fs.rm(file);
 	await saveUsername('alice');
-	const settings = ConfigManager.getInstance();
 	const {set} = settings;
 	settings.set = async () => {
 		throw new Error('The disk is full');
@@ -192,7 +200,7 @@ test.serial('a login that cannot be kept is not a login', async t => {
 
 	t.like(await logIn(), {success: false});
 	settings.set = set;
-	t.false(await isThere());
+	t.false(await isThere('erin'));
 	await saveUsername('erin');
 	t.like(await logIn(), {success: true});
 

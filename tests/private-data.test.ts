@@ -274,7 +274,7 @@ test('a request that was accepted stays so, whatever an older answer says', asyn
 
 test('an answer that comes late does not make a request less of one', async t => {
 	const {client, ig} = makeClient();
-	const getAnswer = (pending: boolean) => ({
+	const getAnswer = (pending: unknown) => ({
 		body: {
 			inbox: {
 				threads: [{thread_id: '9', thread_title: 'Someone', pending}],
@@ -288,8 +288,8 @@ test('an answer that comes late does not make a request less of one', async t =>
 			answers.push(resolve);
 		});
 
+	// In the same instant, for the clock
 	const early = client.searchThreads('Someone');
-	await wait(5);
 	const late = client.getThreads('general');
 	await wait(5);
 	answers[1]!(getAnswer(true));
@@ -297,6 +297,12 @@ test('an answer that comes late does not make a request less of one', async t =>
 	answers[0]!(getAnswer(false));
 	const [found] = await early;
 	t.true(found!.isRequest);
+
+	// Something else than yes or no says nothing
+	const strange = client.getThreads('general');
+	await wait(5);
+	answers[2]!(getAnswer(null));
+	await strange;
 	await t.throwsAsync(client.markAsSeen('9', '1', false), {
 		message: /:accept/,
 	});
@@ -392,7 +398,7 @@ test.serial('nothing private ends in the files of the logs', async t => {
 	cause.cause = cause;
 	const problem = Object.assign(new Error('zelda wrote this'), {
 		name: 'zelda',
-		code: 'ZELDA',
+		code: 'ERR_ZELDA',
 		status: 'zelda',
 		stack: 'zelda',
 		response: {statusCode: 400, body: {user: 'zelda'}},

@@ -6,11 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'ava';
 import {normalizeDroppedPath} from '../source/utils/path-utils.js';
-import {
-	hasPhotoPath,
-	onePhotoMessage,
-	prepareText,
-} from '../source/chat/preprocess.js';
+import {onePhotoMessage, prepareText} from '../source/chat/preprocess.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -160,8 +156,6 @@ test('a photo named in a text goes before the rest of it', async t => {
 	] as const) {
 		// eslint-disable-next-line no-await-in-loop
 		t.deepEqual(await prepare(text), {photo: '1x1', rest});
-		// eslint-disable-next-line no-await-in-loop
-		t.true(await hasPhotoPath(text));
 	}
 });
 
@@ -192,6 +186,4 @@ test('no other file is read, wherever its path comes from', async t => {
 		// eslint-disable-next-line no-await-in-loop
 		t.deepEqual(await prepare(text), {photo: undefined, rest: text});
 	}
-
-	t.false(await hasPhotoPath(`#${path.join(directory, 'notes.txt')} hi`));
 });

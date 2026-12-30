@@ -16,8 +16,10 @@ export class SessionStore {
 	private readonly file: SecretFile;
 
 	constructor(username: string, getKey?: typeof getSecretKey) {
+		// The same with capitals or without, as for Instagram and for some disks
+		const user = username.toLowerCase();
 		// It can also be an email or a number, but never a way to another folder
-		const name = encodeURIComponent(username);
+		const name = encodeURIComponent(user);
 		if (/^\.+$/.test(name)) throw new Error('This is not a username');
 
 		this.directory = path.join(
@@ -27,7 +29,7 @@ export class SessionStore {
 		);
 		this.file = new SecretFile(
 			path.join(this.directory, 'session'),
-			`instagram/${username}`,
+			`instagram/${user}`,
 			getKey,
 		);
 	}

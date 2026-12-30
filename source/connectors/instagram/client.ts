@@ -119,6 +119,7 @@ export class InstagramClient
 		{readonly isRequest: boolean; readonly since: number}
 	>();
 
+	private lastMoment = 0;
 	/** The numbers of the photos that may have arrived, by chat and content */
 	private readonly unconfirmedPhotos = new Map<string, string>();
 	/** How many times each view-once photo or video was opened from here */
@@ -274,7 +275,7 @@ export class InstagramClient
 	}
 
 	public async openPerson(personId: string): Promise<Thread> {
-		const askedAt = Date.now();
+		const askedAt = this.getMoment();
 		return this.attempt('open the chat with someone', async () => {
 			const {thread} = await this.ig.directThread.getByParticipants([personId]);
 			if (!thread) throw new Error('This chat cannot be opened');
@@ -290,7 +291,7 @@ export class InstagramClient
 		threadId: string,
 		cursor?: string,
 	): Promise<MessagePage> {
-		const askedAt = Date.now();
+		const askedAt = this.getMoment();
 		return this.attempt('load the messages', async () => {
 			const feed = this.ig.feed.directThread({
 				thread_id: threadId,
@@ -388,7 +389,7 @@ export class InstagramClient
 			}),
 		);
 		// For a while an answer can still have it among the requests
-		const since = Date.now() + SETTLE_MS;
+		const since = this.getMoment() + SETTLE_MS;
 		this.requests.set(threadId, {isRequest: false, since});
 	}
 
@@ -548,7 +549,7 @@ export class InstagramClient
 		pager: InboxPager,
 		isRequests: boolean,
 	): Promise<Thread[]> {
-		const askedAt = Date.now();
+		const askedAt = this.getMoment();
 		const inbox = await pager.next();
 		for (const user of inbox.flatMap(({users}) => users ?? [])) {
 			this.usernames.set(String(user.pk), getName(user));
@@ -575,14 +576,20 @@ export class InstagramClient
 		return threads;
 	}
 
+	/** Milliseconds, never twice the same: what was asked later counts more */
+	private getMoment(): number {
+		this.lastMoment = Math.max(performance.now(), this.lastMoment + 0.001);
+		return this.lastMoment;
+	}
+
 	/** An answer that says nothing, or came late, changes nothing. */
 	private noteRequest(
 		threadId: string,
-		isRequest: boolean | undefined,
+		isRequest: unknown,
 		askedAt: number,
 	): void {
 		const {since = 0} = this.requests.get(threadId) ?? {};
-		if (isRequest === undefined || askedAt < since) return;
+		if (typeof isRequest !== 'boolean' || askedAt < since) return;
 		this.requests.set(threadId, {isRequest, since: askedAt});
 	}
 
