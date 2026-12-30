@@ -8,6 +8,7 @@ import {getChatSettings} from '../utils/chat-settings.js';
 import {findDroppedFiles, resolveUserPath} from '../utils/path-utils.js';
 import {readAll} from '../media/media-download.js';
 import {readMedia, type MediaToSend} from '../media/to-send.js';
+import {isOwnRef} from './chat-updates.js';
 import type {Hub} from './hub.js';
 import type {Message, Thread} from './types.js';
 import {isViewable, pickFile} from './viewable.js';
@@ -33,8 +34,10 @@ export type ChatCommandContext = {
 	readonly onUnsent?: (message: Message) => void;
 	/** Sends a text as an answer to a message */
 	readonly onReply?: (text: string, original: Message) => Promise<void>;
-	/** Sends photos and videos that stay in the chat */
-	readonly onUpload?: (media: readonly MediaToSend[]) => Promise<void>;
+	/** Sends photos and videos that stay in the chat, once they are ready */
+	readonly onUpload?: (
+		read: () => Promise<readonly MediaToSend[]>,
+	) => Promise<void>;
 };
 
 /** Nothing was done: what was typed goes back to the user, with the reason */
@@ -177,13 +180,15 @@ export const chatCommands: Record<string, ChatCommand> = {
 			const paths = await getPaths(argument);
 			if (paths.length === 0) return 'Usage: :upload <path-to-file>';
 
-			const media: MediaToSend[] = [];
-			for (const filePath of paths) {
-				// eslint-disable-next-line no-await-in-loop -- each takes a lot of memory
-				media.push(await readMedia(filePath));
-			}
+			await onUpload?.(async () => {
+				const media: MediaToSend[] = [];
+				for (const filePath of paths) {
+					// eslint-disable-next-line no-await-in-loop -- each takes a lot of memory
+					media.push(await readMedia(filePath));
+				}
 
-			await onUpload?.(media);
+				return media;
+			});
 			return;
 		},
 	},
@@ -266,6 +271,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 			if (!found) return 'Only photos, videos and files can be saved.';
 			const {file, name, extension} = found;
 			if (!file) return 'This media is no longer available.';
+			if (isOwnRef(file.ref)) return 'Just sent: it can be saved in a moment.';
 
 			const filePath = typed
 				? resolveUserPath(typed)

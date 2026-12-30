@@ -474,6 +474,12 @@ export class InstagramClient
 		view: MediaView,
 	): Promise<string[]> {
 		this.assertAccepted(threadId);
+		const canBe = ({kind}: MediaToSend) =>
+			this.getMediaViews(threadId, kind).includes(view);
+		if (!media.every(item => canBe(item))) {
+			throw new Error('On Instagram a video cannot disappear');
+		}
+
 		const ids: string[] = [];
 		for (const item of media) {
 			// eslint-disable-next-line no-await-in-loop -- they arrive in this order

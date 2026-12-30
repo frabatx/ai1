@@ -9,7 +9,7 @@ import {
 	missingPlayerMessage,
 } from '../media/video-player.js';
 import type {Hub} from './hub.js';
-import type {ViewOnceMessage} from './types.js';
+import type {Message, ViewOnceMessage} from './types.js';
 import {toViewerItem, type OpenResult, type ViewerItem} from './viewable.js';
 
 const logger = createContextualLogger('ViewOnce');
@@ -18,6 +18,7 @@ const logger = createContextualLogger('ViewOnce');
 export const MAX_OPEN_COUNTS = {once: 1, replayable: 2} as const;
 
 export const alreadyOpenedMessage = 'Already opened.';
+export const takenBackMessage = 'It was taken back.';
 
 /** The same message after it was opened `openCount` times in all. */
 export function withOpenCount(
@@ -81,6 +82,8 @@ export type ViewOnceOptions = {
 	/** Stops everything, but only until the sender is told */
 	readonly signal: AbortSignal;
 	readonly canShowVideos: boolean;
+	/** The message as it is now, unless it was taken back meanwhile */
+	readonly getCurrent?: () => Message | undefined;
 	readonly canPlay?: () => Promise<boolean>;
 	readonly prepare?: typeof prepareMedia;
 };
@@ -95,6 +98,7 @@ export async function openViewOnce(
 	{
 		signal,
 		canShowVideos,
+		getCurrent = () => message,
 		canPlay = isPlayerInstalled,
 		prepare = prepareMedia,
 	}: ViewOnceOptions,
@@ -180,8 +184,16 @@ export async function openViewOnce(
 	}
 
 	signal.throwIfAborted();
-	await hub.markAsOpened(threadId, id, current.openCount > 0);
-	return {item, updated: withOpenCount(current, current.openCount + 1)};
+	// It can have been opened on the phone while it was getting ready
+	const latest = getCurrent();
+	if (latest?.itemType !== 'view_once') return {error: takenBackMessage};
+	const openCount = Math.max(latest.openCount, current.openCount);
+	if (latest.isOver === true || openCount >= MAX_OPEN_COUNTS[viewMode]) {
+		return {error: alreadyOpenedMessage};
+	}
+
+	await hub.markAsOpened(threadId, id, openCount > 0);
+	return {item, updated: withOpenCount(current, openCount + 1)};
 }
 
 const describe = (error: unknown): string =>

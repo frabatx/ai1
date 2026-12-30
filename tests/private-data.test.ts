@@ -514,3 +514,18 @@ test.serial('nothing private ends in the files of the logs', async t => {
 	const {mode} = await fs.stat(filePath);
 	t.is(mode & 0o777, 0o600);
 });
+
+test('a video is never sent as if it disappeared', async t => {
+	const {client, ig} = makeClient();
+	ig['request']!['send'] = async () => {
+		throw new Error('Something left');
+	};
+
+	const size = {data: new Uint8Array(), width: 1, height: 1, sendingId: '1'};
+	const photo = {kind: 'photo', ...size} as const;
+	const video = {kind: 'video', durationMs: 1, ...size} as const;
+	// Not even what goes with it, and could disappear
+	await t.throwsAsync(client.sendMedia('7', [photo, video], 'once'), {
+		message: 'On Instagram a video cannot disappear',
+	});
+});

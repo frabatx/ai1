@@ -124,6 +124,9 @@ export const makeThread = (
 	...changes,
 });
 
+/** A busy computer can take a few seconds to draw a screen */
+const MAX_WAIT_MS = 10_000;
+
 /** Each time some sound starts: nothing is heard for real */
 type Sound = Parameters<typeof startPlayback>[0] & {isStopped: boolean};
 
@@ -217,7 +220,8 @@ export class FakeConnector
 	async waitForCall(name: string, count = 1) {
 		const isThere = () =>
 			this.names().filter(call => call.startsWith(name)).length >= count;
-		for (let turn = 0; turn < 100 && !isThere(); turn++) {
+		const end = performance.now() + MAX_WAIT_MS;
+		while (!isThere() && performance.now() < end) {
 			// eslint-disable-next-line no-await-in-loop -- polling
 			await delay(30);
 		}
@@ -413,7 +417,8 @@ export const openApp = async (
 			typeof text === 'string'
 				? getFrame().includes(text)
 				: text.test(getFrame());
-		for (let count = 0; count < 100 && !isThere(); count++) {
+		const end = performance.now() + MAX_WAIT_MS;
+		while (!isThere() && performance.now() < end) {
 			// eslint-disable-next-line no-await-in-loop -- polling
 			await delay(30);
 		}

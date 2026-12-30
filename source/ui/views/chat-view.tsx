@@ -106,6 +106,16 @@ const emptyChatTexts = {
 const isDraft = (text: string) =>
 	text.trim() !== '' && !/^:(?!:|reply\s)/.test(text);
 
+/** A text that was not sent, as it was put back where it was written */
+type ReturnedText = {
+	readonly typed: string;
+	/** Only words, whatever they look like: its photos were sent */
+	readonly isPlain: boolean;
+	/** To tell the service that it is still the same one */
+	readonly sendingId?: string;
+	readonly original?: Message;
+};
+
 type ChatViewProps = {
 	readonly readClipboard?: typeof readSystemClipboard;
 	readonly playVoice?: typeof startPlayback;
@@ -147,12 +157,14 @@ export default function ChatView({
 
 	// What is being written, by chat
 	const drafts = useRef(new Map<string, string>()).current;
-	// What is left of texts whose photos were sent: only words, whatever they
-	// look like
-	const restsRef = useRef(new Map<string, string>());
+	// What each draft answers
+	const [replies, setReplies] = useState<ReadonlyMap<string, Message>>(
+		new Map(),
+	);
+	// The texts that came back, by chat, for as long as they are not changed
+	const returnedRef = useRef(new Map<string, ReturnedText>());
 	// Goes up to put a text back in the composer
 	const [composerVersion, setComposerVersion] = useState(0);
-	const [replyTo, setReplyTo] = useState<Message | undefined>(undefined);
 	const [isReacting, setIsReacting] = useState(false);
 
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -195,6 +207,16 @@ export default function ChatView({
 		onError: showError,
 	});
 	const {thread: currentThread, status: chatStatus} = chat;
+	const replyTo = replies.get(currentThread?.id ?? '');
+	const changeReply = (threadId: string, original: Message | undefined) => {
+		setReplies(previous => {
+			const updated = new Map(previous);
+			if (original) updated.set(threadId, original);
+			else updated.delete(threadId);
+			return updated;
+		});
+	};
+
 	const messages = history.getShown(currentThread?.id);
 	const selectedMessage = messages.find(({id}) => id === selectedId);
 	const openService = currentThread && hub.getService(currentThread.id);
@@ -235,9 +257,10 @@ export default function ChatView({
 		isRequest: Boolean(currentThread?.isRequest),
 		// Opening something and leaving the chat is changing one's mind
 		getVisit: chat.getVisit,
+		getCurrent: ({threadId, id}) => history.getMessage(threadId, id),
 		onVoice: voice.toggle,
 		onUpdated(updated) {
-			history.change(updated.threadId, messages =>
+			history.edit(updated.threadId, messages =>
 				replaceMessage(messages, updated),
 			);
 			showChanges();
@@ -257,11 +280,17 @@ export default function ChatView({
 		if (list.isStarting) return 'starting';
 		if (!currentThread) return search.mode ? 'search' : 'list';
 		if (viewOnce) return 'view-once';
-		if (isReacting) return 'reaction';
+		if (isReacting && selectedMessage) return 'reaction';
 		return isSelecting ? 'messages' : 'writing';
 	};
 
 	const mode = getMode();
+	// It must not come back for the next message that is selected
+	const isReactingToNothing = isReacting && !selectedMessage;
+	useEffect(() => {
+		if (isReactingToNothing) setIsReacting(false);
+	}, [isReactingToNothing]);
+
 	const isReading =
 		isWindowFocused &&
 		mode !== 'overlay' &&
@@ -407,7 +436,9 @@ export default function ChatView({
 		scrollPositionRef.current = undefined;
 		viewNumbersRef.current = new Map();
 		setIsAtEnd(false);
-		setReplyTo(undefined);
+		// An answer without a text yet was only an idea
+		const left = chat.getId();
+		if (left && !drafts.has(left)) changeReply(left, undefined);
 		setIsReacting(false);
 		setIsSelecting(false);
 		select(undefined);
@@ -473,17 +504,22 @@ export default function ChatView({
 			// Another chat can be open by now, and its end would count as seen
 			if (chat.getId() === threadId) scrollViewRef.current?.scrollToEnd();
 		},
-		onReturned({thread, text, attachments: left, replyTo: original, isPlain}) {
-			const {id} = thread;
+		onReturned({
+			thread: {id},
+			text,
+			attachments: left,
+			replyTo: original,
+			isPlain = false,
+			sendingId,
+		}) {
 			if (left) attachments.giveBack(id, left);
 			if (text) {
 				// Written again, it must not be taken for a command
 				const typed = text.startsWith(':') ? `:${text}` : text;
 				giveBack(id, typed);
-				if (isPlain) restsRef.current.set(id, typed);
+				returnedRef.current.set(id, {typed, isPlain, sendingId, original});
+				if (original) changeReply(id, original);
 			}
-
-			if (original && chat.getId() === id) setReplyTo(original);
 		},
 		onMessage: showMessage,
 		onError: showError,
@@ -517,7 +553,8 @@ export default function ChatView({
 			return;
 		}
 
-		const isPlain = restsRef.current.get(thread.id) === typed;
+		const returned = returnedRef.current.get(thread.id);
+		const isSame = returned?.typed === typed;
 		const result = await parseAndDispatchChatCommand(typed, {
 			hub,
 			thread,
@@ -541,7 +578,7 @@ export default function ChatView({
 				}
 			},
 			onUnsent(message) {
-				history.change(thread.id, messages =>
+				history.edit(thread.id, messages =>
 					messages.filter(({id}) => id !== message.id),
 				);
 				showChanges();
@@ -549,12 +586,8 @@ export default function ChatView({
 			async onReply(text, original) {
 				await send({thread, text, replyTo: original});
 			},
-			async onUpload(media) {
-				await outbox.send({
-					thread,
-					text: '',
-					attachments: {media, view: 'keep'},
-				});
+			async onUpload(readMore) {
+				await outbox.send({thread, text: '', readMore});
 			},
 		});
 
@@ -562,9 +595,16 @@ export default function ChatView({
 			if (typed) giveBack(thread.id, typed);
 			showError(result.systemMessage ?? 'Not done');
 		} else if (result.textToSend !== undefined) {
-			restsRef.current.delete(thread.id);
-			setReplyTo(undefined);
-			await send({thread, text: result.textToSend, replyTo, isPlain});
+			returnedRef.current.delete(thread.id);
+			changeReply(thread.id, undefined);
+			const isSameAnswer = replyTo?.id === returned?.original?.id;
+			await send({
+				thread,
+				text: result.textToSend,
+				replyTo,
+				isPlain: isSame && returned.isPlain,
+				sendingId: isSame && isSameAnswer ? returned.sendingId : undefined,
+			});
 		} else if (result.systemMessage) {
 			showMessage(result.systemMessage);
 		}
@@ -648,7 +688,7 @@ export default function ChatView({
 				if (refusal) {
 					showError(refusal);
 				} else {
-					setReplyTo(message);
+					changeReply(message.threadId, message);
 					leaveMessages();
 				}
 
@@ -973,7 +1013,7 @@ export default function ChatView({
 							attachments.isPreparing()
 						) {
 							attachments.remove();
-						} else if (replyTo) setReplyTo(undefined);
+						} else if (replyTo) changeReply(thread.id, undefined);
 						else if (settings.vimKeys && messages.length > 0) {
 							enterMessages();
 							if (next) handleMessagesKey(next);

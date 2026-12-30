@@ -1,8 +1,9 @@
 import {getChatSettings} from '../utils/chat-settings.js';
 import type {Hub} from './hub.js';
 import type {Inbox} from './inbox.js';
-import type {Message} from './types.js';
+import type {Message, MessagePage} from './types.js';
 import {getSettledIds} from './read-state.js';
+import {receiveMessage} from './chat-updates.js';
 import {catchUpMessages, mergeMessages} from './thread-utils.js';
 
 /**
@@ -12,6 +13,8 @@ import {catchUpMessages, mergeMessages} from './thread-utils.js';
 const MAX_AGE_MS = 30 * 60_000;
 /** The ones opened longest ago are let go */
 const MAX_CHATS = 50;
+/** With more than these a chat starts again from its latest page */
+const MAX_MESSAGES = 500;
 
 type Chat = {
 	/** All that is here, oldest first */
@@ -26,7 +29,14 @@ type Chat = {
 	readonly loadedAt: number;
 	/** Whether it was opened after too long: a new page takes its place */
 	readonly isOld?: boolean;
+	/** Those that came live while others before them could be missing */
+	readonly loose?: ReadonlySet<string>;
 };
+
+type Edit = (messages: Message[]) => Message[];
+
+/** A page on its way, and what changed since it was asked for */
+type Request = {readonly threadId: string; readonly edits: Edit[]};
 
 const noMessages: Message[] = [];
 
@@ -37,8 +47,7 @@ const noMessages: Message[] = [];
  */
 export class History {
 	private readonly chats = new Map<string, Chat>();
-	/** When something of a chat was told to be missing */
-	private readonly expiredAt = new Map<string, number>();
+	private readonly requests = new Set<Request>();
 	private readonly hub: Pick<Hub, 'getMessages'>;
 	private readonly inbox: Inbox;
 
@@ -59,11 +68,12 @@ export class History {
 
 	/** Whether something may be missing that nobody will tell. */
 	public isBehind(threadId: string): boolean {
-		const {askedAt = 0, isOld = false} = this.chats.get(threadId) ?? {};
+		const {messages = [], isOld = false} = this.chats.get(threadId) ?? {};
 		return (
 			isOld ||
-			askedAt <= (this.expiredAt.get(threadId) ?? 0) ||
-			this.inbox.readState.isBehind(threadId)
+			this.inbox.readState.isBehind(threadId, messageId =>
+				messages.some(({id}) => id === messageId),
+			)
 		);
 	}
 
@@ -81,7 +91,9 @@ export class History {
 						...chat,
 						shown: chat.messages.slice(-messagesAtOnce),
 						isOld:
-							chat.isOld === true || Date.now() - chat.loadedAt > MAX_AGE_MS,
+							chat.isOld === true ||
+							chat.messages.length > MAX_MESSAGES ||
+							Date.now() - chat.loadedAt > MAX_AGE_MS,
 					},
 		);
 
@@ -95,9 +107,7 @@ export class History {
 	public async load(threadId: string): Promise<boolean> {
 		const askedAt = this.inbox.now();
 		const before = getSettledIds(this.chats.get(threadId)?.messages ?? []);
-		const page = await this.hub.getMessages(threadId, {
-			limit: getChatSettings().messagesAtOnce,
-		});
+		const page = await this.ask(threadId);
 		const chat = this.chats.get(threadId);
 		// An earlier question can be answered after a later one
 		if (!chat || (chat.askedAt ?? 0) > askedAt) return false;
@@ -107,11 +117,12 @@ export class History {
 		const known = new Set(chat.messages.map(({id}) => id));
 		const {messages, hasGap} = catchUpMessages(chat.messages, latest, {
 			before,
+			loose: chat.loose,
 			isWhole: !cursor,
 		});
+		const inPage = new Set(latest.map(({id}) => id));
 		if (hasGap || chat.askedAt === undefined || chat.isOld) {
 			// It starts again from this page
-			const inPage = new Set(latest.map(({id}) => id));
 			const start = messages.findIndex(({id}) => inPage.has(id));
 			const renewed = messages.slice(Math.max(0, start));
 			this.chats.set(threadId, {
@@ -125,6 +136,13 @@ export class History {
 			this.update({...chat, askedAt}, threadId, messages);
 		}
 
+		// All that is before the end of the page is here now
+		const isBehind = this.isBehind(threadId);
+		const loose = [...(chat.loose ?? [])].filter(id => !inPage.has(id));
+		this.chats.set(threadId, {
+			...this.chats.get(threadId)!,
+			loose: isBehind && loose.length > 0 ? new Set(loose) : undefined,
+		});
 		return latest.some(({id}) => !known.has(id));
 	}
 
@@ -148,10 +166,7 @@ export class History {
 		const {cursor} = this.chats.get(threadId) ?? {};
 		if (!cursor) return;
 
-		const page = await this.hub.getMessages(threadId, {
-			cursor,
-			limit: getChatSettings().messagesAtOnce,
-		});
+		const page = await this.ask(threadId, cursor);
 		const latest = this.chats.get(threadId);
 		// It may have started again from the latest page meanwhile
 		if (latest?.cursor !== cursor) return;
@@ -171,21 +186,57 @@ export class History {
 		return this.chats.get(threadId)?.messages.find(({id}) => id === messageId);
 	}
 
+	/** Puts what has just come live in its chat, if the others are here. */
+	public receive(message: Message): void {
+		const {id, threadId} = message;
+		const chat = this.chats.get(threadId);
+		if (!chat) return;
+		if (this.isBehind(threadId)) {
+			const loose = new Set(chat.loose).add(id);
+			this.chats.set(threadId, {...chat, loose});
+		}
+
+		this.change(threadId, messages => receiveMessage(messages, message));
+		// The one opened last can be on screen: the others are asked for again
+		const isLast = [...this.chats.keys()].at(-1) === threadId;
+		if (!isLast && this.chats.get(threadId)!.messages.length > MAX_MESSAGES) {
+			this.chats.delete(threadId);
+		}
+	}
+
+	/**
+	 * Changes something that was already told, such as a text corrected, also in
+	 * the pages on their way: they can still have it as it was.
+	 */
+	public edit(threadId: string, update: Edit): void {
+		for (const request of this.requests) {
+			if (request.threadId === threadId) request.edits.push(update);
+		}
+
+		this.change(threadId, update);
+	}
+
 	/** Changes the messages of a chat, if they are here. */
-	public change(
-		threadId: string,
-		update: (messages: Message[]) => Message[],
-	): void {
+	public change(threadId: string, update: Edit): void {
 		const chat = this.chats.get(threadId);
 		if (!chat) return;
 		const messages = update(chat.messages);
 		if (messages !== chat.messages) this.update(chat, threadId, messages);
 	}
 
-	/** Something of a chat did not come: it is asked for when it is opened. */
-	public expire(threadId: string): void {
-		if (this.chats.has(threadId)) {
-			this.expiredAt.set(threadId, this.inbox.now());
+	private async ask(threadId: string, cursor?: string): Promise<MessagePage> {
+		const request: Request = {threadId, edits: []};
+		this.requests.add(request);
+		try {
+			const page = await this.hub.getMessages(threadId, {
+				cursor,
+				limit: getChatSettings().messagesAtOnce,
+			});
+			let {messages} = page;
+			for (const update of request.edits) messages = update(messages);
+			return {...page, messages};
+		} finally {
+			this.requests.delete(request);
 		}
 	}
 

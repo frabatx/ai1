@@ -339,5 +339,3 @@ export function useThreadList({
 		}, []),
 	};
 }
-
-export type ThreadListState = ReturnType<typeof useThreadList>;

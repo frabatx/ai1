@@ -7,6 +7,7 @@ import {getErrorText, notLoadedMessage} from '../../utils/error-text.js';
 import {findDroppedFiles} from '../../utils/path-utils.js';
 import {preparePhotoApart} from '../../media/photo.js';
 import {
+	describeMedia,
 	getShorterView,
 	readMedia,
 	type MediaToSend,
@@ -64,7 +65,10 @@ export type AttachmentsActions = {
 	readonly remove: () => void;
 	/** Gives them to who sends them: they are no longer here */
 	readonly take: () => Attachments | undefined;
-	/** Puts back what could not be sent, before what was added since */
+	/**
+	 * Puts back what could not be sent, before what was added since or, if they
+	 * cannot be seen for as long, once that has gone
+	 */
 	readonly giveBack: (threadId: string, returned: Attachments) => void;
 };
 
@@ -80,13 +84,20 @@ export function useAttachments({
 		new Map(),
 	);
 	const byChatRef = useRef(byChat);
+	/** What came back, and cannot go with what is there now: it goes after it */
+	const othersRef = useRef(new Map<string, Attachments[]>());
 	// What is being prepared: when it is no longer the same, it is not wanted
 	const preparationRef = useRef<symbol | undefined>(undefined);
 
 	const change = (threadId: string, attachments: Attachments | undefined) => {
 		const updated = new Map(byChatRef.current);
-		if (attachments) updated.set(threadId, attachments);
+		const latest = attachments ?? othersRef.current.get(threadId)?.shift();
+		if (latest) updated.set(threadId, latest);
 		else updated.delete(threadId);
+		if (latest && !attachments) {
+			onMessage(`Still to send: ${describeMedia(latest.media)}`);
+		}
+
 		// Several keys can come before the next render
 		byChatRef.current = updated;
 		setByChat(updated);
@@ -225,16 +236,21 @@ export function useAttachments({
 		},
 		giveBack(threadId, returned) {
 			const added = byChatRef.current.get(threadId);
-			change(
-				threadId,
-				added
-					? {
-							media: [...returned.media, ...added.media],
-							view: getShorterView(returned.view, added.view),
-							isUncertain: returned.isUncertain === true || added.isUncertain,
-						}
-					: returned,
-			);
+			if (!added) {
+				change(threadId, returned);
+				return;
+			}
+
+			const media = [...returned.media, ...added.media];
+			const view = getShorterView(returned.view, added.view);
+			if (getCommonViews(hub, threadId, media).includes(view)) {
+				const isUncertain = returned.isUncertain === true || added.isUncertain;
+				change(threadId, {media, view, isUncertain});
+				return;
+			}
+
+			const others = othersRef.current.get(threadId) ?? [];
+			othersRef.current.set(threadId, [...others, returned]);
 		},
 	};
 }
