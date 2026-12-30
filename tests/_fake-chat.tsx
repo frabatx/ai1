@@ -126,6 +126,21 @@ export const makeThread = (
 
 /** A busy computer can take a few seconds to draw a screen */
 const MAX_WAIT_MS = 10_000;
+/** A pause that ends later than this means that there is something else to do */
+const LATE_MS = 25;
+/** Messages at the bottom do not stay there for long */
+const MAX_SETTLE_MS = 1000;
+
+/** Waits, and a bit more if the app had no time for what it has to do */
+const settle = async (ms: number) => {
+	const end = performance.now() + MAX_SETTLE_MS;
+	let start: number;
+	do {
+		start = performance.now();
+		// eslint-disable-next-line no-await-in-loop -- one pause after the other
+		await delay(ms);
+	} while (performance.now() - start > ms + LATE_MS && start < end);
+};
 
 /** Each time some sound starts: nothing is heard for real */
 type Sound = Parameters<typeof startPlayback>[0] & {isStopped: boolean};
@@ -182,8 +197,8 @@ export class FakeConnector
 	status: ConnectionStatus = 'connected';
 	/** Why nothing can be loaded or marked */
 	problem: Error | undefined;
-	/** In milliseconds */
-	photoTime = 100;
+	/** Photos and videos take until this is resolved */
+	mediaDelay: Promise<void> | undefined;
 	found: Thread[] = [];
 	/** The tests never read the real one */
 	clipboard: ClipboardContent | Promise<ClipboardContent> = {};
@@ -226,8 +241,12 @@ export class FakeConnector
 			await delay(30);
 		}
 
+		if (!isThere()) {
+			throw new Error(`"${name}" never came: ${this.names().join(', ')}`);
+		}
+
 		// Enough for it to be answered, and shown
-		await delay(100);
+		await settle(100);
 	}
 
 	getProblem() {
@@ -283,11 +302,13 @@ export class FakeConnector
 		}
 
 		this.messageRequests++;
+		// As they were when they were asked
+		const messages = this.messages[threadId] ?? [];
 		await this.delays[threadId];
 		if (this.problem) throw this.problem;
 		return {
 			activity: this.activities[threadId],
-			messages: this.messages[threadId] ?? [],
+			messages,
 			cursor: this.older.length > 0 ? 'older' : undefined,
 		};
 	}
@@ -344,7 +365,7 @@ export class FakeConnector
 		const names = media.map(({width, height}) => `${width}x${height}`);
 		// More than one together are told in the same call
 		this.calls.push([media[0]!.kind, threadId, names.join('+'), view]);
-		await delay(this.photoTime);
+		await (this.mediaDelay ?? delay(100));
 		if (this.sendProblem) throw this.sendProblem;
 		return names.map(name => `sent:${name}`);
 	}
@@ -425,7 +446,7 @@ export const openApp = async (
 
 		t.true(isThere(), `"${String(text)}" not found in:\n${getFrame()}`);
 		// What has just appeared starts listening to the keys right after
-		await delay(50);
+		await settle(50);
 	};
 
 	const press = async (...keys: string[]) => {
@@ -435,7 +456,7 @@ export const openApp = async (
 			// The app holds it for an instant
 			if (key.endsWith(ENTER)) wait += 25;
 			// eslint-disable-next-line no-await-in-loop -- one key at a time
-			await delay(wait);
+			await settle(wait);
 		}
 	};
 
@@ -514,9 +535,10 @@ export const openAlice = async (t: ExecutionContext) => {
 	// Some of these take longer than AVA waits
 	t.timeout(60_000);
 	const connector = makeConnector();
-	connector.messages['alice'] = ['one', 'two', 'three'].map(text =>
-		makeMessage('alice', text),
-	);
+	for (const text of ['one', 'two', 'three']) {
+		connector.messages['alice']!.push(makeMessage('alice', text));
+	}
+
 	const app = await open(t, connector);
 	await app.waitFor('hello from alice');
 	await app.press(ENTER);
