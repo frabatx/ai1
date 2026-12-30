@@ -2,9 +2,9 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import {Buffer} from 'node:buffer';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import process from 'node:process';
 import test from 'ava';
 import type {AccountChange} from '../source/connectors/whatsapp/protocol.js';
 import {dataDir} from './_temporary-home.js';
@@ -32,7 +32,7 @@ test.beforeEach(async () => {
 });
 
 const exists = async (file: string) =>
-	fs.access(file).then(
+	fs.lstat(file).then(
 		() => true,
 		() => false,
 	);
@@ -186,13 +186,8 @@ serial('one window at a time, also after one that crashed', async t => {
 	await second.account.close();
 
 	// A process that is no longer there
-	await fs.writeFile(windowFile, '999999999 crashed');
-	t.true(await second.account.open());
-	await second.account.close();
-	// One that is there, but has not used it for a long time
-	await fs.writeFile(windowFile, `${process.ppid} stuck`);
-	const before = new Date(Date.now() - 10 * 60_000);
-	await fs.utimes(windowFile, before, before);
+	const crashed = {pid: 999_999_999, start: 'before', id: randomUUID()};
+	await fs.symlink(JSON.stringify(crashed), windowFile);
 	t.true(await second.account.open());
 	await second.account.close();
 });

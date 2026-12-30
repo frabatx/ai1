@@ -46,9 +46,7 @@ export class WhatsAppAccount {
 		this.events = events;
 		this.options = options;
 		this.store = new AccountStore(options.getKey);
-		this.window = new WindowLock(getWindowPath(), () => {
-			this.giveUp('replaced');
-		});
+		this.window = new WindowLock(getWindowPath());
 	}
 
 	/** @returns whether there is an account */
