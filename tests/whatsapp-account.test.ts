@@ -332,6 +332,11 @@ serial(
 		t.is(client.getStatus(), 'disconnected');
 		t.regex(reasons.at(-1)!, /stopped: it is starting again$/);
 		await t.throwsAsync(client.searchThreads('x'), {code: 'ECONNABORTED'});
+		// The new one knows nothing of what may have left from the one before
+		const again = client.sendText('a@lid', 'Hi', {sendingId: '1'});
+		t.true(isUncertain(await t.throwsAsync(again)));
+		const other = client.sendText('a@lid', 'Hi', {sendingId: '2'});
+		t.false(isUncertain(await t.throwsAsync(other)));
 
 		await until(() => processes.length === 2);
 		await until(() => getLast().received.length > 0);

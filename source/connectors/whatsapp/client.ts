@@ -9,6 +9,7 @@ import type {
 	ServiceReport,
 	TextOptions,
 } from '../../chat/connector.js';
+import {UncertainSendError} from '../../chat/send-problem.js';
 import type {
 	MediaFile,
 	Message,
@@ -28,8 +29,8 @@ import {
 import {
 	dropTexts,
 	endTexts,
+	mayHaveLeft,
 	stoppedText,
-	toSendError,
 	WhatsAppError,
 } from './problems.js';
 import {
@@ -83,6 +84,8 @@ export class WhatsAppClient
 	private failures = 0;
 	private restartTimer: NodeJS.Timeout | undefined;
 	private reconnecting: Promise<void> | undefined;
+	/** What may have been sent: a new process knows nothing of it */
+	private readonly uncertain = new Set<string>();
 
 	constructor(options?: AccountOptions) {
 		super();
@@ -255,7 +258,9 @@ export class WhatsAppClient
 		{sendingId, replyTo}: TextOptions,
 	): Promise<string> {
 		const options = {sendingId, replyToId: replyTo?.id};
-		return this.send('The message', 'sendText', threadId, text, options);
+		return this.sendOnce('The message', sendingId, async () =>
+			this.ask('sendText', threadId, text, options),
+		);
 	}
 
 	public getMediaViews(): readonly MediaView[] {
@@ -270,17 +275,22 @@ export class WhatsAppClient
 		if (!media) return [];
 		if (others.length > 0) throw new Error('One photo or video at a time');
 
+		const {sendingId} = media;
 		if (media.kind === 'video') {
-			return [await this.send('The video', 'sendMedia', threadId, media, view)];
+			const id = await this.sendOnce('The video', sendingId, async () =>
+				this.ask('sendMedia', threadId, media, view),
+			);
+			return [id];
 		}
 
 		const {preview, ...photo} = media;
 		// The others see it at once, and what disappears must not be seen before
 		const thumbnail = view === 'keep' ? await makeThumbnail(media) : undefined;
 		const outgoing = {...photo, thumbnail};
-		return [
-			await this.send('The photo', 'sendMedia', threadId, outgoing, view),
-		];
+		const id = await this.sendOnce('The photo', sendingId, async () =>
+			this.ask('sendMedia', threadId, outgoing, view),
+		);
+		return [id];
 	}
 
 	public async sendReaction(
@@ -295,15 +305,21 @@ export class WhatsAppClient
 		await this.ask('unsend', threadId, messageId);
 	}
 
-	private async send<Name extends 'sendText' | 'sendMedia'>(
+	/** @param what - what is being sent, such as "The photo" */
+	private async sendOnce(
 		what: string,
-		method: Name,
-		...values: Parameters<WorkerMethods[Name]>
+		sendingId: string,
+		send: () => Promise<string>,
 	): Promise<string> {
 		try {
-			return (await this.ask(method, ...values)) as string;
+			const id = await send();
+			this.uncertain.delete(sendingId);
+			return id;
 		} catch (error) {
-			throw toSendError(what, error);
+			// What goes wrong now says nothing of the time before
+			if (mayHaveLeft(error)) this.uncertain.add(sendingId);
+			if (!this.uncertain.has(sendingId)) throw error;
+			throw new UncertainSendError(what, {cause: error});
 		}
 	}
 

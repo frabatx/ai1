@@ -1,4 +1,3 @@
-import {UncertainSendError} from '../../chat/send-problem.js';
 import type {DropCode, EndCode, ProblemCode} from './protocol.js';
 
 const loginHint = 'quit and run "ai1 login whatsapp"';
@@ -38,11 +37,9 @@ export class WhatsAppError extends Error {
 	}
 }
 
-/** @param what - What was being sent, such as "The photo" */
-export const toSendError = (what: string, error: unknown): unknown =>
-	error instanceof WhatsAppError && error.reason === 'uncertain'
-		? new UncertainSendError(what, {cause: error})
-		: error;
+/** Whether what was being sent may be there all the same. */
+export const mayHaveLeft = (error: unknown): boolean =>
+	error instanceof WhatsAppError && error.reason === 'uncertain';
 
 /** Why the live connection dropped: it opens again on its own. */
 export const dropTexts: Readonly<Record<DropCode, string>> = {
