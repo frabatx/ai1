@@ -100,13 +100,6 @@ export class Memory {
 		return latest;
 	}
 
-	/** The messages of a chat after a number, oldest first. */
-	public getAfter(threadId: string, number: number): Message[] {
-		return [...(this.messages.get(threadId)?.values() ?? [])]
-			.filter(({id}) => getNumber(id) > number)
-			.sort((a, b) => getNumber(a.id) - getNumber(b.id));
-	}
-
 	/**
 	 * Finds messages only by their numbers. Those of people and small groups are
 	 * all in the same count, and Telegram does not say which chat they are in.

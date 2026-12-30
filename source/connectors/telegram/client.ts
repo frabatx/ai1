@@ -362,10 +362,10 @@ export class TelegramClient
 	public async sendText(
 		threadId: string,
 		text: string,
-		{replyTo}: Partial<TextOptions> = {},
+		options: TextOptions,
 	): Promise<string> {
-		return this.attempt('send a message', async () =>
-			this.sender.sendText(threadId, text, replyTo),
+		return this.attemptToSend('send a message', async () =>
+			this.sender.sendText(threadId, text, options),
 		);
 	}
 
@@ -385,7 +385,7 @@ export class TelegramClient
 		media: readonly MediaToSend[],
 		view: MediaView,
 	): Promise<string[]> {
-		return this.attempt('send photos or videos', async () => {
+		return this.attemptToSend('send photos or videos', async () => {
 			// Otherwise it would stay in the chat, or be refused after being uploaded
 			if (
 				media.some(
@@ -528,8 +528,18 @@ export class TelegramClient
 
 	/** Does something that the user asked for, or says why it cannot. */
 	private async attempt<T>(what: string, work: () => Promise<T>): Promise<T> {
-		try {
+		return this.attemptToSend(what, async () => {
 			this.connection.assertUp();
+			return work();
+		});
+	}
+
+	/** Also without a connection: that something arrived can be known already. */
+	private async attemptToSend<T>(
+		what: string,
+		work: () => Promise<T>,
+	): Promise<T> {
+		try {
 			return await work();
 		} catch (error) {
 			const problem = explain(error);

@@ -172,7 +172,9 @@ test('a key that Telegram no longer knows stops everything', async t => {
 
 	const before = server.asked.length;
 	await t.throwsAsync(client.getMessages(alice, {limit: 5}), {message: text});
-	await t.throwsAsync(client.sendText(alice, 'Hello'), {message: text});
+	await t.throwsAsync(client.sendText(alice, 'Hello', {sendingId: '1'}), {
+		message: text,
+	});
 	await client.reconnect();
 	t.is(server.asked.length, before);
 	t.false(client.isLost());
@@ -430,7 +432,7 @@ test.serial(
 		server.answer('messages.getDialogs', () =>
 			makeDialogs([makeDialog(ALICE, 11)], [makeMessage(11, ALICE)]),
 		);
-		await t.throwsAsync(client.sendText(alice, secret));
+		await t.throwsAsync(client.sendText(alice, secret, {sendingId: '1'}));
 		await t.throwsAsync(client.sendReaction(alice, `${alice}/11`, '👍'));
 		await t.throwsAsync(client.getMessages(alice, {limit: 5}));
 		await client.getThreads('main', {limit: 5});

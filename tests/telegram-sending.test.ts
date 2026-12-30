@@ -35,6 +35,10 @@ const openChats = async (t: ExecutionContext) =>
 		[makeMessage(10, ALICE), makeMessage(9, BIG_GROUP), makeMessage(8, GROUP)],
 	);
 
+/** The numbers made for two texts */
+const first = {sendingId: '111'};
+const second = {sendingId: '222'};
+
 const now = () => Math.floor(Date.now() / 1000);
 
 /** What Telegram says of a text sent to a person */
@@ -58,7 +62,7 @@ const toHistory = (...messages: tl.TypeMessage[]) => ({
 test('a text goes in its chat, and comes back once', async t => {
 	const {client, server, getEvents} = await openChats(t);
 	server.answer('messages.sendMessage', takeText(server, 11));
-	t.is(await client.sendText(alice, 'Hello'), `${alice}/11`);
+	t.is(await client.sendText(alice, 'Hello', first), `${alice}/11`);
 	await until(() => getEvents('message').length === 1);
 	const [message] = getEvents('message');
 	t.is(message?.id, `${alice}/11`);
@@ -68,6 +72,7 @@ test('a text goes in its chat, and comes back once', async t => {
 
 	const [asked] = server.getAsked('messages.sendMessage');
 	t.is(asked!['peer'].userId, ALICE);
+	t.is(String(asked!['randomId']), '111');
 	t.is(asked!['replyTo'], undefined);
 	// The count goes on: what comes next is not taken for something missing
 	server.pushMessage(makeMessage(12, ALICE));
@@ -96,7 +101,7 @@ test('a reply answers the right message', async t => {
 		),
 	);
 	t.is(
-		await client.sendText(bigGroup, 'Yes', {replyTo: messages[0]}),
+		await client.sendText(bigGroup, 'Yes', {...first, replyTo: messages[0]}),
 		`${bigGroup}/20`,
 	);
 	const [asked] = server.getAsked('messages.sendMessage');
@@ -106,65 +111,101 @@ test('a reply answers the right message', async t => {
 	t.is(getEvents('message')[0]?.repliedTo?.text, 'Text 9');
 });
 
+const getNumbers = (server: FakeServer) =>
+	server.getAsked('messages.sendMessage').map(({randomId}) => String(randomId));
+
 test('a text without an answer is sent again as the same one', async t => {
 	const {client, server} = await openChats(t);
 	server.answer('messages.sendMessage', noAnswer, takeText(server, 11));
-	const error = await t.throwsAsync(client.sendText(alice, 'Hello'));
+	const error = await t.throwsAsync(client.sendText(alice, 'Hello', first));
 	t.true(isUncertain(error));
-	t.is(await client.sendText(alice, 'Hello'), `${alice}/11`);
-	// Another text, or another chat, is another message
+	t.is(await client.sendText(alice, 'Hello', first), `${alice}/11`);
+	// Written once more, it is another message that says the same
 	server.answer('messages.sendMessage', takeText(server, 12));
-	await client.sendText(alice, 'Hello');
-	const [first, second, third] = server
-		.getAsked('messages.sendMessage')
-		.map(({randomId}) => String(randomId));
-	t.is(first, second);
-	t.not(second, third);
+	t.is(await client.sendText(alice, 'Hello', second), `${alice}/12`);
+	t.deepEqual(getNumbers(server), ['111', '111', '222']);
 });
 
 test('a text answered too late is not told as refused', async t => {
 	const {client, server} = await openChats(t);
 	server.answer('messages.sendMessage', lateAnswer, takeText(server, 11));
-	const error = await t.throwsAsync(client.sendText(alice, 'Hello'));
+	const error = await t.throwsAsync(client.sendText(alice, 'Hello', first));
 	t.true(isUncertain(error));
-	await client.sendText(alice, 'Hello');
-	const [first, second] = server.getAsked('messages.sendMessage');
-	t.is(String(first!['randomId']), String(second!['randomId']));
+	await client.sendText(alice, 'Hello', first);
+	t.deepEqual(getNumbers(server), ['111', '111']);
 });
 
-test('a text that had arrived is found, not sent twice', async t => {
+test('a refusal says nothing of the time before, that had no answer', async t => {
 	const {client, server} = await openChats(t);
+	server.answer(
+		'messages.sendMessage',
+		noAnswer,
+		() => refuse(403, 'CHAT_WRITE_FORBIDDEN'),
+		() => refuse(403, 'CHAT_WRITE_FORBIDDEN'),
+		takeText(server, 11),
+	);
+	for (let turn = 0; turn < 3; turn++) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		const error = await t.throwsAsync(client.sendText(alice, 'Hello', first));
+		t.true(isUncertain(error));
+		t.regex(error!.message, /check the chat before trying again/);
+	}
+
+	// Without a connection nobody knows more than before
+	server.goDown();
+	const offline = await t.throwsAsync(client.sendText(alice, 'Hello', first));
+	t.true(isUncertain(offline));
+	server.goUp();
+	await until(() => client.getStatus() === 'connected');
+
+	t.is(await client.sendText(alice, 'Hello', first), `${alice}/11`);
+	t.deepEqual(getNumbers(server), ['111', '111', '111', '111']);
+});
+
+test('which message it became can be told later, also without a connection', async t => {
+	const {client, server, getEvents} = await openChats(t);
+	server.answer('messages.sendMessage', noAnswer);
+	await t.throwsAsync(client.sendText(alice, 'Hello', first));
+	server.push(
+		{_: 'updateMessageID', id: 11, randomId: Long.fromString('111')},
+		{
+			_: 'updateNewMessage',
+			message: makeMessage(11, ALICE, {out: true, message: 'Hello'}),
+			...server.count(),
+		},
+	);
+	await until(() => getEvents('message').length === 1);
+	server.goDown();
+	t.is(await client.sendText(alice, 'Hello', first), `${alice}/11`);
+	t.is(server.getAsked('messages.sendMessage').length, 1);
+});
+
+test('a message that looks the same is not taken for the one sent', async t => {
+	const {client, server, getEvents} = await openChats(t);
 	server.answer('messages.sendMessage', noAnswer, () =>
 		refuse(500, 'RANDOM_ID_DUPLICATE'),
 	);
-	server.answer('messages.getHistory', () =>
-		toHistory(
-			makeMessage(12, ALICE, {message: 'Hello'}),
-			makeMessage(11, ALICE, {out: true, message: 'Hello', date: now()}),
-			makeMessage(10, ALICE, {out: true, message: 'Hello'}),
-		),
-	);
-	await t.throwsAsync(client.sendText(alice, 'Hello'));
-	t.is(await client.sendText(alice, 'Hello'), `${alice}/11`);
-	t.is(server.getAsked('messages.sendMessage').length, 2);
-});
-
-test('the same words much later are another message', async t => {
-	const {client, server, getEvents} = await openChats(t);
-	server.answer('messages.sendMessage', noAnswer, takeText(server, 12));
-	await t.throwsAsync(client.sendText(alice, 'Good night'));
-	// It had arrived, two minutes ago
+	await t.throwsAsync(client.sendText(alice, 'test', first));
+	// From the phone: a link that has the same word in it, and the same word
+	const url = 'https://test.example';
 	server.pushMessage(
 		makeMessage(11, ALICE, {
 			out: true,
-			message: 'Good night',
-			date: now() - 120,
+			message: url,
+			date: now(),
+			entities: [{_: 'messageEntityUrl', offset: 0, length: url.length}],
 		}),
 	);
-	await until(() => getEvents('message').length === 1);
-	t.is(await client.sendText(alice, 'Good night'), `${alice}/12`);
-	const [first, second] = server.getAsked('messages.sendMessage');
-	t.not(String(first!['randomId']), String(second!['randomId']));
+	server.pushMessage(
+		makeMessage(12, ALICE, {out: true, message: 'test', date: now()}),
+	);
+	await until(() => getEvents('message').length === 2);
+	const error = await t.throwsAsync(client.sendText(alice, 'test', first));
+	t.true(isUncertain(error));
+	t.regex(error!.message, /check the chat before trying again/);
+	// Nothing is looked for: only Telegram can say which one it is
+	t.is(server.getAsked('messages.getHistory').length, 0);
+	t.deepEqual(getNumbers(server), ['111', '111']);
 });
 
 test('what was refused was not sent', async t => {
@@ -172,12 +213,12 @@ test('what was refused was not sent', async t => {
 	server.answer('messages.sendMessage', () =>
 		refuse(403, 'CHAT_WRITE_FORBIDDEN'),
 	);
-	const error = await t.throwsAsync(client.sendText(group, 'Hello'));
+	const error = await t.throwsAsync(client.sendText(group, 'Hello', first));
 	t.false(isUncertain(error));
 	t.is(error?.message, 'This chat does not allow it');
 
 	server.goDown();
-	const offline = await t.throwsAsync(client.sendText(group, 'Hello'));
+	const offline = await t.throwsAsync(client.sendText(group, 'Hello', first));
 	t.false(isUncertain(offline));
 	t.is(server.getAsked('messages.sendMessage').length, 1);
 });
@@ -339,6 +380,70 @@ test('an album without an answer is tried with the same numbers', async t => {
 	]);
 });
 
+test('photos and videos stay uncertain until Telegram says which they are', async t => {
+	const {client, server, getEvents} = await openChats(t);
+	takeMedia(server);
+	server.answer(
+		'messages.sendMedia',
+		noAnswer,
+		() => refuse(403, 'CHAT_SEND_PHOTOS_FORBIDDEN'),
+		() => refuse(500, 'RANDOM_ID_DUPLICATE'),
+	);
+	const send = async () => client.sendMedia(alice, [photo('111')], 'keep');
+	const noAnswerYet = await t.throwsAsync(send());
+	t.true(isUncertain(noAnswerYet));
+	// Another photo, sent from the phone
+	server.pushMessage(
+		makeMessage(11, ALICE, {
+			out: true,
+			message: '',
+			date: now(),
+			media: {
+				_: 'messageMediaPhoto',
+				photo: {_: 'photoEmpty', id: Long.ONE},
+			},
+		}),
+	);
+	await until(() => getEvents('message').length === 1);
+	const refused = await t.throwsAsync(send());
+	t.true(isUncertain(refused));
+	const error = await t.throwsAsync(send());
+	t.true(isUncertain(error));
+	t.regex(error!.message, /^The photo may have been sent: check the chat/);
+
+	// A file that cannot even leave does not make the first time certain
+	server.answer('upload.saveFilePart', () => refuse(400, 'FILE_PARTS_INVALID'));
+	const notLeft = await t.throwsAsync(send());
+	t.true(isUncertain(notLeft));
+	t.is(server.getAsked('messages.sendMedia').length, 3);
+
+	server.push({
+		_: 'updateMessageID',
+		id: 12,
+		randomId: Long.fromString('111'),
+	});
+	await aMoment();
+	t.deepEqual(await send(), [`${alice}/12`]);
+	t.is(server.getAsked('messages.sendMedia').length, 3);
+});
+
+test('of an album only what is not there yet is sent', async t => {
+	const {client, server} = await openChats(t);
+	takeMedia(server);
+	await client.sendMedia(alice, [photo('111')], 'keep');
+	const ids = await client.sendMedia(
+		alice,
+		[photo('111'), photo('222')],
+		'keep',
+	);
+	t.deepEqual(ids, [`${alice}/11`, `${alice}/12`]);
+	t.deepEqual(
+		server.getAsked('messages.sendMedia').map(({randomId}) => String(randomId)),
+		['111', '222'],
+	);
+	t.is(server.getAsked('messages.sendMultiMedia').length, 0);
+});
+
 test('to see once only where it is possible', async t => {
 	const {client, server} = await openChats(t);
 	takeMedia(server);
@@ -409,7 +514,7 @@ test('only the own messages are taken back, for everybody', async t => {
 		message: 'Only what you sent can be taken back',
 	});
 	server.answer('messages.sendMessage', takeText(server, 11));
-	const id = await client.sendText(alice, 'Wrong chat');
+	const id = await client.sendText(alice, 'Wrong chat', first);
 	await until(() => getEvents('message').length === 1);
 	server.answer('messages.deleteMessages', () => ({
 		_: 'messages.affectedMessages',
