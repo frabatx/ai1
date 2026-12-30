@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test, {type ExecutionContext} from 'ava';
-import type {Message} from '../source/types/instagram.js';
+import type {Message} from '../source/chat/types.js';
 import {
 	DOWN,
 	ENTER,
@@ -10,16 +10,15 @@ import {
 	FOCUS_OUT,
 	TAB,
 	delay,
-	makeClient,
+	makeConnector,
 	makeMessage,
 	makeThread,
 	makeVoice,
 	open,
 	paste,
-	setCompact,
 	setVimKeys,
 	viewOnce,
-	type FakeClient,
+	type FakeConnector,
 } from './_fake-chat.js';
 
 const {ConfigManager} = await import('../source/config.js');
@@ -32,29 +31,25 @@ const CLOSE = '\u0018';
 
 const WAVE = '[▁▂▃▄▅▆▇█]{20}';
 
-test.before(async () => {
-	await setCompact(true);
-});
-
-const makeVoiceClient = (
+const makeVoiceConnector = (
 	messages = [
 		makeMessage('alice', 'listen'),
 		makeVoice('alice'),
 		makeMessage('alice', 'heard it?'),
 	],
 ) => {
-	const client = makeClient();
-	client.messages['alice'] = messages;
+	const connector = makeConnector();
+	connector.messages['alice'] = messages;
 	// The list knows the same message as the chat, or nothing is marked as seen
-	client.folders['primary']![0] = makeThread('alice', {
+	connector.threads['primary']![0] = makeThread('alice', {
 		lastMessage: messages.at(-1),
 	});
-	return client;
+	return connector;
 };
 
 test.serial('a voice message plays while writing to someone else', async t => {
-	const client = makeVoiceClient();
-	const {getFrame, waitFor, press} = await open(t, client);
+	const connector = makeVoiceConnector();
+	const {getFrame, waitFor, press} = await open(t, connector);
 	await waitFor('carol');
 	await press(ENTER);
 	await waitFor(new RegExp(String.raw`\[1\] Voice ${WAVE} 0:08`));
@@ -68,8 +63,8 @@ test.serial('a voice message plays while writing to someone else', async t => {
 		new RegExp(String.raw`▶ alice +${WAVE} +0:00 / 0:08 +1x +\^P pause`),
 	);
 	await waitFor('Enter pause');
-	t.is(client.sounds.length, 1);
-	client.sounds[0]!.onProgress!(4.2);
+	t.is(connector.sounds.length, 1);
+	connector.sounds[0]!.onProgress!(4.2);
 	await waitFor(new RegExp(String.raw`\[1\] Voice ${WAVE} 0:04 / 0:08`));
 	t.true(getFrame().includes('heard it?'));
 
@@ -78,7 +73,7 @@ test.serial('a voice message plays while writing to someone else', async t => {
 	await waitFor('> note this');
 	await waitFor(/0:00 \/ 0:08 +1.5x/);
 	await delay(200);
-	t.like(client.sounds.at(-1), {startAt: 0, speed: 1.5});
+	t.like(connector.sounds.at(-1), {startAt: 0, speed: 1.5});
 
 	// The list, another chat, a message to someone else: it goes on
 	await press(ESCAPE);
@@ -88,9 +83,9 @@ test.serial('a voice message plays while writing to someone else', async t => {
 	await press(DOWN, ENTER);
 	await waitFor('hello from bob');
 	await press('on my way', ENTER);
-	await client.waitForCall('send bob on my way');
-	t.true(client.names().includes('send bob on my way'));
-	const latest = client.sounds.at(-1)!;
+	await connector.waitForCall('send bob on my way');
+	t.true(connector.names().includes('send bob on my way'));
+	const latest = connector.sounds.at(-1)!;
 	t.false(latest.isStopped);
 	latest.onProgress!(6);
 	await waitFor(/▶ alice .*0:06 \/ 0:08/);
@@ -100,10 +95,10 @@ test.serial('a voice message plays while writing to someone else', async t => {
 	t.true(latest.isStopped);
 	await press(PAUSE);
 	await waitFor('▶ alice');
-	t.like(client.sounds.at(-1), {startAt: 6, speed: 1.5});
+	t.like(connector.sounds.at(-1), {startAt: 6, speed: 1.5});
 
 	// Once heard, its row goes away
-	client.sounds.at(-1)!.onEnd();
+	connector.sounds.at(-1)!.onEnd();
 	await delay(100);
 	t.false(getFrame().includes('alice'));
 	t.is(ConfigManager.getInstance().get('chat.voiceSpeed'), 1.5);
@@ -111,8 +106,8 @@ test.serial('a voice message plays while writing to someone else', async t => {
 });
 
 test.serial('in the list its keys do nothing else', async t => {
-	const client = makeVoiceClient();
-	const {getFrame, waitFor, press} = await open(t, client);
+	const connector = makeVoiceConnector();
+	const {getFrame, waitFor, press} = await open(t, connector);
 	await waitFor('carol');
 	await press(ENTER);
 	await waitFor('[1] Voice');
@@ -131,7 +126,7 @@ test.serial('in the list its keys do nothing else', async t => {
 	await press(CLOSE);
 	await delay(100);
 	t.false(getFrame().includes('0:05'));
-	t.true(client.sounds.at(-1)!.isStopped);
+	t.true(connector.sounds.at(-1)!.isStopped);
 	// With nothing playing they do nothing at all
 	await press(SPEED, PAUSE, BACK, FORWARD, CLOSE);
 	t.true(getFrame().includes('[1 Primary'));
@@ -139,8 +134,8 @@ test.serial('in the list its keys do nothing else', async t => {
 });
 
 test.serial('a click on the row moves along the voice message', async t => {
-	const client = makeVoiceClient();
-	const {getFrame, waitFor, press} = await open(t, client);
+	const connector = makeVoiceConnector();
+	const {getFrame, waitFor, press} = await open(t, connector);
 	await waitFor('carol');
 	await press(ENTER);
 	await waitFor('[1] Voice');
@@ -154,7 +149,7 @@ test.serial('a click on the row moves along the voice message', async t => {
 	await press(click(wave + 10));
 	await waitFor('0:04 / 0:08');
 	await delay(200);
-	t.like(client.sounds.at(-1), {startAt: 4});
+	t.like(connector.sounds.at(-1), {startAt: 4});
 	await press(click(rows[row]!.indexOf('1x')));
 	await waitFor('1.5x');
 	await press(click(0));
@@ -164,22 +159,22 @@ test.serial('a click on the row moves along the voice message', async t => {
 });
 
 test.serial('what cannot be heard says why', async t => {
-	const client = makeVoiceClient();
-	const {getFrame, waitFor, press} = await open(t, client);
+	const connector = makeVoiceConnector();
+	const {getFrame, waitFor, press} = await open(t, connector);
 	await waitFor('carol');
 	await press(ENTER);
 	await waitFor('[1] Voice');
 	await press(':view 1', ENTER);
 	await waitFor('▶ alice');
-	client.sounds[0]!.onError('Playing this needs ffmpeg');
+	connector.sounds[0]!.onError('Playing this needs ffmpeg');
 	await waitFor('Playing this needs ffmpeg');
 	t.false(getFrame().includes('▶'));
 });
 
 test.serial('settings and photos do not stop it, leaving does', async t => {
-	const client = makeVoiceClient();
-	client.messages['alice']!.push(viewOnce);
-	const {getFrame, waitFor, press, leave} = await open(t, client);
+	const connector = makeVoiceConnector();
+	connector.messages['alice']!.push(viewOnce);
+	const {getFrame, waitFor, press, leave} = await open(t, connector);
 	await waitFor('carol');
 	await press(ENTER);
 	await waitFor('[2] Voice');
@@ -188,22 +183,22 @@ test.serial('settings and photos do not stop it, leaving does', async t => {
 	await press(':settings', ENTER);
 	await waitFor(/Voice speed +1x/);
 	t.false(getFrame().includes('▶'));
-	client.sounds[0]!.onProgress!(3);
+	connector.sounds[0]!.onProgress!(3);
 	await press(ESCAPE);
 	await waitFor(/▶ alice .*0:03/);
 	await press(':view 1', ENTER);
 	await waitFor('Open this photo?');
 	await press('o');
 	await waitFor('View-once from alice');
-	t.false(client.sounds[0]!.isStopped);
+	t.false(connector.sounds[0]!.isStopped);
 	await press(ESCAPE);
 	await waitFor('▶ alice');
 	leave();
-	t.true(client.sounds[0]!.isStopped);
+	t.true(connector.sounds[0]!.isStopped);
 });
 
 test.serial('what is being read stays in place when it starts', async t => {
-	const client = makeVoiceClient(
+	const connector = makeVoiceConnector(
 		Array.from({length: 60}, (_, index) =>
 			index === 20
 				? makeVoice('alice')
@@ -212,7 +207,7 @@ test.serial('what is being read stays in place when it starts', async t => {
 	);
 	await setVimKeys(true);
 	t.teardown(async () => setVimKeys(false));
-	const {getFrame, waitFor, press} = await open(t, client);
+	const {getFrame, waitFor, press} = await open(t, connector);
 	await waitFor('carol');
 	await press(ENTER);
 	await waitFor('message 59.');
@@ -231,14 +226,14 @@ test.serial('what is being read stays in place when it starts', async t => {
 	await waitFor('▶ alice');
 	await delay(100);
 	t.is(getRow('[1] Voice'), before);
-	client.sounds[0]!.onEnd();
+	connector.sounds[0]!.onEnd();
 	await delay(150);
 	t.is(getRow('[1] Voice'), before);
 	t.is(getRow('▶'), -1);
 });
 
-const listenToAlice = async (t: ExecutionContext, client: FakeClient) => {
-	const app = await open(t, client);
+const listenToAlice = async (t: ExecutionContext, connector: FakeConnector) => {
+	const app = await open(t, connector);
 	await app.waitFor('carol');
 	await app.press(ENTER);
 	await app.waitFor('[1] Voice');
@@ -248,9 +243,9 @@ const listenToAlice = async (t: ExecutionContext, client: FakeClient) => {
 };
 
 test.serial('keys that come together with a text are still keys', async t => {
-	const client = makeVoiceClient();
-	const {getFrame, waitFor, write} = await listenToAlice(t, client);
-	client.sounds[0]!.onProgress!(7);
+	const connector = makeVoiceConnector();
+	const {getFrame, waitFor, write} = await listenToAlice(t, connector);
+	connector.sounds[0]!.onProgress!(7);
 	// A busy app reads them all at once
 	write(`a${SPEED}b${BACK}${BACK}c`);
 	await waitFor('> abc');
@@ -261,46 +256,43 @@ test.serial('keys that come together with a text are still keys', async t => {
 });
 
 test.serial('a video takes the place of the voice message', async t => {
-	const client = makeVoiceClient();
-	client.messages['alice']!.push({
+	const connector = makeVoiceConnector();
+	connector.messages['alice']!.push({
 		...makeMessage('alice', 'video'),
 		itemType: 'media',
 		media: {
 			id: 'video',
-			media_type: 2,
-			video_versions: [
-				{url: 'https://localhost:1/a.mp4', width: 10, height: 10},
-			],
-			original_width: 10,
-			original_height: 10,
+			kind: 'video',
+			photos: [],
+			videos: [{ref: 'a.mp4', width: 10, height: 10}],
 		},
-	} as Message);
-	const {waitFor, press} = await listenToAlice(t, client);
+	});
+	const {waitFor, press} = await listenToAlice(t, connector);
 	await press(':view 2', ENTER);
 	await waitFor('Sent by alice');
-	t.true(client.sounds[0]!.isStopped);
+	t.true(connector.sounds[0]!.isStopped);
 	await press(ESCAPE);
 	await waitFor('⏸ alice');
 });
 
 test.serial('starting it never marks what is further down', async t => {
-	const client = makeVoiceClient(
+	const connector = makeVoiceConnector(
 		Array.from({length: 60}, (_, index) =>
 			index > 30 && index < 50
 				? makeVoice('alice', `voice ${index}`)
 				: makeMessage('alice', `message ${index}.`),
 		),
 	);
-	const {getFrame, waitFor, press} = await open(t, client);
+	const {getFrame, waitFor, press} = await open(t, connector);
 	await waitFor('carol');
 	await press(ENTER);
 	await waitFor('message 59.');
-	await client.waitForCall('seen alice');
-	t.deepEqual(client.names(), ['seen alice alice:message 59.']);
+	await connector.waitForCall('seen alice');
+	t.deepEqual(connector.names(), ['seen alice alice:message 59.']);
 
 	// Something comes while the window is not looked at
 	await press(FOCUS_OUT);
-	client.receive(makeMessage('alice', 'news'));
+	connector.receive(makeMessage('alice', 'news'));
 	await waitFor('news');
 	// Up by as many rows as needed to leave out only that one
 	await press(TAB);
@@ -314,50 +306,50 @@ test.serial('starting it never marks what is further down', async t => {
 	await waitFor('▶ alice');
 	await delay(1000);
 	t.false(getFrame().includes('news'));
-	t.false(client.names().includes('seen alice alice:news'));
+	t.false(connector.names().includes('seen alice alice:news'));
 });
 
 test.serial('without space for the messages nothing is seen', async t => {
-	const client = makeVoiceClient();
-	const {getFrame, waitFor, press, write} = await listenToAlice(t, client);
+	const connector = makeVoiceConnector();
+	const {getFrame, waitFor, press, write} = await listenToAlice(t, connector);
 	// The composer takes all the rows but those of the header and of the voice
 	write(paste(Array.from({length: 20}, (_, row) => `row ${row}`).join('\n')));
 	await waitFor('row 19');
 	t.false(getFrame().includes('heard it?'));
-	client.receive(makeMessage('alice', 'news'));
+	connector.receive(makeMessage('alice', 'news'));
 	await delay(1000);
 	t.false(getFrame().includes('news'));
-	t.false(client.names().includes('seen alice alice:news'));
+	t.false(connector.names().includes('seen alice alice:news'));
 
 	await press('\u0003');
 	await waitFor('news');
-	await client.waitForCall('seen alice alice:news');
-	t.true(client.names().includes('seen alice alice:news'));
+	await connector.waitForCall('seen alice alice:news');
+	t.true(connector.names().includes('seen alice alice:news'));
 });
 
 test.serial('the next one starts on its own, also from elsewhere', async t => {
-	const client = makeVoiceClient([
+	const connector = makeVoiceConnector([
 		makeVoice('alice', 'first'),
 		makeVoice('alice', 'second'),
 	]);
-	const {waitFor, press} = await listenToAlice(t, client);
+	const {waitFor, press} = await listenToAlice(t, connector);
 	// It arrives while the chat is open
-	client.receive(makeVoice('alice', 'third'));
+	connector.receive(makeVoice('alice', 'third'));
 	await waitFor('[3] Voice');
-	client.sounds[0]!.onEnd();
+	connector.sounds[0]!.onEnd();
 	await delay(250);
-	t.is(client.sounds.length, 2);
+	t.is(connector.sounds.length, 2);
 
 	// In another chat it still knows what comes next
 	await press(ESCAPE, DOWN, ENTER);
 	await waitFor('hello from bob');
-	client.sounds[1]!.onEnd();
+	connector.sounds[1]!.onEnd();
 	await waitFor(/▶ alice .*0:00/);
 	await delay(250);
-	t.is(client.sounds.length, 3);
-	client.sounds[2]!.onEnd();
+	t.is(connector.sounds.length, 3);
+	connector.sounds[2]!.onEnd();
 	await delay(250);
-	t.is(client.sounds.length, 3);
+	t.is(connector.sounds.length, 3);
 
 	await ConfigManager.getInstance().set('chat.voiceAutoplay', false);
 	t.teardown(async () =>
@@ -367,7 +359,7 @@ test.serial('the next one starts on its own, also from elsewhere', async t => {
 	await waitFor('[1] Voice');
 	await press(':view 1', ENTER);
 	await waitFor('▶ alice');
-	client.sounds[3]!.onEnd();
+	connector.sounds[3]!.onEnd();
 	await delay(250);
-	t.is(client.sounds.length, 4);
+	t.is(connector.sounds.length, 4);
 });

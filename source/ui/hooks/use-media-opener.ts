@@ -1,27 +1,24 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import type {InstagramClient} from '../../client.js';
 import type {
 	Message,
 	Post,
 	ViewOnceMessage,
 	VoiceMessage,
-} from '../../types/instagram.js';
-import {acceptFirstMessage} from '../../utils/chat-commands.js';
+} from '../../chat/types.js';
+import {acceptFirstMessage} from '../../chat/chat-commands.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
 import {getErrorText} from '../../utils/error-text.js';
-import {alreadyOpenedMessage} from '../../utils/view-once.js';
+import {alreadyOpenedMessage} from '../../chat/view-once.js';
 import {
 	canStillOpen,
 	isViewable,
 	resolveViewable,
+	type ViewerConnector,
 	type ViewerItem,
-} from '../../utils/viewable.js';
+} from '../../chat/viewable.js';
 
 type MediaOpenerOptions = {
-	readonly client: Pick<
-		InstagramClient,
-		'getPost' | 'getMessage' | 'markViewOnceAsOpened'
-	>;
+	readonly connector: ViewerConnector;
 	/** Opening view-once media would tell who sent the request */
 	readonly isRequest: boolean;
 	/** Changes when the chat is left */
@@ -52,7 +49,7 @@ export type MediaOpener = {
 
 /** Opens the photo, video, post or voice message carried by a message. */
 export function useMediaOpener({
-	client,
+	connector,
 	isRequest,
 	getVisit,
 	onVoice,
@@ -81,7 +78,7 @@ export function useMediaOpener({
 		preparationRef.current = preparation;
 		const {signal} = preparation;
 		try {
-			const result = await resolveViewable(message, client, {
+			const result = await resolveViewable(message, connector, {
 				signal,
 				canShowVideos,
 			});

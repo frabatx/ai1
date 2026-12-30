@@ -29,17 +29,10 @@ function sgrLeftPress(col: number, row: number): string {
 	return `${ESC}[<0;${col};${row}M`;
 }
 
-// In the test environment the outer box fills the full 100-column viewport:
-//   layout = { x: 0, y: 0, width: 100, height: 3 }
-// The bordered inner box (borderStyle="round", paddingX={1}) has a "❯ " prompt
-// prefix (2 columns) before the TextInput, so text starts at:
-//   inputTextX = layout.x + 2 + 2 = 4  (0-indexed: border + padding + prompt)
-//   inputTextY = layout.y + 1 = 1  (0-indexed)
-// Translating to 1-indexed SGR coordinates:
-//   SGR col = inputTextX + colInLine + 1
-//   SGR row = inputTextY + lineIndex + 1
-const INPUT_TEXT_X = 4; // 0-indexed column where text starts (after border, padding, prompt)
-const INPUT_TEXT_Y = 1; // 0-indexed row where text starts
+// The box starts at the top left corner of the screen, with its prompt ("> ")
+// before the text
+const INPUT_TEXT_X = 2; // 0-indexed column where text starts
+const INPUT_TEXT_Y = 0; // 0-indexed row where text starts
 
 /** Convert a (lineIndex, colInLine) pair to an SGR left-press sequence. */
 function clickAt(lineIndex: number, colInLine: number): string {
@@ -296,7 +289,7 @@ test.serial(
 );
 
 test.serial(
-	'mouse click above text area is ignored',
+	'mouse click below text area is ignored',
 	async (t: ExecutionContext) => {
 		const {lastFrame, stdin, unmount} = render(
 			<MouseProvider>
@@ -310,9 +303,7 @@ test.serial(
 		// After typing, cursor should be at end of "hello"
 		const frameBefore = lastFrame()!;
 
-		// Click on the top border row (SGR row = INPUT_TEXT_Y, i.e. 0-indexed row 0
-		// which is the border — outside the text area)
-		stdin.write(sgrLeftPress(INPUT_TEXT_X + 3, INPUT_TEXT_Y));
+		stdin.write(clickAt(1, 2));
 		await delay(100);
 
 		// Frame should be unchanged — cursor still at end

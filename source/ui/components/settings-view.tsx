@@ -5,29 +5,29 @@ import {
 	changeSetting,
 	getSettingLabel,
 } from '../../utils/app-settings.js';
-import type {RequestUsage} from '../../utils/request-guard.js';
-import {
-	describeServers,
-	isConnectionStrict,
-} from '../../utils/secure-connections.js';
+import {getErrorText} from '../../utils/error-text.js';
+import {useConnector} from '../context/connector-context.js';
 import FullScreen from './full-screen.js';
 
 type SettingsViewProperties = {
-	readonly usage: RequestUsage;
 	readonly onClose: () => void;
 };
 
-const labelWidth = Math.max(...appSettings.map(({label}) => label.length)) + 3;
-
 /** Changes the settings without leaving the app; each change is saved at once. */
-export default function SettingsView({usage, onClose}: SettingsViewProperties) {
+export default function SettingsView({onClose}: SettingsViewProperties) {
+	const connector = useConnector();
+	const settings = [...appSettings, ...connector.settings];
+	const labelWidth = Math.max(...settings.map(({label}) => label.length)) + 3;
 	const [selectedIndex, setSelectedIndex] = useState(0);
 	const [, refresh] = useReducer((count: number) => count + 1, 0);
-	const selected = appSettings[selectedIndex]!;
+	const [problem, setProblem] = useState('');
+	const selected = settings[selectedIndex]!;
 
 	const change = (direction: 1 | -1) => {
 		// The value changes right away, only writing the file takes time
-		void changeSetting(selected, direction);
+		changeSetting(selected, direction).catch((error: unknown) => {
+			setProblem(`Not saved: ${getErrorText(error)}`);
+		});
 		refresh();
 	};
 
@@ -35,9 +35,7 @@ export default function SettingsView({usage, onClose}: SettingsViewProperties) {
 		if (key.escape || input === 'q') {
 			onClose();
 		} else if (key.downArrow || input === 'j') {
-			setSelectedIndex(previous =>
-				Math.min(previous + 1, appSettings.length - 1),
-			);
+			setSelectedIndex(previous => Math.min(previous + 1, settings.length - 1));
 		} else if (key.upArrow || input === 'k') {
 			setSelectedIndex(previous => Math.max(previous - 1, 0));
 		} else if (key.rightArrow || key.return || input === ' ') {
@@ -56,7 +54,7 @@ export default function SettingsView({usage, onClose}: SettingsViewProperties) {
 					</Text>
 				</Box>
 				<Box flexDirection="column" flexShrink={0} marginY={1}>
-					{appSettings.map((setting, index) => {
+					{settings.map((setting, index) => {
 						const isSelected = index === selectedIndex;
 						return (
 							<Box key={setting.key}>
@@ -79,30 +77,18 @@ export default function SettingsView({usage, onClose}: SettingsViewProperties) {
 					})}
 				</Box>
 				<Text>{selected.help}</Text>
-				<Box marginTop={1}>
-					<Text dimColor>
-						Requests to Instagram: {usage.lastHour} in the last hour (
-						{usage.background} automatic), {usage.total} since you opened the
-						app
-					</Text>
+				{problem && <Text color="red">{problem}</Text>}
+				<Box flexDirection="column" marginTop={1}>
+					{connector.getReport().map(({text, isWarning}) => (
+						<Text
+							key={text}
+							color={isWarning ? 'yellow' : undefined}
+							dimColor={!isWarning}
+						>
+							{text}
+						</Text>
+					))}
 				</Box>
-				{isConnectionStrict() ? (
-					<Text dimColor>Checked servers: {describeServers()}</Text>
-				) : (
-					<Text color="yellow">
-						Strict connection is off: who controls the network could read your
-						messages
-					</Text>
-				)}
-				{usage.pausedUntil && (
-					<Text color="yellow">
-						Instagram asked to slow down: requests are paused until{' '}
-						{usage.pausedUntil.toLocaleTimeString([], {
-							hour: '2-digit',
-							minute: '2-digit',
-						})}
-					</Text>
-				)}
 				<Box marginTop={1}>
 					<Text dimColor>↑/↓: choose, ←/→: change, Esc: close</Text>
 				</Box>

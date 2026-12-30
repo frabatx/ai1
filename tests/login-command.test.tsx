@@ -1,339 +1,165 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import process from 'node:process';
 import React from 'react';
-import test from 'ava';
+import test, {type ExecutionContext} from 'ava';
 import {render} from 'ink-testing-library';
-import Login, {options as loginOptions} from '../source/commands/auth/login.js';
-import {InstagramClient} from '../source/client.js';
-import {getLogger} from '../source/utils/logger.js';
+import type {LoginResult} from '../source/connectors/instagram/account.js';
+import {ENTER, delay} from './_fake-chat.js';
+import {dataDir} from './_temporary-home.js';
 
-const delay = async (ms: number): Promise<void> =>
-	new Promise(resolve => {
-		setTimeout(resolve, ms);
-	});
+const {InstagramAccount} =
+	await import('../source/connectors/instagram/account.js');
+const {default: LoginView} =
+	await import('../source/connectors/instagram/login-view.js');
+const {getSavedUsername, saveUsername} =
+	await import('../source/connectors/instagram/settings.js');
+const {SessionStore} =
+	await import('../source/connectors/instagram/session.js');
+const {default: LogoutInstagram} =
+	await import('../source/commands/logout/instagram.js');
+const {openInstagram} = await import('../source/connectors/instagram/open.js');
+const {createContextualLogger} = await import('../source/utils/logger.js');
 
-const validSecret = 'JBSWY3DPEHPK3PXP'; // Base32 secret
+type Fakes = Partial<
+	Pick<
+		InstanceType<typeof InstagramAccount>,
+		'login' | 'submitLoginCode' | 'imitateOpening' | 'startChallenge'
+	>
+>;
 
-test.serial(
-	'non-interactive: does not auto-submit TOTP for security_code challenges',
-	async t => {
-		const originalLogin = InstagramClient.prototype.login;
-		const originalSubmit = InstagramClient.prototype.submitLoginCode;
-
-		let submitCalled = false;
-		InstagramClient.prototype.login = async () => ({
-			success: false,
-			verificationMessage:
-				'Instagram sent a security code to your email or phone. Enter it below.',
-			verificationMethod: 'security_code',
-		});
-		InstagramClient.prototype.submitLoginCode = async () => {
-			submitCalled = true;
-			return {success: true, username: 'testuser'};
-		};
-
-		try {
-			const {lastFrame, unmount} = render(
-				<Login
-					options={{
-						refresh: false,
-						username: 'testuser',
-						password: 'password123',
-						totpSecret: validSecret,
-						sms: false,
-						verbose: false,
-					}}
-				/>,
-			);
-
-			await delay(100);
-
-			t.false(
-				submitCalled,
-				'submitLoginCode should not be called for security_code challenge',
-			);
-			const frame = lastFrame() ?? '';
-			t.true(
-				frame.includes('Verification code required'),
-				`Expected verification message, got: ${frame}`,
-			);
-			t.false(
-				frame.includes('Logged in as @testuser'),
-				'Should not have logged in with wrong TOTP',
-			);
-			unmount();
-		} finally {
-			InstagramClient.prototype.login = originalLogin;
-			InstagramClient.prototype.submitLoginCode = originalSubmit;
-		}
-	},
-);
-
-test.serial(
-	'non-interactive: auto-submits generated TOTP for totp challenges',
-	async t => {
-		const originalLogin = InstagramClient.prototype.login;
-		const originalSubmit = InstagramClient.prototype.submitLoginCode;
-
-		let submittedCode = '';
-		InstagramClient.prototype.login = async () => ({
-			success: false,
-			verificationMessage: 'Enter the 6-digit code from your Authenticator App',
-			verificationMethod: 'totp',
-		});
-		InstagramClient.prototype.submitLoginCode = async code => {
-			submittedCode = code;
-			return {success: true, username: 'testuser'};
-		};
-
-		try {
-			const {lastFrame, unmount} = render(
-				<Login
-					options={{
-						refresh: false,
-						username: 'testuser',
-						password: 'password123',
-						totpSecret: validSecret,
-						sms: false,
-						verbose: false,
-					}}
-				/>,
-			);
-
-			await delay(100);
-
-			t.is(
-				submittedCode.length,
-				6,
-				'Should have submitted a 6-digit TOTP code',
-			);
-			const frame = lastFrame() ?? '';
-			t.true(
-				frame.includes('Logged in as @testuser'),
-				`Expected success message, got: ${frame}`,
-			);
-			unmount();
-		} finally {
-			InstagramClient.prototype.login = originalLogin;
-			InstagramClient.prototype.submitLoginCode = originalSubmit;
-		}
-	},
-);
-
-test.serial(
-	'interactive: does not auto-submit TOTP for security_code challenges',
-	async t => {
-		const originalLogin = InstagramClient.prototype.login;
-		const originalSubmit = InstagramClient.prototype.submitLoginCode;
-
-		let submitCalled = false;
-		InstagramClient.prototype.login = async () => ({
-			success: false,
-			verificationMessage:
-				'Instagram sent a security code to your email or phone. Enter it below.',
-			verificationMethod: 'security_code',
-		});
-		InstagramClient.prototype.submitLoginCode = async () => {
-			submitCalled = true;
-			return {success: true, username: 'interactive_user'};
-		};
-
-		try {
-			const {lastFrame, stdin, unmount} = render(
-				<Login
-					options={{
-						refresh: true,
-						totpSecret: validSecret,
-						sms: false,
-						verbose: false,
-					}}
-				/>,
-			);
-
-			await delay(50);
-			// Submit username in LoginForm
-			stdin.write('interactive_user');
-			await delay(50);
-			stdin.write('\r');
-			await delay(50);
-			// Submit password in LoginForm
-			stdin.write('mypassword');
-			await delay(50);
-			stdin.write('\r');
-			await delay(150);
-
-			t.false(
-				submitCalled,
-				'submitLoginCode should not be called automatically for security_code in interactive mode',
-			);
-			const frame = lastFrame() ?? '';
-			t.true(
-				frame.includes('Instagram sent a security code to your email or phone'),
-				`Expected prompt for security code, got: ${frame}`,
-			);
-			unmount();
-		} finally {
-			InstagramClient.prototype.login = originalLogin;
-			InstagramClient.prototype.submitLoginCode = originalSubmit;
-		}
-	},
-);
-
-test.serial(
-	'interactive: auto-submits generated TOTP for totp challenges',
-	async t => {
-		const originalLogin = InstagramClient.prototype.login;
-		const originalSubmit = InstagramClient.prototype.submitLoginCode;
-
-		let submittedCode = '';
-		InstagramClient.prototype.login = async () => ({
-			success: false,
-			verificationMessage: 'Enter 6-digit Authenticator code',
-			verificationMethod: 'totp',
-		});
-		InstagramClient.prototype.submitLoginCode = async code => {
-			submittedCode = code;
-			return {success: true, username: 'interactive_user'};
-		};
-
-		try {
-			const {lastFrame, stdin, unmount} = render(
-				<Login
-					options={{
-						refresh: true,
-						totpSecret: validSecret,
-						sms: false,
-						verbose: false,
-					}}
-				/>,
-			);
-
-			await delay(50);
-			stdin.write('interactive_user');
-			await delay(50);
-			stdin.write('\r');
-			await delay(50);
-			stdin.write('mypassword');
-			await delay(50);
-			stdin.write('\r');
-			await delay(150);
-
-			t.is(submittedCode.length, 6, 'Should have submitted 6-digit TOTP code');
-			const frame = lastFrame() ?? '';
-			t.true(
-				frame.includes('Logged in as @interactive_user'),
-				`Expected success message, got: ${frame}`,
-			);
-			unmount();
-		} finally {
-			InstagramClient.prototype.login = originalLogin;
-			InstagramClient.prototype.submitLoginCode = originalSubmit;
-		}
-	},
-);
-
-test('options: verbose flag defines -v alias', t => {
-	const optionDescription = String(
-		loginOptions.shape.verbose.description ?? '',
+/** Nothing is asked to Instagram: what it would answer is made up */
+const open = async (
+	t: ExecutionContext,
+	fakes: Fakes,
+	options: Partial<Parameters<typeof LoginView>[0]> = {},
+) => {
+	const {prototype} = InstagramAccount;
+	const originals = Object.fromEntries(
+		Object.keys(fakes).map(name => [name, prototype[name as keyof Fakes]]),
 	);
-	const json = optionDescription.replace('__pastel_option_config__', '');
-	const parsed = JSON.parse(json) as {alias?: string};
-	t.is(parsed.alias, 'v');
+	Object.assign(prototype, fakes);
+	const {lastFrame, stdin, unmount} = render(
+		<LoginView isNew isBySms={false} isVerbose={false} {...options} />,
+	);
+	t.teardown(() => {
+		unmount();
+		Object.assign(prototype, originals);
+	});
+	await delay(100);
+	return {
+		getFrame: () => String(lastFrame()),
+		async press(...keys: string[]) {
+			for (const key of keys) {
+				stdin.write(key);
+				// eslint-disable-next-line no-await-in-loop -- one key at a time
+				await delay(60);
+			}
+		},
+	};
+};
+
+const loggedIn: LoginResult = {success: true, username: 'alice'};
+
+/** As if there had been a login here */
+const keepSession = async () => {
+	const {ig} = new InstagramAccount('alice');
+	ig.state.generateDevice('alice');
+	await saveUsername('alice');
+	await new SessionStore('alice').saveSession(
+		(await ig.state.serialize()) as Record<string, unknown>,
+	);
+};
+
+test.serial(
+	'a login with a code asks for it, and hides the password',
+	async t => {
+		const asked: unknown[] = [];
+		const {getFrame, press} = await open(
+			t,
+			{
+				async login(...values) {
+					asked.push(values);
+					return {
+						success: false,
+						verificationMessage: 'Enter the code of your app',
+						verificationMethod: 'totp',
+					};
+				},
+				async submitLoginCode(code) {
+					asked.push(code);
+					return code === '123456'
+						? loggedIn
+						: {success: false, error: 'Wrong code'};
+				},
+			},
+			{isBySms: true},
+		);
+		t.true(getFrame().includes('Log in to Instagram'));
+		await press('alice', ENTER, 'hidden');
+		t.false(getFrame().includes('hidden'));
+		t.true(getFrame().includes('******'));
+		// Twice: only one login must start
+		await press(`${ENTER}`, ENTER);
+		t.true(getFrame().includes('Enter the code of your app'));
+		await press('123456', ENTER);
+		t.true(getFrame().includes('Logged in as @alice'));
+		t.deepEqual(asked, [['alice', 'hidden', {otpMethod: 'sms'}], '123456']);
+	},
+);
+
+test.serial('what goes wrong is said', async t => {
+	const {getFrame, press} = await open(t, {
+		async login() {
+			return {success: false, error: 'Wrong password'};
+		},
+	});
+	await press('alice', ENTER, 'hidden', ENTER);
+	t.true(getFrame().includes('Not logged in: Wrong password'));
 });
 
-test.serial(
-	'regression: does not stream verbose logs when --verbose is not passed and INSTAGRAM_CLI_VERBOSE is unset',
-	async t => {
-		const originalLogin = InstagramClient.prototype.login;
-		const originalDebug = process.env['DEBUG'];
-		const originalVerbose = process.env['INSTAGRAM_CLI_VERBOSE'];
+test.serial('a session that works is not replaced', async t => {
+	await keepSession();
+	let isWorking = true;
+	const fakes = {imitateOpening: async () => isWorking};
+	const first = await open(t, fakes, {isNew: false});
+	t.regex(first.getFrame(), /You are already logged in as @alice/);
 
-		// Emulate logger setting DEBUG env var internally
-		process.env['DEBUG'] = 'ig:*';
-		delete process.env['INSTAGRAM_CLI_VERBOSE'];
+	isWorking = false;
+	const second = await open(t, fakes, {isNew: false});
+	t.true(second.getFrame().includes('Log in to Instagram'));
+});
 
-		InstagramClient.prototype.login = async () => {
-			getLogger().info('regression test event: internal debug log');
-			return {success: true, username: 'testuser'};
-		};
+test.serial('the logs are on the screen only when asked for', async t => {
+	const logger = createContextualLogger('Test');
+	const quiet = await open(t, {});
+	const verbose = await open(t, {}, {isVerbose: true});
+	logger.info('something happened');
+	await delay(60);
+	t.false(quiet.getFrame().includes('something happened'));
+	t.true(verbose.getFrame().includes('info something happened'));
+});
 
-		try {
-			const {lastFrame, unmount} = render(
-				<Login
-					options={{
-						refresh: false,
-						username: 'testuser',
-						password: 'password123',
-						sms: false,
-						verbose: false,
-					}}
-				/>,
-			);
-
-			await delay(100);
-
-			const frame = lastFrame() ?? '';
-			t.false(
-				frame.includes('Verbose Logs'),
-				`Expected "Verbose Logs" section not to be rendered, got: ${frame}`,
-			);
-			t.false(
-				frame.includes('regression test event: internal debug log'),
-				`Expected internal log message not to be displayed, got: ${frame}`,
-			);
-			unmount();
-		} finally {
-			InstagramClient.prototype.login = originalLogin;
-			if (originalDebug === undefined) {
-				delete process.env['DEBUG'];
-			} else {
-				process.env['DEBUG'] = originalDebug;
-			}
-
-			if (originalVerbose === undefined) {
-				delete process.env['INSTAGRAM_CLI_VERBOSE'];
-			} else {
-				process.env['INSTAGRAM_CLI_VERBOSE'] = originalVerbose;
-			}
-		}
-	},
-);
-
-test.serial('streams verbose logs when --verbose is true', async t => {
-	const originalLogin = InstagramClient.prototype.login;
-
-	InstagramClient.prototype.login = async () => {
-		getLogger().info('verbose test event: live streaming line');
-		return {success: true, username: 'testuser'};
+test.serial('logging out leaves nothing of the session', async t => {
+	await keepSession();
+	const logOut = async () => {
+		const {lastFrame, unmount} = render(<LogoutInstagram />);
+		await delay(100);
+		const frame = String(lastFrame());
+		unmount();
+		return frame;
 	};
 
-	try {
-		const {lastFrame, unmount} = render(
-			<Login
-				options={{
-					refresh: false,
-					username: 'testuser',
-					password: 'password123',
-					sms: false,
-					verbose: true,
-				}}
-			/>,
-		);
-
-		await delay(100);
-
-		const frame = lastFrame() ?? '';
-		t.true(
-			frame.includes('Verbose Logs'),
-			`Expected "Verbose Logs" section to be rendered, got: ${frame}`,
-		);
-		t.true(
-			frame.includes('verbose test event: live streaming line'),
-			`Expected live log message to be displayed, got: ${frame}`,
-		);
-		unmount();
-	} finally {
-		InstagramClient.prototype.login = originalLogin;
-	}
+	t.regex(await logOut(), /no longer on this computer/);
+	t.is(process.exitCode, undefined);
+	t.is(getSavedUsername(), undefined);
+	t.deepEqual(await fs.readdir(path.join(dataDir, 'instagram/alice')), []);
+	t.regex(await logOut(), /Nobody is logged in/);
+	t.is(process.exitCode, 1);
+	process.exitCode = undefined;
+	await t.throwsAsync(openInstagram(), {
+		message: 'You are not logged in. Log in with: ai1 login instagram',
+	});
 });

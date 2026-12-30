@@ -9,7 +9,7 @@ export function useImageProtocol() {
 
 	useEffect(() => {
 		const config = ConfigManager.getInstance();
-		const savedProtocol = config.get('image.protocol');
+		const savedProtocol = config.get('image.protocol', '');
 		if (savedProtocol) {
 			setProtocol(savedProtocol as ImageProtocolName);
 		}

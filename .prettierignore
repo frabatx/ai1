@@ -1,7 +1,3 @@
 dist
 node_modules
-build
-*.lock
-instagram-py/
-.yalc/
-.tsimp/
+package-lock.json

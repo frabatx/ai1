@@ -1,121 +1,67 @@
-import React, {useState, useMemo, useEffect} from 'react';
+import React, {useState} from 'react';
 import {Box, Text, useInput} from 'ink';
 import open from 'open';
-import {type ImageProtocolName} from 'ink-picture';
-import {type Post, type MediaCandidate} from '../../types/instagram.js';
-import {createContextualLogger} from '../../utils/logger.js';
+import type {ImageProtocolName} from 'ink-picture';
+import type {Post} from '../../chat/types.js';
+import {toViewerItem} from '../../chat/viewable.js';
+import {useConnector} from '../context/connector-context.js';
 import MediaPane from './media-pane.js';
 import FullScreen from './full-screen.js';
 
-type Properties = {
+type SinglePostViewProperties = {
 	readonly post: Post;
 	readonly protocol?: ImageProtocolName;
 	readonly onClose: () => void;
 };
 
-const logger = createContextualLogger('SinglePostView');
-
-/**
- * A component to display a single shared post in a fullscreen view.
- */
-export default function SinglePostView({post, protocol, onClose}: Properties) {
-	const [carouselIndex, setCarouselIndex] = useState<number>(0);
-
-	const carouselCount = useMemo(
-		() => post.carousel_media?.length ?? post.carousel_media_count ?? 0,
-		[post],
-	);
-
-	const clampedIndex = useMemo(
-		() => Math.min(carouselIndex, Math.max(carouselCount - 1, 0)),
-		[carouselCount, carouselIndex],
-	);
-
-	useEffect(() => {
-		setCarouselIndex(previous =>
-			Math.min(previous, Math.max(carouselCount - 1, 0)),
-		);
-	}, [carouselCount]);
-
-	const currentImage = useMemo((): MediaCandidate | undefined => {
-		if (post.carousel_media) {
-			const carouselItem = post.carousel_media[clampedIndex];
-			return carouselItem?.image_versions2?.candidates?.[0] ?? undefined;
-		}
-
-		return post.image_versions2?.candidates?.[0] ?? undefined;
-	}, [post, clampedIndex]);
-
-	const resolveMediaUrl = (): string | undefined => {
-		if (post.media_type === 1) {
-			return post.image_versions2?.candidates?.[0]?.url;
-		}
-
-		if (post.media_type === 2) {
-			return post.video_versions?.[0]?.url;
-		}
-
-		if (post.carousel_media) {
-			const carouselItem = post.carousel_media[clampedIndex];
-			return (
-				carouselItem?.image_versions2?.candidates?.[0]?.url ??
-				carouselItem?.video_versions?.[0]?.url
-			);
-		}
-
-		return undefined;
-	};
-
-	const openMediaUrl = async () => {
-		const mediaUrl = resolveMediaUrl();
-		if (!mediaUrl) {
-			logger.error('No media URL available for this item.');
-			return;
-		}
-
-		try {
-			await open(mediaUrl);
-		} catch (error) {
-			logger.error('Failed to open media URL:', error);
-		}
-	};
+/** A shared post on the whole screen: its photos and what is written there. */
+export default function SinglePostView({
+	post,
+	protocol,
+	onClose,
+}: SinglePostViewProperties) {
+	const connector = useConnector();
+	const [index, setIndex] = useState(0);
+	const {items, author, publishedAt, caption} = post;
+	const media = items[index];
+	const file = media && toViewerItem(media, author)?.file;
+	const webAddress = file && connector.getWebAddress(file);
 
 	useInput((input, key) => {
-		const hasCarousel = carouselCount > 0;
-
-		if ((input === 'h' || key.leftArrow) && hasCarousel) {
-			setCarouselIndex(previous => Math.max(previous - 1, 0));
-		} else if ((input === 'l' || key.rightArrow) && hasCarousel) {
-			setCarouselIndex(previous =>
-				Math.min(previous + 1, Math.max(carouselCount - 1, 0)),
+		if (input === 'h' || key.leftArrow) {
+			setIndex(previous => Math.max(previous - 1, 0));
+		} else if (input === 'l' || key.rightArrow) {
+			setIndex(previous =>
+				Math.max(0, Math.min(previous + 1, items.length - 1)),
 			);
-		} else if (input === 'o' || key.return) {
-			void openMediaUrl();
+		} else if ((input === 'o' || key.return) && webAddress) {
+			void open(webAddress);
 		} else if (key.escape || input === 'q') {
 			onClose();
 		}
 	});
+
+	const keys = [
+		items.length > 1 && '←→ photos',
+		webAddress && 'o open in browser',
+		'Esc close',
+	].filter(Boolean);
 
 	return (
 		<FullScreen>
 			<Box flexDirection="column" height="100%" width="100%">
 				<Box borderStyle="round" borderColor="blue" paddingX={1}>
 					<Text bold color="blue">
-						Shared post by @{post.user.username}
+						Shared post by @{author}
 					</Text>
 				</Box>
 
 				<Box flexDirection="row" flexGrow={1} overflow="hidden" gap={1}>
 					<MediaPane
-						imageUrl={currentImage?.url}
-						altText={post.caption?.text ?? `Post by ${post.user.username}`}
+						media={media}
 						protocol={protocol}
-						mediaType={post.media_type}
-						isLoading={false}
-						originalWidth={currentImage?.width}
-						originalHeight={currentImage?.height}
-						carouselIndex={clampedIndex}
-						carouselCount={carouselCount}
+						index={index}
+						count={items.length}
 					/>
 
 					<Box
@@ -126,27 +72,22 @@ export default function SinglePostView({post, protocol, onClose}: Properties) {
 						justifyContent="flex-start"
 					>
 						<Box flexDirection="row" marginBottom={1}>
-							<Text color="green">👤 {post.user.username}</Text>
-							{post.taken_at > 0 && (
-								<Text color="gray">
-									{' ('}
-									{new Date(post.taken_at * 1000).toLocaleString()})
-								</Text>
+							<Text color="green">{author}</Text>
+							{publishedAt && (
+								<Text color="gray"> ({publishedAt.toLocaleString()})</Text>
 							)}
 						</Box>
-						<Text wrap="wrap">{post.caption?.text ?? 'No caption'}</Text>
+						<Text wrap="wrap">{caption ?? 'No caption'}</Text>
 
 						<Box flexDirection="row" marginTop={1}>
-							<Text>♡ {post.like_count} </Text>
-							<Text>💬 {post.comment_count}</Text>
+							<Text>♡ {post.likeCount} </Text>
+							<Text>💬 {post.commentCount}</Text>
 						</Box>
 					</Box>
 				</Box>
 
 				<Box marginTop={1}>
-					<Text dimColor>
-						h/l: navigate carousel, o: open in browser, Esc/q: close
-					</Text>
+					<Text dimColor>{keys.join('   ')}</Text>
 				</Box>
 			</Box>
 		</FullScreen>

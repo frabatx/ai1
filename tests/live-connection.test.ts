@@ -6,7 +6,8 @@ import type {IgApiClientExt} from 'instagram_mqtt';
 // eslint-disable-next-line import-x/no-unassigned-import -- it changes the environment
 import './_temporary-home.js';
 
-const {LiveConnection} = await import('../source/utils/live-connection.js');
+const {LiveConnection} =
+	await import('../source/connectors/instagram/live-connection.js');
 
 type Transport = {duplex?: Duplex; connect: () => Promise<void>};
 

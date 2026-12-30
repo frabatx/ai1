@@ -1,100 +1,81 @@
 import React from 'react';
 import {Box, Text} from 'ink';
-import Image from 'ink-picture';
-import type {Thread} from '../../types/instagram.js';
-import {useImageProtocol} from '../hooks/use-image-protocol.js';
-import {getMessagePreviewText} from '../../utils/thread-utils.js';
+import type {Thread} from '../../chat/types.js';
+import {getMessagePreviewText} from '../../chat/thread-utils.js';
+import {formatDay, formatTime, isSameDay} from '../../utils/dates.js';
 
 type ThreadItemProperties = {
 	readonly thread: Thread;
 	readonly isSelected: boolean;
 	readonly isHovered: boolean;
+	/** Width of the title column, shared by all rows so previews line up */
+	readonly titleWidth?: number;
 	/** Text written here and not sent yet */
 	readonly draft?: string;
 };
 
+/** One row per thread: markers, title, last message, time on the far right. */
 export default function ThreadItem({
 	thread,
 	isSelected,
 	isHovered,
+	titleWidth = 24,
 	draft,
 }: ThreadItemProperties) {
-	const imageProtocol = useImageProtocol();
-	const formatTime = (date: Date) => {
-		const now = new Date();
-		const diff = now.getTime() - date.getTime();
-		const minutes = Math.floor(diff / 60_000);
-
-		if (minutes < 60) {
-			return `${minutes}m`;
-		}
-
-		const hours = Math.floor(minutes / 60);
-		if (hours < 24) {
-			return `${hours}h`;
-		}
-
-		const days = Math.floor(hours / 24);
-		return `${days}d`;
-	};
-
-	const lastMessageText = draft
-		? `Draft: ${draft}`
-		: thread.lastMessage
-			? getMessagePreviewText(thread.lastMessage)
-			: '';
-
-	const threadAvatar = thread.users[0]?.profilePicUrl;
+	const {lastMessage, lastActivity} = thread;
+	const isGroup = thread.users.length > 1;
+	const sender = lastMessage?.isOutgoing
+		? 'You'
+		: isGroup
+			? lastMessage?.username
+			: undefined;
+	const text = draft ?? (lastMessage ? getMessagePreviewText(lastMessage) : '');
 
 	return (
 		<Box
-			paddingX={1}
-			paddingY={1}
 			width="100%"
-			flexDirection="row"
+			height={1}
 			backgroundColor={isSelected ? '#3a3a3a' : isHovered ? 'gray' : undefined}
 		>
-			{threadAvatar && (
-				<Box marginRight={1}>
-					<Image
-						src={threadAvatar}
-						width={4}
-						height={2}
-						objectFit="contain"
-						protocol={{full: imageProtocol}}
-					/>
-				</Box>
-			)}
-			<Box flexDirection="column">
-				{/* Top Row: Title, Unread, Time */}
-				<Box justifyContent="space-between">
-					<Box flexShrink={1} marginRight={2}>
-						<Text
-							bold={isSelected}
-							color={isSelected ? 'cyan' : undefined}
-							wrap="truncate"
-						>
-							{thread.title}
-						</Text>
-					</Box>
-					<Box>
-						{thread.unread && (
-							<Text bold color="green">
-								●{' '}
+			<Box width={4} flexShrink={0}>
+				<Text bold color="cyan">
+					{isSelected ? '>' : ' '}
+				</Text>
+				<Text bold color="green">
+					{thread.unread ? '*' : ' '}
+				</Text>
+				<Text dimColor>{thread.muted ? 'm' : ' '}</Text>
+			</Box>
+			<Box width={titleWidth} flexShrink={0} marginRight={2}>
+				<Text
+					bold={thread.unread}
+					color={isSelected ? 'cyan' : undefined}
+					wrap="truncate"
+				>
+					{thread.title}
+				</Text>
+			</Box>
+			<Box flexGrow={1} flexShrink={1} flexBasis={0}>
+				<Text dimColor={!thread.unread} wrap="truncate">
+					{draft === undefined ? (
+						sender && (
+							<Text dimColor>
+								{sender}
+								{'  '}
 							</Text>
-						)}
-						<Text dimColor>{formatTime(thread.lastActivity)}</Text>
-					</Box>
-				</Box>
-
-				{/* Bottom Row: Last Message */}
-				{lastMessageText && (
-					<Box>
-						<Text dimColor wrap="truncate">
-							{lastMessageText.replaceAll(/[\n\r]+/g, ' ')}
-						</Text>
-					</Box>
-				)}
+						)
+					) : (
+						<Text color="yellow">Draft{'  '}</Text>
+					)}
+					{text.replaceAll(/\s+/g, ' ')}
+				</Text>
+			</Box>
+			<Box flexShrink={0} marginLeft={2} marginRight={1}>
+				<Text dimColor>
+					{isSameDay(lastActivity, new Date())
+						? formatTime(lastActivity)
+						: formatDay(lastActivity, 'short')}
+				</Text>
 			</Box>
 		</Box>
 	);

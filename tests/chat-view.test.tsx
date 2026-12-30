@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
-import type {Message} from '../source/types/instagram.js';
+import type {Message} from '../source/chat/types.js';
 import {
 	DOWN,
 	ENTER,
@@ -12,29 +12,23 @@ import {
 	UP,
 	delay,
 	expiredViewOnce,
-	makeClient,
+	makeConnector,
 	makeGate,
 	makeMessage,
 	makeThread,
 	open,
 	paste,
-	setCompact,
 	viewOnce,
 } from './_fake-chat.js';
 
-// What the chat screen does is the same in both layouts: here in the compact
-// one, where each row can be checked
-test.before(async () => {
-	await setCompact(true);
-});
-
+// What the chat screen does with each key, and with what arrives
 test('a slow chat never shows up in the one opened after it', async t => {
-	const client = makeClient();
+	const connector = makeConnector();
 	let answer: (() => void) | undefined;
-	client.delays['alice'] = new Promise(resolve => {
+	connector.delays['alice'] = new Promise(resolve => {
 		answer = resolve;
 	});
-	const {waitFor, press, getFrame} = await open(t, client);
+	const {waitFor, press, getFrame} = await open(t, connector);
 
 	await waitFor('hello from alice');
 	await press(ENTER);
@@ -49,52 +43,52 @@ test('a slow chat never shows up in the one opened after it', async t => {
 
 	// Nor is it marked as read
 	await delay(600);
-	t.deepEqual(client.names(), ['seen bob bob:hello from bob']);
+	t.deepEqual(connector.names(), ['seen bob bob:hello from bob']);
 });
 
 test('messages are seen only while they are being read', async t => {
-	const client = makeClient();
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 
 	await press(FOCUS_OUT, ENTER);
 	await waitFor('hello from alice');
 	await delay(700);
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 
 	await press(FOCUS_IN);
-	await client.waitForCall('seen alice alice:hello from alice');
-	t.deepEqual(client.names(), ['seen alice alice:hello from alice']);
+	await connector.waitForCall('seen alice alice:hello from alice');
+	t.deepEqual(connector.names(), ['seen alice alice:hello from alice']);
 
 	// While the window is behind others
 	await press(FOCUS_OUT);
-	client.receive(makeMessage('alice', 'are you there?'));
+	connector.receive(makeMessage('alice', 'are you there?'));
 	await waitFor('are you there?');
 	await delay(700);
-	t.is(client.calls.length, 1);
+	t.is(connector.calls.length, 1);
 
 	// Reaching until what was written meanwhile from another device
-	client.receive(makeMessage('alice', 'from my phone', true));
+	connector.receive(makeMessage('alice', 'from my phone', true));
 	await press(FOCUS_IN);
-	await client.waitForCall('seen alice alice:from my phone');
-	t.deepEqual(client.names().slice(1), ['seen alice alice:from my phone']);
+	await connector.waitForCall('seen alice alice:from my phone');
+	t.deepEqual(connector.names().slice(1), ['seen alice alice:from my phone']);
 
 	// The reports of the terminal are not typed in the message
 	t.regex(getFrame(), /> Message/);
 });
 
 test('new messages elsewhere stay on screen until that chat is opened', async t => {
-	const client = makeClient();
-	client.folders['primary']![2]!.muted = true;
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	connector.threads['primary']![2]!.muted = true;
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor(/^alice /);
 
-	client.receive(makeMessage('bob', 'one'));
-	client.receive(makeMessage('bob', 'two'));
-	client.receive(makeMessage('bob', 'mine', true));
-	client.receive(makeMessage('carol', 'muted'));
+	connector.receive(makeMessage('bob', 'one'));
+	connector.receive(makeMessage('bob', 'two'));
+	connector.receive(makeMessage('bob', 'mine', true));
+	connector.receive(makeMessage('carol', 'muted'));
 	await waitFor('bob +2');
 	await delay(3500);
 	t.regex(getFrame(), /^alice .*bob \+2 {3}Live/);
@@ -108,9 +102,9 @@ test('new messages elsewhere stay on screen until that chat is opened', async t 
 });
 
 test('a text that cannot be sent goes back to where it was written', async t => {
-	const client = makeClient();
-	client.sendProblem = new Error('no network');
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	connector.sendProblem = new Error('no network');
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor('hello from alice');
@@ -124,7 +118,7 @@ test('a text that cannot be sent goes back to where it was written', async t => 
 	await press(ENTER, ESCAPE);
 	await waitFor(/alice +Draft {2}important/);
 
-	client.sendProblem = undefined;
+	connector.sendProblem = undefined;
 	await press(ENTER);
 	await waitFor(/hello from alice[^]*> important/);
 	await press(ENTER);
@@ -132,7 +126,7 @@ test('a text that cannot be sent goes back to where it was written', async t => 
 	t.regex(getFrame(), /> Message/);
 
 	// Instagram also sends it back
-	client.emit('message', {
+	connector.emit('message', {
 		...makeMessage('alice', 'important', true),
 		id: 'sent:important',
 	});
@@ -141,8 +135,8 @@ test('a text that cannot be sent goes back to where it was written', async t => 
 });
 
 test('a draft waits in its own chat', async t => {
-	const client = makeClient();
-	const {waitFor, press} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor(/^alice /);
@@ -155,11 +149,11 @@ test('a draft waits in its own chat', async t => {
 });
 
 test('nothing reaches who sent a request before it is accepted', async t => {
-	const client = makeClient();
+	const connector = makeConnector();
 	const stranger = makeThread('stranger', {isRequest: true});
-	client.folders['requests'] = [stranger];
-	client.messages['stranger'] = [stranger.lastMessage!];
-	const {waitFor, press} = await open(t, client);
+	connector.threads['requests'] = [stranger];
+	connector.messages['stranger'] = [stranger.lastMessage!];
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press('3');
 	await waitFor('stranger');
@@ -175,14 +169,14 @@ test('nothing reaches who sent a request before it is accepted', async t => {
 	await delay(300);
 	await waitFor('> :upload /tmp/a.png');
 	await waitFor('Accept the request first');
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 
 	await press('\u0015', ':accept', ENTER);
 	await waitFor(/^stranger {2}/);
-	await client.waitForCall('seen');
+	await connector.waitForCall('seen');
 	await press('hi', ENTER);
 	await delay(100);
-	t.deepEqual(client.names(), [
+	t.deepEqual(connector.names(), [
 		'accept stranger',
 		'seen stranger stranger:hello from stranger',
 		'send stranger hi',
@@ -190,50 +184,50 @@ test('nothing reaches who sent a request before it is accepted', async t => {
 });
 
 test('view-once media opens only after a yes, if it can be shown', async t => {
-	const client = makeClient();
-	client.messages['alice'] = [expiredViewOnce];
-	const {waitFor, press} = await open(t, client);
+	const connector = makeConnector();
+	connector.messages['alice'] = [expiredViewOnce];
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor('[1] View once photo, opening tells alice');
-	await client.waitForCall('seen');
-	client.calls = [];
+	await connector.waitForCall('seen');
+	connector.calls = [];
 
 	// Pressing Enter twice does not open it
 	await press(TAB, ENTER);
 	await waitFor('alice will be told, and you cannot open it again');
 	await press(ENTER);
 	await waitFor('Press o to open it');
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 
 	// Nor does anything that only looks like a yes
 	await press('\u000F', `${ESCAPE}o`, paste('o'));
 	await waitFor('alice will be told, and you cannot open it again');
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 	await press(ESCAPE);
 	await waitFor('Esc write');
 
 	await press(ENTER, 'o');
 	await waitFor(/This photo cannot be opened: .*alice was not told/s);
-	t.deepEqual(client.names(), ['again alice secret']);
+	t.deepEqual(connector.names(), ['again alice secret']);
 
-	client.messages['alice'] = [viewOnce];
-	client.calls = [];
+	connector.messages['alice'] = [viewOnce];
+	connector.calls = [];
 	await press(ENTER, 'o');
 	await waitFor('View-once from alice');
-	t.deepEqual(client.names(), ['again alice secret', 'opened alice secret']);
+	t.deepEqual(connector.names(), ['again alice secret', 'opened alice secret']);
 	await press(ESCAPE);
 	await waitFor('View once photo, opened');
 });
 
 test('view-once media left while it downloads stays to open', async t => {
 	for (const leaves of ['the question', 'the chat', 'the app']) {
-		const client = makeClient();
-		client.messages['alice'] = [expiredViewOnce];
+		const connector = makeConnector();
+		connector.messages['alice'] = [expiredViewOnce];
 		const {gate, open: answer} = makeGate();
-		client.messageDelay = gate;
+		connector.messageDelay = gate;
 		// eslint-disable-next-line no-await-in-loop -- one after the other
-		const app = await open(t, client);
+		const app = await open(t, connector);
 		// eslint-disable-next-line no-await-in-loop -- one after the other
 		await app.waitFor('hello from alice');
 		// eslint-disable-next-line no-await-in-loop -- one after the other
@@ -245,7 +239,7 @@ test('view-once media left while it downloads stays to open', async t => {
 		// eslint-disable-next-line no-await-in-loop -- one after the other
 		await app.waitFor('Opening... Esc to leave it.');
 		// eslint-disable-next-line no-await-in-loop -- one after the other
-		await client.waitForCall('again');
+		await connector.waitForCall('again');
 
 		if (leaves === 'the app') {
 			app.leave();
@@ -257,12 +251,12 @@ test('view-once media left while it downloads stays to open', async t => {
 			await app.waitFor(/^(?![^]*Opening\.{3})/);
 		}
 
-		client.messages['alice'] = [viewOnce];
+		connector.messages['alice'] = [viewOnce];
 		answer();
 		// eslint-disable-next-line no-await-in-loop -- one after the other
 		await delay(300);
 		t.false(
-			client.names().some(name => name.startsWith('opened')),
+			connector.names().some(name => name.startsWith('opened')),
 			`leaving ${leaves}`,
 		);
 		t.false(app.getFrame().includes('View-once from'));
@@ -270,60 +264,55 @@ test('view-once media left while it downloads stays to open', async t => {
 });
 
 test('what a live event does not say is asked for once the chat is there', async t => {
-	const client = makeClient();
+	const connector = makeConnector();
 	const {gate, open: answer} = makeGate();
-	client.delays['alice'] = gate;
-	const {waitFor, press} = await open(t, client);
+	connector.delays['alice'] = gate;
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	// The page on its way was asked for before it
-	client.emit('incomplete', 'alice');
+	connector.emit('incomplete', 'alice');
 	await delay(1300);
-	t.is(client.messageRequests, 1);
-	const [first] = client.messages['alice']!;
+	t.is(connector.messageRequests, 1);
+	const [first] = connector.messages['alice']!;
 	answer();
 	await waitFor('Enter send');
-	client.messages['alice'] = [first!, viewOnce];
+	connector.messages['alice'] = [first!, viewOnce];
 	await waitFor('View once photo, opening tells alice');
-	t.is(client.messageRequests, 2);
+	t.is(connector.messageRequests, 2);
 });
 
 test('what a live event does not say is asked for', async t => {
-	const client = makeClient();
-	const {waitFor, press} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor('Enter send');
-	const {messageRequests} = client;
-	client.messages['alice'] = [...client.messages['alice']!, viewOnce];
-	client.emit('incomplete', 'alice');
-	client.emit('incomplete', 'alice');
+	const {messageRequests} = connector;
+	connector.messages['alice'] = [...connector.messages['alice']!, viewOnce];
+	connector.emit('incomplete', 'alice');
+	connector.emit('incomplete', 'alice');
 	await waitFor('View once photo, opening tells alice');
-	t.is(client.messageRequests, messageRequests + 1);
+	t.is(connector.messageRequests, messageRequests + 1);
 });
 
 test('something shared of which only the preview came can be opened', async t => {
-	const client = makeClient();
-	const shared = {
+	const connector = makeConnector();
+	const photos = [{ref: 'a.jpg', width: 1080, height: 1920}];
+	const shared: Message = {
 		...makeMessage('alice', ''),
-		itemType: 'media_share',
+		itemType: 'share',
 		shareKind: 'post',
-		mediaSharePost: {
+		post: {
 			id: '',
-			user: {pk: 0, username: 'dave'},
-			image_versions2: {
-				candidates: [
-					{url: 'https://localhost:1/a.jpg', width: 1080, height: 1920},
-				],
-			},
-			like_count: 0,
-			comment_count: 0,
-			taken_at: 0,
-			media_type: 1,
+			author: 'dave',
+			likeCount: 0,
+			commentCount: 0,
+			items: [{id: '', kind: 'photo', photos, videos: []}],
 		},
-	} as unknown as Message;
-	client.messages['alice'] = [shared];
-	const {waitFor, press, getFrame} = await open(t, client);
+	};
+	connector.messages['alice'] = [shared];
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor('[1] Post');
@@ -336,41 +325,41 @@ test('something shared of which only the preview came can be opened', async t =>
 });
 
 test('messages are answered from the keyboard', async t => {
-	const client = makeClient();
-	client.messages['alice'] = ['one', 'two', 'three'].map(text =>
+	const connector = makeConnector();
+	connector.messages['alice'] = ['one', 'two', 'three'].map(text =>
 		makeMessage('alice', text),
 	);
-	const {waitFor, press} = await open(t, client);
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor('three');
-	await client.waitForCall('seen');
-	client.calls = [];
+	await connector.waitForCall('seen');
+	connector.calls = [];
 
 	await press(TAB, UP, 'a', `${ESCAPE}${ENTER}`);
 	await waitFor('j/k move');
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 	await press('a', paste('\r'));
 	await delay(100);
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 	await press(ENTER);
 	await waitFor('sent');
 	await press('r');
 	await waitFor('↪ alice: two');
 	await press('indeed', ENTER);
 	await waitFor(/You +↪ alice: two/);
-	t.deepEqual(client.names(), [
+	t.deepEqual(connector.names(), [
 		'react alice alice:two ❤️',
 		'reply alice indeed alice:two',
 	]);
 });
 
 test('keys that come together work on what they have just chosen', async t => {
-	const client = makeClient();
-	client.messages['bob'] = ['one', 'two', 'three'].map(text =>
+	const connector = makeConnector();
+	connector.messages['bob'] = ['one', 'two', 'three'].map(text =>
 		makeMessage('bob', text),
 	);
-	const {waitFor, press, getFrame} = await open(t, client);
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(`${DOWN}${ENTER}`);
 	await waitFor(/^bob [^]*three/);
@@ -381,27 +370,27 @@ test('keys that come together work on what they have just chosen', async t => {
 	// An Enter stuck to the text does not send it, nor does it end up inside
 	await press('hi\r');
 	await waitFor('> hi');
-	t.false(client.names().some(name => name.startsWith('reply')));
+	t.false(connector.names().some(name => name.startsWith('reply')));
 	await press(ENTER);
 	await waitFor(/You +↪ bob: one/);
-	t.true(client.names().includes('reply bob hi bob:one'));
+	t.true(connector.names().includes('reply bob hi bob:one'));
 
 	// Closing the settings goes back to the chat at once
 	await press(':settings', ENTER);
-	await waitFor('Automatic requests');
+	await waitFor('All is well');
 	await press(ESCAPE);
 	t.regex(getFrame(), /^bob /);
 });
 
 test('older messages come in without moving what is being read', async t => {
-	const client = makeClient();
+	const connector = makeConnector();
 	const makePage = (name: string) =>
 		Array.from({length: 40}, (_, index) =>
 			makeMessage('alice', `${name}-${index}`),
 		);
-	client.older = makePage('old');
-	client.messages['alice'] = makePage('new');
-	const {waitFor, press, getFrame} = await open(t, client);
+	connector.older = makePage('old');
+	connector.messages['alice'] = makePage('new');
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor('new-39');
@@ -411,7 +400,7 @@ test('older messages come in without moving what is being read', async t => {
 	await waitFor('new-0');
 	await delay(500);
 	// Loaded once; the latest message was not on screen long enough to be read
-	t.deepEqual(client.names(), ['older alice']);
+	t.deepEqual(connector.names(), ['older alice']);
 	// Same row as before, now with a message above it instead of the day
 	const rows = getFrame().split('\n');
 	t.regex(rows[1]!, / old-39 /);
@@ -420,14 +409,14 @@ test('older messages come in without moving what is being read', async t => {
 	await waitFor(/ old-30 [^]* old-39 /);
 
 	// A message that arrives does not take away from here
-	client.receive(makeMessage('alice', 'latest'));
+	connector.receive(makeMessage('alice', 'latest'));
 	await waitFor('New below');
 	t.true(getFrame().includes('old-39'));
 });
 
 test('Enter in a search opens only what was found for that text', async t => {
-	const client = makeClient();
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 
 	await press('/', 'zed', ENTER);
@@ -436,7 +425,7 @@ test('Enter in a search opens only what was found for that text', async t => {
 	await press(ENTER);
 	t.true(getFrame().includes('Search chats'));
 
-	client.found = [client.folders['primary']![2]!];
+	connector.found = [connector.threads['primary']![2]!];
 	await press('\u0015', 'carol');
 	await waitFor('1 found');
 	await press(ENTER);
@@ -444,32 +433,32 @@ test('Enter in a search opens only what was found for that text', async t => {
 });
 
 test('only q leaves the list', async t => {
-	const client = makeClient();
-	const {waitFor, press} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ESCAPE, ESCAPE);
 	await waitFor('hello from alice');
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 	await press('q');
 	await delay(200);
-	t.deepEqual(client.names(), ['shutdown']);
+	t.deepEqual(connector.names(), ['close']);
 });
 
 test('accepting someone found by searching leaves the list there', async t => {
-	const client = makeClient();
-	client.found = [makeThread('stranger', {isRequest: true})];
-	client.messages['stranger'] = [makeMessage('stranger', 'may I?')];
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	connector.found = [makeThread('stranger', {isRequest: true})];
+	connector.messages['stranger'] = [makeMessage('stranger', 'may I?')];
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press('@', 's', 't');
 	await waitFor('1 found');
 	await press(ENTER);
 	await waitFor('may I?');
 	const {gate, open: answer} = makeGate();
-	client.listDelay = gate;
+	connector.listDelay = gate;
 	await press(':accept', ENTER);
 	await waitFor(/accepted/i);
-	client.folders['primary']!.unshift(makeThread('stranger'));
+	connector.threads['primary']!.unshift(makeThread('stranger'));
 	await press(ESCAPE);
 	await waitFor('hello from alice');
 	t.false(getFrame().includes('No chats here'));

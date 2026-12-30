@@ -6,15 +6,17 @@ import {
 	useSyncExternalStore,
 } from 'react';
 import {ConfigManager} from '../../config.js';
-import type {Message} from '../../types/instagram.js';
+import type {Connector} from '../../chat/connector.js';
+import type {Message} from '../../chat/types.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
-import type {startPlayback} from '../../utils/video-player.js';
+import {getErrorText} from '../../utils/error-text.js';
+import type {startPlayback} from '../../media/video-player.js';
 import {
 	createVoicePlayer,
 	getNextVoice,
 	type VoicePlayback,
 	type VoicePlayer,
-} from '../../utils/voice-player.js';
+} from '../../media/voice-player.js';
 
 /** Where the messages find what is playing */
 export const VoiceContext = createContext<VoicePlayer | undefined>(undefined);
@@ -38,10 +40,12 @@ export function useVoicePlayback<T>(
 
 /** The player of the voice messages: the sound stops when the app is left. */
 export function useVoicePlayer({
+	connector,
 	play,
 	messages,
 	onError,
 }: {
+	readonly connector: Pick<Connector, 'download'>;
 	readonly play?: typeof startPlayback;
 	/** Those of the open chat */
 	readonly messages: readonly Message[];
@@ -52,6 +56,7 @@ export function useVoicePlayer({
 	const playerRef = useRef<VoicePlayer | undefined>(undefined);
 	playerRef.current ??= createVoicePlayer({
 		play,
+		download: file => connector.download(file),
 		onError,
 		getSpeed: () => getChatSettings().voiceSpeed,
 		getNext: message =>
@@ -59,7 +64,11 @@ export function useVoicePlayer({
 				? getNextVoice(messagesRef.current, message)
 				: undefined,
 		onSpeed(speed) {
-			void ConfigManager.getInstance().set('chat.voiceSpeed', speed);
+			ConfigManager.getInstance()
+				.set('chat.voiceSpeed', speed)
+				.catch((error: unknown) => {
+					onError(`Speed not saved: ${getErrorText(error)}`);
+				});
 		},
 	});
 	const player = playerRef.current;

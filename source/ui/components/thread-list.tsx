@@ -7,11 +7,10 @@ import {
 	useWindowSize,
 	type DOMElement,
 } from 'ink';
-import type {Thread} from '../../types/instagram.js';
+import type {Thread} from '../../chat/types.js';
 import {useMouse} from '../context/mouse-context.js';
 import {getColumnWidth} from '../../utils/text-utils.js';
 import {measureAbsoluteLayout} from '../hooks/layout.js';
-import CompactThreadItem from './compact-thread-item.js';
 import ThreadItem from './thread-item.js';
 
 /** Where the user is in the list: the chat counts, not its row */
@@ -30,8 +29,6 @@ type ThreadListProperties = {
 	readonly onScrollToBottom?: () => void;
 	/** Marks a chat as read, or as still to read */
 	readonly onToggleUnread?: (thread: Thread) => void;
-	/** One row for each chat */
-	readonly isCompact?: boolean;
 	/** While searching letters are typed, so only the arrows move */
 	readonly isSearchMode?: boolean;
 	/** Whether a chat can be chosen; without it nothing is highlighted */
@@ -43,22 +40,14 @@ type ThreadListProperties = {
 	readonly onPositionChange?: (position: ThreadListPosition) => void;
 };
 
-/** Height of a chat, always the same because its text is truncated to fit */
-export const getThreadRows = (isCompact: boolean) => (isCompact ? 1 : 4);
 // Rows left below the selection when more threads start loading
 const loadMoreMargin = 5;
 
 /** Index of the visible chat under a 1-based terminal row, or -1 outside the list */
-const getRowAt = (
-	container: DOMElement,
-	terminalRow: number,
-	itemHeight: number,
-): number => {
+const getRowAt = (container: DOMElement, terminalRow: number): number => {
 	const {y, height} = measureAbsoluteLayout(container);
 	const relativeY = terminalRow - 1 - y;
-	return relativeY < 0 || relativeY >= height
-		? -1
-		: Math.floor(relativeY / itemHeight);
+	return relativeY < 0 || relativeY >= height ? -1 : relativeY;
 };
 
 const clamp = (value: number, min: number, max: number) =>
@@ -69,7 +58,6 @@ export default function ThreadList({
 	onSelect,
 	onScrollToBottom,
 	onToggleUnread,
-	isCompact = false,
 	isSearchMode = false,
 	isActive = true,
 	emptyMessage = 'No chats here',
@@ -82,16 +70,13 @@ export default function ThreadList({
 	);
 	const [hoveredIndex, setHoveredIndex] = useState(-1);
 	const {columns} = useWindowSize();
-	const itemHeight = getThreadRows(isCompact);
 
 	const containerReference = useRef<DOMElement>(null as unknown as DOMElement);
 
 	// useBoxMetrics re-renders automatically on layout changes (terminal resize, sibling changes, etc.)
 	const {height: containerHeight, hasMeasured} =
 		useBoxMetrics(containerReference);
-	const viewportSize = hasMeasured
-		? Math.max(1, Math.floor(containerHeight / itemHeight))
-		: 10; // sensible default until the first layout pass
+	const viewportSize = hasMeasured ? Math.max(1, containerHeight) : 10; // sensible default until the first layout pass
 
 	// New messages reorder the list: the selection stays on the same chat
 	const lastIndex = Math.max(0, threads.length - 1);
@@ -186,7 +171,7 @@ export default function ThreadList({
 
 				const container = containerReference.current;
 				if (!container) return false;
-				const row = getRowAt(container, event.row, itemHeight);
+				const row = getRowAt(container, event.row);
 				const index = row === -1 ? -1 : scrollOffset + row;
 
 				// Track hover position for mouse hover highlighting
@@ -205,7 +190,7 @@ export default function ThreadList({
 
 				return false;
 			},
-			[threads, scrollOffset, itemHeight, move, onSelect],
+			[threads, scrollOffset, move, onSelect],
 		),
 		{isActive},
 	);
@@ -251,11 +236,7 @@ export default function ThreadList({
 
 				return (
 					<Box key={thread.id} flexDirection="column" flexShrink={0}>
-						{isCompact ? (
-							<CompactThreadItem {...item} titleWidth={titleWidth} />
-						) : (
-							<ThreadItem {...item} />
-						)}
+						<ThreadItem {...item} titleWidth={titleWidth} />
 					</Box>
 				);
 			})}

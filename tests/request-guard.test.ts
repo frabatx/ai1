@@ -7,7 +7,7 @@ import {
 	RequestGuard,
 	RequestLimitError,
 	type RequestPause,
-} from '../source/utils/request-guard.js';
+} from '../source/connectors/instagram/request-guard.js';
 
 const MINUTE = 60_000;
 

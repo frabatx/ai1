@@ -1,8 +1,7 @@
 import React, {useState} from 'react';
 import {Box, Text, useInput, usePaste} from 'ink';
+import type {SearchMode} from '../hooks/use-chat-search.js';
 import TextInput from './text-input.js';
-
-type SearchMode = 'username' | 'title';
 
 type SearchInputProps = {
 	readonly mode: SearchMode;
@@ -13,8 +12,6 @@ type SearchInputProps = {
 	readonly isSearching?: boolean;
 	/** Missing until the answer to what is typed now has come */
 	readonly resultCount?: number;
-	/** One row without the frame */
-	readonly isCompact?: boolean;
 };
 
 export default function SearchInput({
@@ -25,7 +22,6 @@ export default function SearchInput({
 	onCancel,
 	isSearching = false,
 	resultCount,
-	isCompact = false,
 }: SearchInputProps) {
 	useInput((_input, key) => {
 		if (key.escape) {
@@ -43,21 +39,16 @@ export default function SearchInput({
 	});
 
 	return (
-		<Box
-			flexShrink={0}
-			columnGap={2}
-			borderStyle={isCompact ? undefined : 'round'}
-			paddingX={isCompact ? 0 : 1}
-		>
+		<Box flexShrink={0} columnGap={2}>
 			<Box flexGrow={1} flexShrink={1} flexBasis={0}>
 				<Text bold color="cyan">
-					{mode === 'username' ? '@ ' : '/ '}
+					{mode === 'people' ? '@ ' : '/ '}
 				</Text>
 				<TextInput
 					showCursor
 					cursorOffset={cursorOffset}
 					placeholder={
-						mode === 'username' ? 'Name of a person' : 'Name of a chat'
+						mode === 'people' ? 'Name of a person' : 'Name of a chat'
 					}
 					value={value}
 					onChange={onChange}

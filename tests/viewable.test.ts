@@ -5,9 +5,11 @@ import http from 'node:http';
 import type {AddressInfo} from 'node:net';
 import test from 'ava';
 import {Jimp} from 'jimp';
-import {prepareMedia, type ViewOnceOptions} from '../source/utils/view-once.js';
-import {addViewNumbers, resolveViewable} from '../source/utils/viewable.js';
-import type {Message, ViewOnceMessage} from '../source/types/instagram.js';
+import {fetchMedia} from '../source/connectors/instagram/media-server.js';
+import {startDownload} from '../source/media/media-download.js';
+import {prepareMedia, type ViewOnceOptions} from '../source/chat/view-once.js';
+import {addViewNumbers, resolveViewable} from '../source/chat/viewable.js';
+import type {Message, ViewOnceMessage} from '../source/chat/types.js';
 
 const oldAddress = 'https://cdn.example/a.jpg';
 const viewOnce: ViewOnceMessage = {
@@ -23,12 +25,9 @@ const viewOnce: ViewOnceMessage = {
 	openCount: 0,
 	media: {
 		id: 'm',
-		media_type: 1,
-		image_versions2: {
-			candidates: [{url: oldAddress, width: 10, height: 20}],
-		},
-		original_width: 10,
-		original_height: 20,
+		kind: 'photo',
+		photos: [{ref: oldAddress, width: 10, height: 20}],
+		videos: [],
 	},
 };
 
@@ -39,10 +38,11 @@ type Changes = {
 	readonly latest?: Message | Error;
 };
 
-const makeClient = (
+const makeConnector = (
 	calls: string[],
 	{fails = false, latest}: Changes = {},
 ) => ({
+	name: 'The service',
 	async getMessage() {
 		calls.push('asked again');
 		if (latest instanceof Error) throw latest;
@@ -51,10 +51,15 @@ const makeClient = (
 	async getPost() {
 		return undefined;
 	},
-	async markViewOnceAsOpened(_thread: string, _item: string, isReplay = false) {
+	async markAsOpened(_thread: string, _message: string, isReplay: boolean) {
 		calls.push(isReplay ? 'replayed' : 'seen');
 		if (fails) throw new Error('offline');
 	},
+	/** Nothing has to be there: what is prepared is made up too */
+	download: () =>
+		startDownload(async function* () {
+			yield new Uint8Array();
+		}),
 });
 
 type Preparation = {
@@ -76,50 +81,50 @@ const makeOptions = ({
 	canShowVideos,
 	canPlay: async () => hasPlayer,
 	async prepare(item) {
-		if (expired.includes(item.url)) throw new Error('Instagram answered 403');
+		if (expired.includes(item.file.ref)) throw new Error('it answered 403');
 		return item;
 	},
 });
 
-const asVideo = (url: string): ViewOnceMessage => ({
+const asVideo = (ref: string): ViewOnceMessage => ({
 	...viewOnce,
 	mediaKind: 'video',
-	media: {...viewOnce.media!, video_versions: [{url, width: 1, height: 1}]},
+	media: {...viewOnce.media!, videos: [{ref, width: 1, height: 1}]},
 });
 
 test('opening view-once media tells the sender and can be done once', async t => {
 	const calls: string[] = [];
-	const client = makeClient(calls);
-	const result = await resolveViewable(viewOnce, client, makeOptions());
+	const connector = makeConnector(calls);
+	const result = await resolveViewable(viewOnce, connector, makeOptions());
 
 	t.deepEqual(calls, ['seen']);
 	t.true('item' in result && result.item.isEphemeral);
 	const opened = 'item' in result ? result.updated : undefined;
 	t.like(opened, {openCount: 1, isOver: true, media: undefined});
 
-	const again = await resolveViewable(opened!, client, makeOptions());
+	const again = await resolveViewable(opened!, connector, makeOptions());
 	t.deepEqual(again, {error: 'Already opened.'});
 	t.deepEqual(calls, ['seen']);
 });
 
 test('view-once media is not shown when the sender cannot be told', async t => {
 	await t.throwsAsync(
-		resolveViewable(viewOnce, makeClient([], {fails: true}), makeOptions()),
+		resolveViewable(viewOnce, makeConnector([], {fails: true}), makeOptions()),
 		{message: 'offline'},
 	);
 });
 
 test('replayable media opens twice', async t => {
 	const calls: string[] = [];
-	const client = makeClient(calls);
+	const connector = makeConnector(calls);
 	const first = await resolveViewable(
 		{...viewOnce, viewMode: 'replayable'},
-		client,
+		connector,
 		makeOptions(),
 	);
 	const second = await resolveViewable(
 		'item' in first ? (first.updated ?? viewOnce) : viewOnce,
-		client,
+		connector,
 		makeOptions(),
 	);
 	t.deepEqual(calls, ['seen', 'replayed']);
@@ -130,23 +135,22 @@ test('replayable media opens twice', async t => {
 test('the sender is not told about view-once media that cannot be shown', async t => {
 	const calls: string[] = [];
 	const options = makeOptions({expired: [oldAddress]});
-	const gone = await resolveViewable(viewOnce, makeClient(calls), options);
+	const gone = await resolveViewable(viewOnce, makeConnector(calls), options);
 	t.deepEqual(gone, {
 		error:
-			'This photo cannot be opened: Instagram no longer has it in this chat. bob was not told.',
+			'This photo cannot be opened: The service no longer has it in this chat. bob was not told.',
 	});
 	const refused = await resolveViewable(
 		viewOnce,
-		makeClient(calls, {latest: viewOnce}),
+		makeConnector(calls, {latest: viewOnce}),
 		options,
 	);
 	t.deepEqual(refused, {
-		error:
-			'This photo cannot be opened: Instagram answered 403. bob was not told.',
+		error: 'This photo cannot be opened: it answered 403. bob was not told.',
 	});
 	const offline = await resolveViewable(
 		viewOnce,
-		makeClient(calls, {latest: new Error('No network')}),
+		makeConnector(calls, {latest: new Error('No network')}),
 		options,
 	);
 	t.deepEqual(offline, {
@@ -157,23 +161,23 @@ test('the sender is not told about view-once media that cannot be shown', async 
 	const video: ViewOnceMessage = {...viewOnce, mediaKind: 'video'};
 	const still = await resolveViewable(
 		video,
-		makeClient(calls, {latest: video}),
+		makeConnector(calls, {latest: video}),
 		makeOptions(),
 	);
 	t.deepEqual(still, {
 		error:
-			'This video cannot be opened: Instagram sent only a still of it. bob was not told.',
+			'This video cannot be opened: The service sent only a still of it. bob was not told.',
 	});
 	t.deepEqual(new Set(calls), new Set(['asked again']));
 });
 
 test('a video that this computer cannot play is not asked for again', async t => {
 	const calls: string[] = [];
-	const client = makeClient(calls);
+	const connector = makeConnector(calls);
 	const video = asVideo('https://cdn.example/a.mp4');
 	const terminal = await resolveViewable(
 		video,
-		client,
+		connector,
 		makeOptions({canShowVideos: false}),
 	);
 	t.deepEqual(terminal, {
@@ -182,7 +186,7 @@ test('a video that this computer cannot play is not asked for again', async t =>
 	});
 	const player = await resolveViewable(
 		video,
-		client,
+		connector,
 		makeOptions({hasPlayer: false}),
 	);
 	t.regex('error' in player ? player.error : '', /ffmpeg.*bob was not told/s);
@@ -190,12 +194,12 @@ test('a video that this computer cannot play is not asked for again', async t =>
 });
 
 test('view-once media without an address that works is asked for again', async t => {
-	const url = 'https://cdn.example/new.jpg';
+	const ref = 'https://cdn.example/new.jpg';
 	const latest: ViewOnceMessage = {
 		...viewOnce,
 		media: {
 			...viewOnce.media!,
-			image_versions2: {candidates: [{url, width: 10, height: 20}]},
+			photos: [{ref, width: 10, height: 20}],
 		},
 	};
 	const {media, ...withoutMedia} = viewOnce;
@@ -205,10 +209,10 @@ test('view-once media without an address that works is asked for again', async t
 		// eslint-disable-next-line no-await-in-loop -- one after the other
 		const result = await resolveViewable(
 			message,
-			makeClient(calls, {latest}),
+			makeConnector(calls, {latest}),
 			options,
 		);
-		t.like(result, {item: {kind: 'image', url, isEphemeral: true}});
+		t.like(result, {item: {kind: 'photo', file: {ref}, isEphemeral: true}});
 		t.deepEqual(calls, ['asked again', 'seen']);
 	}
 
@@ -217,7 +221,7 @@ test('view-once media without an address that works is asked for again', async t
 	const opened: ViewOnceMessage = {...withoutMedia, openCount: 1, isOver: true};
 	const result = await resolveViewable(
 		viewOnce,
-		makeClient(calls, {latest: opened}),
+		makeConnector(calls, {latest: opened}),
 		options,
 	);
 	t.like(result, {error: 'Already opened.', updated: {isOver: true}});
@@ -230,7 +234,7 @@ test('what turns out to be something else needs another yes', async t => {
 	const latest = asVideo('https://cdn.example/a.mp4');
 	const result = await resolveViewable(
 		withoutMedia,
-		makeClient(calls, {latest}),
+		makeConnector(calls, {latest}),
 		makeOptions(),
 	);
 	t.like(result, {
@@ -240,7 +244,7 @@ test('what turns out to be something else needs another yes', async t => {
 
 	const twice = await resolveViewable(
 		withoutMedia,
-		makeClient(calls, {latest: {...viewOnce, viewMode: 'replayable'}}),
+		makeConnector(calls, {latest: {...viewOnce, viewMode: 'replayable'}}),
 		makeOptions(),
 	);
 	t.like(twice, {
@@ -260,9 +264,12 @@ test("changing one's mind while it downloads tells nobody", async t => {
 			return item;
 		},
 	};
-	await t.throwsAsync(resolveViewable(viewOnce, makeClient(calls), options), {
-		name: 'AbortError',
-	});
+	await t.throwsAsync(
+		resolveViewable(viewOnce, makeConnector(calls), options),
+		{
+			name: 'AbortError',
+		},
+	);
 	t.deepEqual(calls, []);
 });
 
@@ -290,7 +297,10 @@ test('all of it is here, and can be shown, before the sender is told', async t =
 	const {port} = server.address() as AddressInfo;
 	const prepare = async (name: string, signal = new AbortController().signal) =>
 		prepareMedia(
-			{kind: 'image', url: `http://127.0.0.1:${port}/${name}`, title: ''},
+			{kind: 'photo', file: {ref: name}, title: ''},
+			startDownload(stopped =>
+				fetchMedia(`http://127.0.0.1:${port}/${name}`, stopped),
+			),
 			signal,
 		);
 

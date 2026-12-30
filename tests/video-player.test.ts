@@ -7,7 +7,7 @@ import {
 	getFfmpegArguments,
 	getVideoLayout,
 	makeProgressReader,
-} from '../source/utils/video-player.js';
+} from '../source/media/video-player.js';
 
 const area = {
 	row: 2,

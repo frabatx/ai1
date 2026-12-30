@@ -2,27 +2,23 @@
 
 import test from 'ava';
 import {getErrorText, isConnectionProblem} from '../source/utils/error-text.js';
-import {DeadConnectionError} from '../source/utils/connection-watchdog.js';
-import {describeDrop} from '../source/utils/live-connection.js';
-import {explainLostAnswer, isUncertain} from '../source/utils/photo-sender.js';
+import {DeadConnectionError} from '../source/connectors/instagram/connection-watchdog.js';
+import {describeDrop} from '../source/connectors/instagram/live-connection.js';
+import {explainLostAnswer} from '../source/connectors/instagram/photo-sender.js';
+import {isUncertain} from '../source/chat/send-problem.js';
 import {
 	ENTER,
 	ESCAPE,
 	delay,
-	makeClient,
+	makeConnector,
 	makeGate,
 	makeMessage,
 	makeNetworkError,
 	open,
-	setCompact,
 } from './_fake-chat.js';
 
-test.before(async () => {
-	await setCompact(true);
-});
-
 test('a problem of the network is told as such', t => {
-	const offline = /^No connection: this computer cannot find Instagram/;
+	const offline = /^No connection: is the network/;
 	t.regex(getErrorText(makeNetworkError()), offline);
 	t.true(isConnectionProblem(makeNetworkError()));
 
@@ -30,7 +26,7 @@ test('a problem of the network is told as such', t => {
 		code: 'ECONNRESET',
 	});
 	const failed = new TypeError('fetch failed', {cause: reset});
-	t.is(getErrorText(failed), 'The connection to Instagram was interrupted');
+	t.is(getErrorText(failed), 'The connection was interrupted');
 
 	// What is already explained stays as it is
 	for (const cause of [
@@ -50,82 +46,82 @@ test('a problem of the network is told as such', t => {
 });
 
 test('a chat opened without a connection loads when it is back', async t => {
-	const client = makeClient();
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
-	client.problem = makeNetworkError();
+	connector.problem = makeNetworkError();
 	await press(ENTER);
 	await waitFor('No connection: this chat will load on its own');
 	await press('wait for me');
 
-	client.problem = undefined;
+	connector.problem = undefined;
 	// The live connection notices before the next attempt would come
-	client.emit('realtimeStatus', 'disconnected');
+	connector.emit('status', 'disconnected');
 	await delay(100);
-	client.emit('realtimeStatus', 'connected');
+	connector.emit('status', 'connected');
 	await delay(5000);
 	await waitFor('hello from alice');
 	t.true(getFrame().includes('> wait for me'));
 	await press(ENTER);
 	await waitFor(/You +wait for me/);
-	t.true(client.names().includes('send alice wait for me'));
+	t.true(connector.names().includes('send alice wait for me'));
 });
 
 test('the list loads when the connection is back', async t => {
-	const client = makeClient();
-	client.problem = makeNetworkError();
-	const {waitFor, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	connector.problem = makeNetworkError();
+	const {waitFor, getFrame} = await open(t, connector);
 	await waitFor('No connection: the chats will load on their own');
 
-	client.problem = undefined;
+	connector.problem = undefined;
 	await delay(5000);
 	await waitFor('hello from alice');
 	t.false(getFrame().includes('No connection'));
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 });
 
 test('other problems are not tried again on their own', async t => {
-	const client = makeClient();
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
-	client.problem = new Error('login_required');
+	connector.problem = new Error('login_required');
 	await press(ENTER);
 	await waitFor('This chat could not be loaded: login_required');
-	client.problem = undefined;
+	connector.problem = undefined;
 	await delay(5500);
 	t.true(getFrame().includes('This chat could not be loaded'));
 });
 
 test('the live connection is tried again even if the list is there', async t => {
-	const client = makeClient();
-	client.isRealtimeLost = true;
-	client.realtimeStatus = 'error';
-	const {waitFor} = await open(t, client);
+	const connector = makeConnector();
+	connector.isConnectionLost = true;
+	connector.status = 'error';
+	const {waitFor} = await open(t, connector);
 	await waitFor('hello from alice');
 	await delay(5300);
-	t.deepEqual(client.names(), ['retry']);
+	t.deepEqual(connector.names(), ['reconnect']);
 
 	// From here on it tries again on its own
-	client.isRealtimeLost = false;
-	client.setRealtimeStatus('connecting');
+	connector.isConnectionLost = false;
+	connector.setStatus('connecting');
 	await delay(5300);
-	t.deepEqual(client.names(), ['retry']);
+	t.deepEqual(connector.names(), ['reconnect']);
 });
 
 test('an attempt stops when the reason is another, and says so', async t => {
-	const client = makeClient();
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
-	client.problem = makeNetworkError();
+	connector.problem = makeNetworkError();
 	await press(ENTER);
 	await waitFor('No connection: this chat will load on its own');
-	client.problem = new Error('login_required');
+	connector.problem = new Error('login_required');
 	await delay(5000);
 	await waitFor('This chat could not be loaded: login_required');
 	await waitFor('Press Esc and open it again');
 
 	// The others have nothing to do with it
-	client.problem = undefined;
+	connector.problem = undefined;
 	await press(ESCAPE);
 	t.false(getFrame().includes('login_required'));
 	await press('j', ENTER);
@@ -134,50 +130,50 @@ test('an attempt stops when the reason is another, and says so', async t => {
 });
 
 test('two attempts never wait for an answer together', async t => {
-	const client = makeClient();
-	const {waitFor, press} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
-	client.problem = makeNetworkError();
+	connector.problem = makeNetworkError();
 	await press(ENTER);
 	await waitFor('No connection: this chat will load on its own');
 
-	client.problem = undefined;
+	connector.problem = undefined;
 	const {gate, open: answer} = makeGate();
-	client.delays['alice'] = gate;
-	const before = client.messageRequests;
+	connector.delays['alice'] = gate;
+	const before = connector.messageRequests;
 	await delay(5200);
-	t.is(client.messageRequests, before + 1);
-	client.setRealtimeStatus('connecting');
+	t.is(connector.messageRequests, before + 1);
+	connector.setStatus('connecting');
 	await delay(5300);
-	t.is(client.messageRequests, before + 1);
+	t.is(connector.messageRequests, before + 1);
 	answer();
 	await waitFor('hello from alice');
 });
 
 test('why the live connection dropped is told once', async t => {
-	const client = makeClient();
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
-	client.setRealtimeStatus('disconnected', 'The computer was asleep');
+	connector.setStatus('disconnected', 'The computer was asleep');
 	await waitFor('The computer was asleep');
-	client.setRealtimeStatus('disconnected', 'No connection: no VPN');
+	connector.setStatus('disconnected', 'No connection: no VPN');
 	await waitFor('No connection: no VPN');
 	await press('u');
 	await waitFor('Marked as read');
 	for (const reason of ['No connection: no VPN', 'The computer was asleep']) {
-		client.setRealtimeStatus('connecting');
-		client.setRealtimeStatus('disconnected', reason);
+		connector.setStatus('connecting');
+		connector.setStatus('disconnected', reason);
 	}
 
 	await delay(100);
 	t.true(getFrame().includes('Marked as read'));
-	client.setRealtimeStatus('connected');
+	connector.setStatus('connected');
 	await waitFor('Connected again');
 });
 
 test('the reasons are in words, whatever the library gives', t => {
 	const reset = Object.assign(new Error('x'), {code: 'ECONNRESET'});
-	t.is(describeDrop(reset), 'The connection to Instagram was interrupted');
+	t.is(describeDrop(reset), 'The connection was interrupted');
 	t.regex(describeDrop(makeNetworkError()), /^No connection/);
 	t.is(
 		describeDrop(new DeadConnectionError('The computer was asleep')),
@@ -194,46 +190,46 @@ test('the reasons are in words, whatever the library gives', t => {
 		/^Blocked/,
 	);
 	for (const reason of ['Pipeline finished', undefined, new Error('bob')]) {
-		t.is(describeDrop(reason), 'The connection to Instagram was interrupted');
+		t.is(describeDrop(reason), 'The connection was interrupted');
 	}
 });
 
 test('a chat that did not load says so also if something arrives', async t => {
-	const client = makeClient();
-	const {waitFor, press} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
 	const {gate, open: answer} = makeGate();
-	client.delays['alice'] = gate;
+	connector.delays['alice'] = gate;
 	await press(ENTER);
 	await waitFor('Loading messages');
-	client.emit('message', makeMessage('alice', 'news'));
+	connector.emit('message', makeMessage('alice', 'news'));
 	await waitFor('news');
-	client.problem = new Error('login_required');
+	connector.problem = new Error('login_required');
 	answer();
 	await waitFor('This chat could not be loaded: login_required');
 	await waitFor('news');
-	t.deepEqual(client.names(), []);
+	t.deepEqual(connector.names(), []);
 });
 
 test('an attempt for another chat has nothing to do with this one', async t => {
-	const client = makeClient();
-	const {waitFor, press, getFrame} = await open(t, client);
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
-	client.problem = makeNetworkError();
+	connector.problem = makeNetworkError();
 	await press(ENTER);
 	await waitFor('No connection: this chat will load on its own');
 	const {gate, open: answer} = makeGate();
-	client.delays['alice'] = gate;
-	const before = client.messageRequests;
+	connector.delays['alice'] = gate;
+	const before = connector.messageRequests;
 	await delay(5200);
-	t.is(client.messageRequests, before + 1);
+	t.is(connector.messageRequests, before + 1);
 
 	await press(ESCAPE, 'j', ENTER);
 	await waitFor(/^bob [^]*No connection: this chat will load on its own/);
-	client.problem = new Error('login_required');
+	connector.problem = new Error('login_required');
 	answer();
 	await delay(100);
-	client.problem = undefined;
+	connector.problem = undefined;
 	t.false(getFrame().includes('login_required'));
 	await delay(5000);
 	await waitFor('hello from bob');

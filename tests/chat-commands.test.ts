@@ -1,97 +1,110 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import {Buffer} from 'node:buffer';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import test from 'ava';
-import {
-	chatCommands,
-	parseAndDispatchChatCommand,
-	type ChatCommandContext,
-} from '../source/utils/chat-commands.js';
-import {mockClient} from '../source/mocks/mock-client.js';
-import type {ChatState} from '../source/types/instagram.js';
+import {Jimp} from 'jimp';
+import type {ChatCommandContext} from '../source/chat/chat-commands.js';
+import type {ChatState} from '../source/chat/types.js';
+import {FakeConnector, makeMessage, makeThread} from './_fake-chat.js';
+import {dataDir} from './_temporary-home.js';
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+const {chatCommands, parseAndDispatchChatCommand} =
+	await import('../source/chat/chat-commands.js');
 
-const mockThread = {
-	id: 'thread_1',
-	title: 'Test Thread',
-	users: [],
-	lastActivity: new Date(),
-	unread: false,
-};
+const thread = makeThread('alice');
 
-function makeContext(overrides?: Partial<ChatState>): ChatCommandContext {
-	return {
-		client: mockClient,
+function makeContext(changes: Partial<ChatState> = {}) {
+	const connector = new FakeConnector();
+	const context: ChatCommandContext = {
+		connector,
 		chatState: {
 			messages: [],
-			currentThread: mockThread,
+			currentThread: thread,
 			isSelectionMode: false,
 			selectedMessageId: undefined,
-			threads: [mockThread],
+			threads: [thread],
 			loading: false,
-			...overrides,
+			...changes,
 		},
 		setChatState() {},
-		height: 24,
-		scrollViewRef: {current: undefined},
 	};
+	return {connector, context};
 }
 
-// ── :upload command ───────────────────────────────────────────────────────────
+const directory = path.join(dataDir, 'to-send');
 
-const uploadHandler = chatCommands['upload']!.handler;
-
-test(':upload with plain path (no spaces) uploads image', async t => {
-	const result = await uploadHandler(['Desktop/photo.jpg'], makeContext());
-	t.is(result, 'Image uploaded: Desktop/photo.jpg');
+test.before(async () => {
+	await fs.mkdir(directory, {recursive: true});
+	const photo: Uint8Array = await new Jimp({
+		width: 40,
+		height: 30,
+		color: 0xff_00_00_ff,
+	}).getBuffer('image/png');
+	await fs.writeFile(path.join(directory, 'my photo.png'), photo);
+	await fs.writeFile(path.join(directory, 'clip.mp4'), Buffer.from('video'));
 });
 
-test(':upload with spaced path uploads image', async t => {
-	// Simulates: ":upload Desktop/test 1.png"
-	// The command parser splits on whitespace, so arguments_ = ['Desktop/test', '1.png']
-	const result = await uploadHandler(['Desktop/test', '1.png'], makeContext());
-	t.is(result, 'Image uploaded: Desktop/test 1.png');
+// ── :upload and :download ─────────────────────────────────────────────────────
+
+test(':upload sends a photo however its path is written', async t => {
+	const photo = path.join(directory, 'my photo.png');
+	// Autocomplete adds a "#", and what is typed is split at the spaces
+	for (const typed of [photo, `"${photo}"`, `'${photo}'`, `#${photo}`]) {
+		const {connector, context} = makeContext();
+		// eslint-disable-next-line no-await-in-loop
+		const result = await chatCommands['upload']!.handler(
+			typed.split(' '),
+			context,
+		);
+		t.is(result, `Image uploaded: ${photo}`);
+		t.deepEqual(connector.names(), ['photo alice 40x30 keep']);
+	}
 });
 
-test(':upload with double-quoted path strips quotes and uploads', async t => {
-	const result = await uploadHandler(['"Desktop/my photo.jpg"'], makeContext());
-	t.is(result, 'Image uploaded: Desktop/my photo.jpg');
-});
-
-test(':upload with single-quoted path strips quotes and uploads', async t => {
-	const result = await uploadHandler(["'Desktop/my photo.jpg'"], makeContext());
-	t.is(result, 'Image uploaded: Desktop/my photo.jpg');
-});
-
-test(':upload with #-prefixed path strips hash and uploads', async t => {
-	// Autocomplete inserts a '#' prefix
-	const result = await uploadHandler(['#Desktop/photo.png'], makeContext());
-	t.is(result, 'Image uploaded: Desktop/photo.png');
-});
-
-test(':upload with video extension uploads video', async t => {
-	const result = await uploadHandler(['Desktop/clip.mp4'], makeContext());
-	t.is(result, 'Video uploaded: Desktop/clip.mp4');
-});
-
-test(':upload with unsupported extension returns error', async t => {
-	const result = await uploadHandler(['Desktop/document.pdf'], makeContext());
-	t.deepEqual(result, {
+test(':upload sends a video, and nothing else', async t => {
+	const {connector, context} = makeContext();
+	const upload = async (...typed: string[]) =>
+		chatCommands['upload']!.handler(typed, context);
+	const video = path.join(directory, 'clip.mp4');
+	t.is(await upload(video), `Video uploaded: ${video}`);
+	t.deepEqual(await upload('document.pdf'), {
 		notDone: 'Unsupported file type. Please upload an image or video.',
 	});
+	t.is(await upload(), 'Usage: :upload <path-to-file>');
+	await t.throwsAsync(upload(path.join(directory, 'missing.mp4')));
+	t.deepEqual(connector.names(), ['video alice 5']);
 });
 
-test(':upload with no arguments returns usage hint', async t => {
-	const result = await uploadHandler([], makeContext());
-	t.is(result, 'Usage: :upload <path-to-file>');
-});
+test(':download never writes over a file', async t => {
+	const message = {
+		...makeMessage('alice', ''),
+		id: '../../away',
+		itemType: 'media' as const,
+		media: {
+			id: 'm',
+			kind: 'photo' as const,
+			photos: [{ref: 'picture', width: 1, height: 1}],
+			videos: [],
+		},
+	};
+	const {context} = makeContext({
+		messages: [message],
+		selectedMessageId: message.id,
+	});
+	const download = async (...typed: string[]) =>
+		chatCommands['download']!.handler(typed, context);
 
-test(':upload without active thread returns undefined', async t => {
-	const result = await uploadHandler(
-		['photo.jpg'],
-		makeContext({currentThread: undefined}),
-	);
-	t.is(result, undefined);
+	// Whatever its id is, it stays in the folder
+	const saved = path.join(dataDir, 'downloads/media_______away.jpg');
+	t.is(await download(), `Saved in ${saved}`);
+	const {size} = await fs.stat(saved);
+	t.true(size > 0);
+	const other = path.join(directory, 'mine.jpg');
+	await fs.writeFile(other, 'mine');
+	t.is(await download(other), `Already there: ${other}`);
+	t.is(await fs.readFile(other, 'utf8'), 'mine');
 });
 
 // ── :settings command ─────────────────────────────────────────────────────────
@@ -99,7 +112,7 @@ test(':upload without active thread returns undefined', async t => {
 test('both :settings and /settings open the settings', async t => {
 	let opened = 0;
 	const context: ChatCommandContext = {
-		...makeContext(),
+		...makeContext().context,
 		onOpenSettings() {
 			opened++;
 		},
@@ -117,8 +130,8 @@ test('both :settings and /settings open the settings', async t => {
 // ── Requests and mistakes ─────────────────────────────────────────────────────
 
 test('commands that would answer a request are refused until it is accepted', async t => {
-	const context = makeContext({
-		currentThread: {...mockThread, isRequest: true},
+	const {connector, context} = makeContext({
+		currentThread: {...thread, isRequest: true},
 	});
 	for (const command of [':upload a.png', ':react', ':unsend', ':reply hi']) {
 		// eslint-disable-next-line no-await-in-loop
@@ -129,12 +142,16 @@ test('commands that would answer a request are refused until it is accepted', as
 
 	const view = await parseAndDispatchChatCommand(':view', context);
 	t.true(view.isDone);
+	t.deepEqual(connector.names(), []);
 });
 
 test('what is not done says so, to give the text back', async t => {
 	for (const command of [':replu hello', ':reply hello', ':constructor']) {
 		// eslint-disable-next-line no-await-in-loop
-		const result = await parseAndDispatchChatCommand(command, makeContext());
+		const result = await parseAndDispatchChatCommand(
+			command,
+			makeContext().context,
+		);
 		t.like(result, {isCommand: true, isDone: false});
 	}
 });

@@ -6,19 +6,14 @@ import {
 	ESCAPE,
 	TAB,
 	delay,
-	setCompact,
+	openAlice,
 	setVimKeys,
 } from './_fake-chat.js';
-import {openChat, testKeys} from './_vim-keys.js';
-
-test.before(async () => {
-	await setCompact(true);
-});
 
 test.serial(
 	'Tab, j, k and i always move between text and messages',
 	async t => {
-		const {waitFor, press} = await openChat(t);
+		const {waitFor, press} = await openAlice(t);
 		await waitFor(/Tab messages .* Esc inbox/);
 		await press(TAB);
 		await waitFor(/j\/k move .* Esc write/);
@@ -36,7 +31,7 @@ test.serial(
 	'with vim keys Esc goes to the messages, then to the list',
 	async t => {
 		await setVimKeys(true);
-		const {client, waitFor, press, getFrame} = await openChat(t);
+		const {connector, waitFor, press, getFrame} = await openAlice(t);
 		await waitFor(/Esc messages/);
 		await press('to finish', ESCAPE);
 		await waitFor(/j\/k move .* i write .* Esc inbox/);
@@ -50,13 +45,13 @@ test.serial(
 		t.false(getFrame().includes('↪'));
 		await press(ESCAPE, 'j', 'i', '!');
 		await waitFor('> to finish!');
-		t.deepEqual(client.names(), []);
+		t.deepEqual(connector.names(), []);
 
 		await press(ESCAPE, ESCAPE);
 		await waitFor(/alice +Draft {2}to finish!/);
 
 		// Nothing to choose from: straight to the list
-		client.messages['bob'] = [];
+		connector.messages['bob'] = [];
 		await press('j', ENTER);
 		await waitFor('No messages here yet');
 		await press(ESCAPE);
@@ -64,4 +59,56 @@ test.serial(
 	},
 );
 
-testKeys(test, true);
+test.serial(`a key right after Esc is not typed, nor sent`, async t => {
+	await setVimKeys(true);
+	const {connector, waitFor, press, getFrame} = await openAlice(t);
+	await press('not finished', `${ESCAPE}${ENTER}`);
+	await waitFor(/i write/);
+	await press('i', '!');
+	await waitFor('not finished!');
+
+	// They arrive as one: up by one message
+	await press(`${ESCAPE}k`, 'r');
+	await waitFor('↪ alice: two');
+	t.true(getFrame().includes('not finished!'));
+	await press(ESCAPE, `${ESCAPE}G`, 'r');
+	await waitFor('↪ alice: three');
+	await press(ESCAPE);
+
+	// The suggestions are closed first
+	await press('\u0015', ':re', `${ESCAPE}k`);
+	await waitFor('> :re');
+	await press(ENTER);
+	await delay(100);
+	t.deepEqual(connector.names(), []);
+
+	await press(ESCAPE, `${ESCAPE}j`);
+	await waitFor('hello from bob');
+});
+
+test.serial(`Esc and then any key work together`, async t => {
+	await setVimKeys(true);
+	const {waitFor, press, getFrame} = await openAlice(t);
+	await press('text', `${ESCAPE}r`);
+	await waitFor('↪ alice: three');
+	await press(ESCAPE);
+	t.false(getFrame().includes('↪'));
+	await press(`${ESCAPE}i`, '!');
+	await waitFor('text!');
+
+	// Also the keys that Ink does not tell apart
+	await press('\u0015', `${ESCAPE}:`);
+	await waitFor('> :');
+});
+
+test.serial(`without vim keys nothing leaves either`, async t => {
+	await setVimKeys(false);
+	const {connector, waitFor, press, getFrame} = await openAlice(t);
+	await press('not finished', `${ESCAPE}${ENTER}`);
+	await delay(100);
+	t.true(getFrame().includes('not finished'));
+	await press(TAB, 'k', `${ESCAPE}r`);
+	t.false(getFrame().includes('↪'));
+	await waitFor('not finished');
+	t.deepEqual(connector.names(), []);
+});

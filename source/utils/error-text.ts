@@ -1,4 +1,4 @@
-// The computer does not find the way to Instagram
+// The computer does not find the way to the service
 const OFFLINE_CODES = [
 	'ENOTFOUND',
 	'EAI_AGAIN',
@@ -20,9 +20,8 @@ const INTERRUPTED_CODES = [
 	'UND_ERR_SOCKET',
 ];
 
-const offlineMessage =
-	'No connection: this computer cannot find Instagram. Is the network or the VPN down?';
-export const interruptedMessage = 'The connection to Instagram was interrupted';
+const offlineMessage = 'No connection: is the network or the VPN down?';
+export const interruptedMessage = 'The connection was interrupted';
 
 /** Whether an error only repeats the one inside it: the others have a reason */
 const isWrapper = ({name, message}: Error): boolean =>
@@ -40,7 +39,7 @@ function getNetworkCode(error: unknown): string | undefined {
 	);
 }
 
-/** Whether something failed because the network did, not because of Instagram. */
+/** Whether something failed because the network did, not because of the service. */
 export const isConnectionProblem = (error: unknown): boolean =>
 	getNetworkCode(error) !== undefined;
 
@@ -56,3 +55,21 @@ export function getErrorText(error: unknown): string {
 }
 
 export const notLoadedMessage = 'Not sent: this chat is not loaded yet.';
+
+/** `IgResponseError 400`, without the message: it can say who and what. */
+export function describeError(error: unknown): string {
+	if (!(error instanceof Error)) return typeof error;
+
+	const {code, status, response} = error as {
+		code?: unknown;
+		status?: unknown;
+		response?: {statusCode?: unknown};
+	};
+	return [error.name, code, status ?? response?.statusCode]
+		.filter(
+			part =>
+				typeof part === 'number' ||
+				(typeof part === 'string' && /^\w{1,40}$/.test(part)),
+		)
+		.join(' ');
+}

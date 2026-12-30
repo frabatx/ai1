@@ -5,13 +5,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'ava';
-import type {InstagramClient} from '../source/client.js';
+import type {Photo} from '../source/media/photo.js';
 import {normalizeDroppedPath} from '../source/utils/path-utils.js';
 import {
 	hasPhotoPath,
 	onePhotoMessage,
 	preprocessMessage,
-} from '../source/utils/preprocess.js';
+} from '../source/chat/preprocess.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -24,7 +24,7 @@ const pngBytes = Buffer.from(
 let directory = '';
 
 test.before(async () => {
-	directory = await fs.mkdtemp(path.join(os.tmpdir(), 'instagram-cli-dnd-'));
+	directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ai1-drop-'));
 	await fs.writeFile(path.join(directory, 'notes.txt'), 'plain');
 	await fs.writeFile(path.join(directory, 'drop test.txt'), 'spaced');
 	await fs.writeFile(path.join(directory, "it's here.txt"), 'single');
@@ -36,14 +36,17 @@ test.after.always(async () => {
 	await fs.rm(directory, {recursive: true, force: true});
 });
 
-function makeClient() {
+function makeConnector() {
 	const photos: string[] = [];
-	const client = {
-		async sendPhoto(_threadId: string, filePath: string) {
-			photos.push(filePath);
+	return {
+		photos,
+		connector: {
+			async sendPhoto(_threadId: string, {width, height}: Photo) {
+				photos.push(`${width}x${height}`);
+				return 'sent';
+			},
 		},
-	} as unknown as InstagramClient;
-	return {client, photos};
+	};
 }
 
 // Mirrors how Ghostty / Terminal.app insert a dropped file.
@@ -155,10 +158,10 @@ test('backslashes inside quotes are taken literally', async t => {
 // ── preprocessMessage ────────────────────────────────────────────────────────
 
 test('a text that goes with its own photo sends no other', async t => {
-	const {client, photos} = makeClient();
+	const {connector, photos} = makeConnector();
 	const text = `look #"${path.join(directory, 'photo one.png')}"`;
 	await t.throwsAsync(
-		preprocessMessage(text, {client, threadId: 'thread', hasPhoto: true}),
+		preprocessMessage(text, {connector, threadId: 'thread', hasPhoto: true}),
 		{message: onePhotoMessage},
 	);
 	t.deepEqual(photos, []);
@@ -171,29 +174,29 @@ test('a text that goes with its own photo sends no other', async t => {
 });
 
 test('dropped image path is uploaded and removed from the message', async t => {
-	const {client, photos} = makeClient();
+	const {connector, photos} = makeConnector();
 	const result = await preprocessMessage(dropped('photo one.png'), {
-		client,
+		connector,
 		threadId: 'thread_1',
 	});
-	t.deepEqual(photos, [`${directory}/photo one.png`]);
+	t.deepEqual(photos, ['1x1']);
 	t.is(result, '');
 });
 
 test('single-quoted dropped image is uploaded and removed from the message', async t => {
-	const {client, photos} = makeClient();
+	const {connector, photos} = makeConnector();
 	const result = await preprocessMessage(quoted('photo one.png'), {
-		client,
+		connector,
 		threadId: 'thread_1',
 	});
-	t.deepEqual(photos, [`${directory}/photo one.png`]);
+	t.deepEqual(photos, ['1x1']);
 	t.is(result, '');
 });
 
 test('dropped text file path is embedded via the #path pipeline', async t => {
-	const {client, photos} = makeClient();
+	const {connector, photos} = makeConnector();
 	const result = await preprocessMessage(dropped('drop test.txt'), {
-		client,
+		connector,
 		threadId: 'thread_1',
 	});
 	t.deepEqual(photos, []);
@@ -201,18 +204,18 @@ test('dropped text file path is embedded via the #path pipeline', async t => {
 });
 
 test("dropped path with a double quote is embedded via #'path'", async t => {
-	const {client} = makeClient();
+	const {connector} = makeConnector();
 	const result = await preprocessMessage(dropped('say "hi".txt'), {
-		client,
+		connector,
 		threadId: 'thread_1',
 	});
 	t.is(result, `#'${directory}/say "hi".txt'\n--- say "hi".txt ---\ndouble`);
 });
 
 test('existing #"path" syntax still embeds text files', async t => {
-	const {client} = makeClient();
+	const {connector} = makeConnector();
 	const result = await preprocessMessage(`see #"${directory}/drop test.txt"`, {
-		client,
+		connector,
 		threadId: 'thread_1',
 	});
 	t.is(
@@ -222,10 +225,10 @@ test('existing #"path" syntax still embeds text files', async t => {
 });
 
 test('path inside normal text is not embedded', async t => {
-	const {client, photos} = makeClient();
+	const {connector, photos} = makeConnector();
 	const text = `check ${directory}/notes.txt`;
 	const result = await preprocessMessage(text, {
-		client,
+		connector,
 		threadId: 'thread_1',
 	});
 	t.deepEqual(photos, []);
@@ -233,14 +236,14 @@ test('path inside normal text is not embedded', async t => {
 });
 
 test('a photo that cannot be uploaded does not become a message', async t => {
-	const client = {
-		async sendPhoto() {
+	const connector = {
+		async sendPhoto(): Promise<string> {
 			throw new Error('No connection');
 		},
-	} as unknown as InstagramClient;
+	};
 	await t.throwsAsync(
 		preprocessMessage(`look #"${directory}/photo one.png"`, {
-			client,
+			connector,
 			threadId: 't',
 		}),
 		{message: 'No connection'},
@@ -249,10 +252,10 @@ test('a photo that cannot be uploaded does not become a message', async t => {
 
 test('what is left to send is known after each photo', async t => {
 	const left: string[] = [];
-	const {client} = makeClient();
+	const {connector} = makeConnector();
 	const photo = `#"${directory}/photo one.png"`;
 	await preprocessMessage(`${photo} and ${photo} done`, {
-		client,
+		connector,
 		threadId: 't',
 		onPhotoSent(rest) {
 			left.push(rest);

@@ -1,29 +1,36 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import {Buffer} from 'node:buffer';
 import {EventEmitter} from 'node:events';
 import {stripVTControlCharacters} from 'node:util';
 import React from 'react';
 import type {ExecutionContext} from 'ava';
 import {render} from 'ink-testing-library';
-import type {InstagramClient} from '../source/client.js';
-import type {Message, Thread} from '../source/types/instagram.js';
-import type {ClipboardContent} from '../source/utils/clipboard.js';
-import type {Photo} from '../source/utils/photo.js';
-import type {startPlayback} from '../source/utils/video-player.js';
+import type {
+	ConnectionStatus,
+	Connector,
+	ConnectorEvents,
+} from '../source/chat/connector.js';
+import type {
+	MediaFile,
+	Message,
+	Thread,
+	ViewOnceMessage,
+} from '../source/chat/types.js';
+import type {ClipboardContent} from '../source/media/clipboard.js';
+import {startDownload} from '../source/media/media-download.js';
+import type {Photo, PhotoView} from '../source/media/photo.js';
+import type {startPlayback} from '../source/media/video-player.js';
 // eslint-disable-next-line import-x/no-unassigned-import -- it changes the environment
 import './_temporary-home.js';
 
 const {default: ChatView} = await import('../source/ui/views/chat-view.js');
-const {ClientContext} = await import('../source/ui/context/client-context.js');
+const {ConnectorContext} =
+	await import('../source/ui/context/connector-context.js');
 const {MouseProvider} = await import('../source/ui/context/mouse-context.js');
 const {ConfigManager} = await import('../source/config.js');
 
-// The chat screen with a made-up Instagram behind it
-
-/** The layout is one for the whole app: a test file uses only one of them */
-export const setCompact = async (isCompact: boolean) => {
-	await ConfigManager.getInstance().set('chat.compact', isCompact);
-};
+// The chat screen with a made-up service behind it
 
 export const setVimKeys = async (vimKeys: boolean) => {
 	await ConfigManager.getInstance().set('chat.vimKeys', vimKeys);
@@ -66,7 +73,7 @@ export const makeMessage = (
 	username: isOutgoing ? 'me' : threadId,
 });
 
-/** A like: Instagram tells it like this, and only the list shows it */
+/** A like: only the list shows it */
 export const makeLike = (threadId: string, name = 'like'): Message => ({
 	id: `${threadId}:${name}`,
 	threadId,
@@ -105,7 +112,7 @@ export const makeThread = (
 ): Thread => ({
 	id,
 	title: id,
-	users: [{pk: id, username: id, fullName: id, isVerified: false}],
+	users: [{id, username: id, fullName: id}],
 	lastMessage: makeMessage(id, `hello from ${id}`),
 	lastActivity: new Date(clock),
 	unread: true,
@@ -118,10 +125,20 @@ type Sound = Parameters<typeof startPlayback>[0] & {isStopped: boolean};
 
 type Call = [name: string, ...arguments_: string[]];
 
-// eslint-disable-next-line unicorn/prefer-event-target
-export class FakeClient extends EventEmitter {
+export class FakeConnector
+	// eslint-disable-next-line unicorn/prefer-event-target
+	extends EventEmitter<ConnectorEvents>
+	implements Connector
+{
+	readonly folders = [
+		{id: 'primary', label: 'Primary'},
+		{id: 'general', label: 'General'},
+		{id: 'requests', label: 'Requests', isRequests: true},
+	];
+
+	readonly settings = [];
 	calls: Call[] = [];
-	folders: Record<string, Thread[]> = {primary: [], general: [], requests: []};
+	threads: Record<string, Thread[]> = {primary: [], general: [], requests: []};
 	messages: Record<string, Message[]> = {};
 	/** Chats whose messages come only when this is resolved */
 	delays: Record<string, Promise<void>> = {};
@@ -137,8 +154,8 @@ export class FakeClient extends EventEmitter {
 	/** What the others did last in a chat without writing */
 	activities: Record<string, Message> = {};
 	/** The live connection could not be opened: the app has to try again */
-	isRealtimeLost = false;
-	realtimeStatus = 'connected';
+	isConnectionLost = false;
+	status: ConnectionStatus = 'connected';
 	/** Why nothing can be loaded or marked */
 	problem: Error | undefined;
 	/** In milliseconds */
@@ -186,38 +203,42 @@ export class FakeClient extends EventEmitter {
 		return undefined;
 	}
 
-	getRealtimeStatus() {
-		return this.realtimeStatus;
+	getStatus() {
+		return this.status;
 	}
 
-	hasLostRealtime() {
-		return this.isRealtimeLost;
+	isLost() {
+		return this.isConnectionLost;
 	}
 
-	setRealtimeStatus(status: string, reason?: string) {
-		this.realtimeStatus = status;
-		this.emit('realtimeStatus', status, reason);
+	setStatus(status: ConnectionStatus, reason?: string) {
+		this.status = status;
+		this.emit('status', status, reason);
+	}
+
+	get name() {
+		return 'the service';
 	}
 
 	getUsername() {
 		return 'me';
 	}
 
-	getRequestUsage() {
-		return {lastHour: 0, background: 0, total: 0};
+	getReport() {
+		return [{text: 'All is well'}];
 	}
 
 	async runInBackground<T>(work: () => Promise<T>) {
 		return work();
 	}
 
-	async retryRealtime() {
-		this.calls.push(['retry']);
+	async reconnect() {
+		this.calls.push(['reconnect']);
 	}
 
-	async getThreads(_loadMore: boolean, folder: string) {
+	async getThreads(folder: string) {
 		// As it was when it was asked
-		const threads = this.folders[folder]!;
+		const threads = this.threads[folder]!;
 		await this.listDelay;
 		if (this.problem) throw this.problem;
 		return {threads, hasMore: false};
@@ -239,85 +260,115 @@ export class FakeClient extends EventEmitter {
 		};
 	}
 
-	async searchThreadByUsername() {
-		return this.found.map(thread => ({thread, score: 1}));
+	async searchPeople() {
+		return this.found;
 	}
 
-	async searchThreadsByTitle(query: string) {
+	async searchThreads(query: string) {
 		this.calls.push(['search', query]);
 		await delay(200);
-		return this.found.map(thread => ({thread, score: 1}));
+		return this.found;
 	}
 
-	async markThreadAsSeen(threadId: string, itemId: string) {
-		this.calls.push(['seen', threadId, itemId]);
+	async openPerson(personId: string) {
+		this.calls.push(['person', personId]);
+		return makeThread(personId, {unread: false});
+	}
+
+	async markAsSeen(threadId: string, messageId: string) {
+		this.calls.push(['seen', threadId, messageId]);
 		await (this.seenDelays[threadId] ?? this.seenDelay);
 		if (this.problem) throw this.problem;
 	}
 
-	async markThreadAsUnread(threadId: string) {
+	async markAsUnread(threadId: string) {
 		if (this.problem) throw this.problem;
 		this.calls.push(['unread', threadId]);
 		await this.unreadDelay;
 	}
 
-	async markItemAsSeen(threadId: string, itemId: string) {
-		await this.markThreadAsSeen(threadId, itemId);
-	}
-
-	async sendMessage(threadId: string, text: string) {
-		this.calls.push(['send', threadId, text]);
+	async sendText(threadId: string, text: string, replyTo?: Message) {
+		this.calls.push(
+			replyTo
+				? ['reply', threadId, text, replyTo.id]
+				: ['send', threadId, text],
+		);
 		await delay(100);
 		if (this.sendProblem) throw this.sendProblem;
 		return `sent:${text}`;
 	}
 
-	async sendReply(threadId: string, text: string, message: Message) {
-		this.calls.push(['reply', threadId, text, message.id]);
-		return `sent:${text}`;
+	async sendReaction(threadId: string, messageId: string, emoji: string) {
+		this.calls.push(['react', threadId, messageId, emoji]);
 	}
 
-	async sendReaction(threadId: string, itemId: string, emoji: string) {
-		this.calls.push(['react', threadId, itemId, emoji]);
-	}
-
-	async sendPhoto(threadId: string, photo: string | Photo, view?: string) {
-		const name =
-			typeof photo === 'string' ? photo : `${photo.width}x${photo.height}`;
-		this.calls.push(['photo', threadId, name, ...(view ? [view] : [])]);
+	async sendPhoto(threadId: string, photo: Photo, view: PhotoView) {
+		const name = `${photo.width}x${photo.height}`;
+		this.calls.push(['photo', threadId, name, view]);
 		await delay(this.photoTime);
 		if (this.sendProblem) throw this.sendProblem;
 		return `sent:${name}`;
+	}
+
+	async sendVideo(threadId: string, video: Uint8Array) {
+		this.calls.push(['video', threadId, String(video.length)]);
+		return 'sent:video';
+	}
+
+	async unsend(threadId: string, messageId: string) {
+		this.calls.push(['unsend', threadId, messageId]);
 	}
 
 	async acceptRequest(threadId: string) {
 		this.calls.push(['accept', threadId]);
 	}
 
-	async getMessage(threadId: string, itemId: string) {
-		this.calls.push(['again', threadId, itemId]);
+	async getMessage(threadId: string, messageId: string) {
+		this.calls.push(['again', threadId, messageId]);
 		await this.messageDelay;
-		return this.messages[threadId]?.find(({id}) => id === itemId);
+		return this.messages[threadId]?.find(({id}) => id === messageId);
 	}
 
-	async markViewOnceAsOpened(threadId: string, itemId: string) {
-		this.calls.push(['opened', threadId, itemId]);
+	async getPost() {
+		return undefined;
 	}
 
-	async shutdown() {
-		this.calls.push(['shutdown']);
+	async markAsOpened(threadId: string, messageId: string) {
+		this.calls.push(['opened', threadId, messageId]);
+	}
+
+	download({ref}: MediaFile) {
+		return startDownload(async function* () {
+			if (ref !== PICTURE) throw new Error('It is not there');
+			yield Buffer.from(ONE_DOT, 'base64');
+		});
+	}
+
+	getWebAddress({ref}: MediaFile) {
+		return `https://localhost:1/${ref}`;
+	}
+
+	async close() {
+		this.calls.push(['close']);
 	}
 }
 
-export const open = async (t: ExecutionContext, client: FakeClient) => {
+export const open = async (t: ExecutionContext, connector: FakeConnector) =>
+	openApp(t, connector, {
+		readClipboard: async () => connector.clipboard,
+		playVoice: connector.playVoice,
+	});
+
+export const openApp = async (
+	t: ExecutionContext,
+	connector: Connector,
+	properties: Parameters<typeof ChatView>[0] = {},
+) => {
 	const app = render(
 		<MouseProvider>
-			<ClientContext.Provider value={client as unknown as InstagramClient}>
-				<ChatView
-					readClipboard={async () => client.clipboard}
-					playVoice={client.playVoice}
-				/>
-			</ClientContext.Provider>
+			<ConnectorContext.Provider value={connector}>
+				<ChatView {...properties} />
+			</ConnectorContext.Provider>
 		</MouseProvider>,
 	);
 	t.teardown(() => {
@@ -362,16 +413,16 @@ export const open = async (t: ExecutionContext, client: FakeClient) => {
 	return {getFrame, waitFor, press, write, leave};
 };
 
-export const makeClient = () => {
-	const client = new FakeClient();
-	client.folders['primary'] = ['alice', 'bob', 'carol'].map(id =>
+export const makeConnector = () => {
+	const connector = new FakeConnector();
+	connector.threads['primary'] = ['alice', 'bob', 'carol'].map(id =>
 		makeThread(id),
 	);
-	for (const {id, lastMessage} of client.folders['primary']) {
-		client.messages[id] = [lastMessage!];
+	for (const {id, lastMessage} of connector.threads['primary']) {
+		connector.messages[id] = [lastMessage!];
 	}
 
-	return client;
+	return connector;
 };
 
 /** Eight seconds, louder and louder */
@@ -385,36 +436,50 @@ export const makeVoice = (threadId: string, name = 'voice'): Message => {
 		username,
 		isOutgoing: false,
 		itemType: 'voice',
-		audioUrl: `https://localhost:1/${name}.m4a`,
+		file: {ref: `${name}.m4a`},
 		durationMs: 8000,
 		waveform: Array.from({length: 80}, (_, index) => index / 80),
 	};
 };
 
-/** One dot: nothing has to be downloaded for real */
-const PICTURE =
-	'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+/** One dot, the only thing that can be downloaded */
+const PICTURE = 'picture';
+const ONE_DOT =
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-const makeViewOnce = (url: string) =>
-	({
-		...makeMessage('alice', ''),
-		id: 'secret',
-		itemType: 'view_once',
-		viewMode: 'once',
-		mediaKind: 'photo',
-		openCount: 0,
-		media: {
-			id: 'm',
-			media_type: 1,
-			image_versions2: {
-				candidates: [{url, width: 10, height: 10}],
-			},
-			original_width: 10,
-			original_height: 10,
-		},
-	}) as unknown as Message;
+const makeViewOnce = (ref: string): ViewOnceMessage => ({
+	...makeMessage('alice', ''),
+	id: 'secret',
+	itemType: 'view_once',
+	viewMode: 'once',
+	mediaKind: 'photo',
+	openCount: 0,
+	media: {
+		id: 'm',
+		kind: 'photo',
+		photos: [{ref, width: 10, height: 10}],
+		videos: [],
+	},
+});
 
 export const viewOnce = makeViewOnce(PICTURE);
 
 /** Its address no longer works */
-export const expiredViewOnce = makeViewOnce('https://localhost:1/a.jpg');
+export const expiredViewOnce = makeViewOnce('expired');
+
+/** The chat with alice, open, and with nothing of hers left to read */
+export const openAlice = async (t: ExecutionContext) => {
+	// Some of these take longer than AVA waits
+	t.timeout(60_000);
+	const connector = makeConnector();
+	connector.messages['alice'] = ['one', 'two', 'three'].map(text =>
+		makeMessage('alice', text),
+	);
+	const app = await open(t, connector);
+	await app.waitFor('hello from alice');
+	await app.press(ENTER);
+	await app.waitFor('three');
+	await connector.waitForCall('seen');
+	connector.calls = [];
+	return {connector, ...app};
+};

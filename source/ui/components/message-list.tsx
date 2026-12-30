@@ -1,19 +1,17 @@
 import React, {useMemo} from 'react';
-import {Box, Text} from 'ink';
-import Image from 'ink-picture';
-import type {Message, Thread} from '../../types/instagram.js';
-import {useImageProtocol} from '../hooks/use-image-protocol.js';
-import {useVoicePlayback} from '../hooks/use-voice-player.js';
+import {Box, Text, useWindowSize} from 'ink';
+import type {Message, Thread} from '../../chat/types.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
+import {isHiddenReel, isViewable} from '../../chat/viewable.js';
 import {
 	countReactions,
 	getMediaLabel,
 	getSeenMessageId,
 	getSenderName,
 	getThumbnail,
-} from '../../utils/message-display.js';
-import {truncateText} from '../../utils/text-utils.js';
-import {isHiddenReel, isViewable} from '../../utils/viewable.js';
+} from '../../chat/message-display.js';
+import {formatDay, formatTime, isSameDay} from '../../utils/dates.js';
+import {getColumnWidth, truncateText} from '../../utils/text-utils.js';
 import MediaPreview from './media-preview.js';
 import VoiceNote from './voice-note.js';
 
@@ -25,41 +23,39 @@ type MessageListProperties = {
 	readonly viewNumbers?: ReadonlyMap<string, number>;
 };
 
+// Below this width the space goes to the text
+const WIDE_COLUMNS = 70;
+// Messages of the same person this close show the name only once
+const SAME_GROUP_MS = 10 * 60_000;
+
+const isSameGroup = (message: Message, previous: Message | undefined) =>
+	previous !== undefined &&
+	getSenderName(previous) === getSenderName(message) &&
+	isSameDay(previous.timestamp, message.timestamp) &&
+	message.timestamp.getTime() - previous.timestamp.getTime() < SAME_GROUP_MS;
+
+/** Sender, message, reactions and time on the same row. */
 export default function MessageList({
 	messages,
 	currentThread,
 	selectedMessageId,
 	viewNumbers,
 }: MessageListProperties) {
-	const imageProtocol = useImageProtocol();
+	const {columns} = useWindowSize();
 	const settings = useMemo(() => getChatSettings(), []);
+	const isWide = columns >= WIDE_COLUMNS;
 	const seenMessageId = getSeenMessageId(messages, currentThread);
-	const hasVoiceBar = useVoicePlayback(Boolean);
 
-	const formatTime = (date: Date) => {
-		return date.toLocaleString('en-US', {
-			day: '2-digit',
-			month: '2-digit',
-			year: 'numeric',
-			hour12: false,
-			hour: '2-digit',
-			minute: '2-digit',
-		});
-	};
-
-	const renderViewHint = (message: Message) => {
-		const viewNumber = viewNumbers?.get(message.id);
-		if (viewNumber === undefined || !isViewable(message, settings)) return;
-		return (
-			<Text dimColor>
-				Use{' '}
-				<Text bold color="yellow">
-					:view {viewNumber}
-				</Text>{' '}
-				to {message.itemType === 'voice' ? 'play' : 'open'} it
-			</Text>
-		);
-	};
+	const renderMedia = (message: Message) => (
+		<MediaPreview
+			label={getMediaLabel(message)}
+			image={getThumbnail(message)}
+			viewNumber={
+				isViewable(message, settings) ? viewNumbers?.get(message.id) : undefined
+			}
+			size={isWide ? settings.previews : 'off'}
+		/>
+	);
 
 	const renderMessageContent = (message: Message) => {
 		switch (message.itemType) {
@@ -67,89 +63,26 @@ export default function MessageList({
 				return <Text>{message.text}</Text>;
 			}
 
-			case 'media': {
-				const image = getThumbnail(message);
-				if (message.media.media_type === 2 || settings.previews === 'off') {
-					break;
-				}
-
-				if (image && settings.previews === 'small') {
-					return (
-						<MediaPreview
-							label={getMediaLabel(message)}
-							image={image}
-							size="small"
-							footerRows={5}
-						/>
-					);
-				}
-
-				if (image) {
-					return (
-						<Box
-							borderStyle="round"
-							borderColor="cyan"
-							width={32}
-							height={17}
-							flexDirection="column"
-						>
-							<Image
-								src={image.url}
-								alt="Sent image"
-								objectFit="contain"
-								protocol={{full: imageProtocol}}
-								getVisibility={({
-									position,
-									terminalHeight,
-									defaultVisibility,
-								}) => {
-									const HEADER_ROWS = hasVoiceBar ? 2 : 1;
-									// Heuristic for input box + footer
-									const FOOTER_ROWS = 9;
-									if (position.row < HEADER_ROWS) {
-										return 'partial';
-									}
-
-									const visibleBottom = Math.max(
-										0,
-										terminalHeight - FOOTER_ROWS,
-									);
-									if (position.row + position.height > visibleBottom) {
-										return 'partial';
-									}
-
-									return defaultVisibility;
-								}}
-							/>
-						</Box>
-					);
-				}
-
-				break;
-			}
-
-			case 'media_share': {
-				if (isHiddenReel(message, settings)) {
-					return <Text dimColor>[Reel hidden]</Text>;
-				}
-
-				return (
-					<Text dimColor>
-						[Shared {message.shareKind ?? 'post'} by{' '}
-						<Text bold color="cyan">
-							@{message.mediaSharePost.user.username}
-						</Text>
-						]
-					</Text>
+			case 'share': {
+				return isHiddenReel(message, settings) ? (
+					<Text dimColor>Reel hidden</Text>
+				) : (
+					renderMedia(message)
 				);
 			}
 
+			case 'media':
 			case 'view_once': {
-				break;
+				return renderMedia(message);
 			}
 
 			case 'voice': {
-				return <VoiceNote message={message} />;
+				return (
+					<VoiceNote
+						message={message}
+						viewNumber={viewNumbers?.get(message.id)}
+					/>
+				);
 			}
 
 			case 'link': {
@@ -157,7 +90,7 @@ export default function MessageList({
 					<Text>
 						{message.link.text}
 						{!message.link.text.includes(message.link.url) && (
-							<Text color="gray"> ({message.link.url})</Text>
+							<Text dimColor> ({message.link.url})</Text>
 						)}
 					</Text>
 				);
@@ -167,77 +100,81 @@ export default function MessageList({
 				return <Text dimColor>{message.text}</Text>;
 			}
 		}
-
-		return <Text dimColor>[{getMediaLabel(message)}]</Text>;
 	};
 
-	if (messages.length === 0) {
-		return (
-			<Box flexGrow={1} justifyContent="center" alignItems="center">
-				<Text dimColor>
-					{currentThread
-						? 'No messages in this thread. Be the first to say hi!'
-						: 'Select a thread to view messages'}
-				</Text>
-			</Box>
-		);
-	}
+	const senderWidth = getColumnWidth(
+		messages.map(message => getSenderName(message)),
+		isWide ? 18 : 10,
+	);
 
+	// The messages are the direct children: ScrollView finds them by index
 	return (
-		<Box flexShrink={0} flexDirection="column" flexGrow={1} paddingX={1}>
-			{messages.map(message => {
+		<Box flexShrink={0} flexDirection="column" width="100%">
+			{messages.map((message, index) => {
+				const previous = messages[index - 1];
+				const isNewDay =
+					!previous || !isSameDay(previous.timestamp, message.timestamp);
 				const isSelected = message.id === selectedMessageId;
+
 				const reactionCounts = countReactions(message);
 
 				return (
-					<Box
-						key={message.id}
-						flexDirection="column"
-						flexShrink={0}
-						marginBottom={1}
-						borderStyle={isSelected ? 'round' : undefined}
-						borderColor={isSelected ? 'yellow' : undefined}
-						paddingX={isSelected ? 1 : 0}
-					>
-						<Box justifyContent="space-between">
-							<Text bold color={message.isOutgoing ? 'cyan' : 'greenBright'}>
-								{getSenderName(message)}
-							</Text>
-							<Text dimColor>
-								{message.delivery === 'sending'
-									? 'Sending...'
-									: `${message.id === seenMessageId ? 'Seen  ' : ''}${formatTime(message.timestamp)}`}
-							</Text>
-						</Box>
-						<Box flexDirection="column">
-							{message.repliedTo && (
-								<Box
-									flexDirection="column"
-									borderLeftColor="gray"
-									paddingLeft={1}
-									marginBottom={1}
-								>
-									<Text dimColor>
-										Replying to <Text bold>{message.repliedTo.username}</Text>
+					<Box key={message.id} flexShrink={0} flexDirection="column">
+						{isNewDay && (
+							<Box paddingLeft={isWide ? 2 : 1}>
+								<Text dimColor>{formatDay(message.timestamp)}</Text>
+							</Box>
+						)}
+						<Box backgroundColor={isSelected ? '#3a3a3a' : undefined}>
+							<Box width={isWide ? 4 : 2} flexShrink={0}>
+								<Text bold color="cyan">
+									{isSelected ? '>' : ' '}
+								</Text>
+							</Box>
+							<Box width={senderWidth} flexShrink={0} marginRight={2}>
+								{!isSameGroup(message, previous) && (
+									<Text
+										bold
+										color={message.isOutgoing ? 'cyan' : 'greenBright'}
+										wrap="truncate"
+									>
+										{getSenderName(message)}
 									</Text>
-									<Text dimColor>
+								)}
+							</Box>
+							<Box
+								flexDirection="column"
+								flexGrow={1}
+								flexShrink={1}
+								flexBasis={0}
+							>
+								{message.repliedTo && (
+									<Text dimColor wrap="truncate">
+										↪ {message.repliedTo.username}:{' '}
 										{message.repliedTo.itemType === 'text'
-											? `"${truncateText(message.repliedTo.text ?? '', 40)}"`
+											? truncateText(message.repliedTo.text ?? '', 40)
 											: `[A ${message.repliedTo.itemType}]`}
 									</Text>
-								</Box>
-							)}
-							{renderMessageContent(message)}
-							{renderViewHint(message)}
+								)}
+								{renderMessageContent(message)}
+							</Box>
 							{reactionCounts.size > 0 && (
-								<Box rowGap={1}>
+								<Box flexShrink={0} marginLeft={2} columnGap={1}>
 									{[...reactionCounts].map(([emoji, count]) => (
 										<Text key={emoji}>
-											{emoji} <Text dimColor>{count}</Text>
+											{emoji}
+											{count > 1 && <Text dimColor> {count}</Text>}
 										</Text>
 									))}
 								</Box>
 							)}
+							<Box flexShrink={0} marginLeft={2} marginRight={1}>
+								<Text dimColor>
+									{message.delivery === 'sending'
+										? 'Sending'
+										: `${message.id === seenMessageId ? 'Seen  ' : ''}${formatTime(message.timestamp)}`}
+								</Text>
+							</Box>
 						</Box>
 					</Box>
 				);

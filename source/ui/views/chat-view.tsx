@@ -12,39 +12,37 @@ import {InkPictureProvider} from 'ink-picture';
 import type {
 	Thread,
 	ChatState,
-	InboxFolder,
 	Message,
 	ReactionEvent,
 	SeenEvent,
-} from '../../types/instagram.js';
-import type {RealtimeStatus} from '../../client.js';
-import CompactMessageList from '../components/compact-message-list.js';
+} from '../../chat/types.js';
 import MessageList from '../components/message-list.js';
 import InputBox from '../components/input-box.js';
-import ChatHeader, {type Notice} from '../components/chat-header.js';
+import ChatHeader, {
+	type Notice as ChatNotice,
+} from '../components/chat-header.js';
 import KeyHelp from '../components/key-help.js';
 import FreeSpace from '../components/free-space.js';
 import ThreadList, {
-	getThreadRows,
 	type ThreadListPosition,
 } from '../components/thread-list.js';
 import ScrollView, {
 	type ScrollPosition,
 	type ScrollViewRef,
 } from '../components/scroll-view.js';
-import {useClient} from '../context/client-context.js';
+import {useConnector} from '../context/connector-context.js';
 import {
 	acceptFirstMessage,
 	isChatCommand,
 	parseAndDispatchChatCommand,
-} from '../../utils/chat-commands.js';
+} from '../../chat/chat-commands.js';
 import FullScreen from '../components/full-screen.js';
 import {
 	hasPhotoPath,
 	onePhotoMessage,
 	preprocessMessage,
-} from '../../utils/preprocess.js';
-import {describeSendProblem} from '../../utils/photo-sender.js';
+} from '../../chat/preprocess.js';
+import {describeSendProblem} from '../../chat/send-problem.js';
 import SearchInput from '../components/search-input.js';
 import SinglePostView from '../components/single-post-view.js';
 import MediaViewer from '../components/media-viewer.js';
@@ -53,10 +51,13 @@ import ViewOncePrompt from '../components/view-once-prompt.js';
 import ReactionPicker from '../components/reaction-picker.js';
 import VoiceBar from '../components/voice-bar.js';
 import PhotoDraftView from '../components/photo-draft.js';
+import {useCatchUp} from '../hooks/use-catch-up.js';
+import {useConnection} from '../hooks/use-connection.js';
 import {useEscapeLock, useEscapeSequences} from '../hooks/use-escape.js';
 import {useImageProtocol} from '../hooks/use-image-protocol.js';
 import {useIncompleteNews} from '../hooks/use-incomplete-news.js';
 import {useMediaOpener} from '../hooks/use-media-opener.js';
+import {useNotice} from '../hooks/use-notice.js';
 import {usePhotoDraft} from '../hooks/use-photo-draft.js';
 import {
 	VoiceContext,
@@ -64,7 +65,7 @@ import {
 	useVoicePlayer,
 } from '../hooks/use-voice-player.js';
 import {useWindowFocus} from '../hooks/use-window-focus.js';
-import {useChatSearch, type SearchMode} from '../hooks/use-chat-search.js';
+import {useChatSearch} from '../hooks/use-chat-search.js';
 import {useRetry} from '../hooks/use-retry.js';
 import {useSeenMarker} from '../hooks/use-seen-marker.js';
 import {
@@ -73,13 +74,13 @@ import {
 	makeOwnMessage,
 	receiveMessage,
 	type OwnMessage,
-} from '../../utils/chat-updates.js';
+} from '../../chat/chat-updates.js';
 import {
 	catchUpMessages,
 	getMessagePreviewText,
 	mergeMessages,
-} from '../../utils/thread-utils.js';
-import {readClipboard as readSystemClipboard} from '../../utils/clipboard.js';
+} from '../../chat/thread-utils.js';
+import {readClipboard as readSystemClipboard} from '../../media/clipboard.js';
 import {sendDesktopNotification} from '../../utils/desktop-notifier.js';
 import {
 	getErrorText,
@@ -87,36 +88,22 @@ import {
 	notLoadedMessage,
 } from '../../utils/error-text.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
-import {Inbox} from '../../utils/inbox.js';
+import {Inbox} from '../../chat/inbox.js';
 import {getKeyHints, getSelectionStep} from '../../utils/key-hints.js';
-import type {startPlayback} from '../../utils/video-player.js';
-import {
-	addViewNumbers,
-	canStillOpen,
-	isViewable,
-} from '../../utils/viewable.js';
+import type {startPlayback} from '../../media/video-player.js';
+import {addViewNumbers, canStillOpen, isViewable} from '../../chat/viewable.js';
 
-const FOLDERS: InboxFolder[] = ['primary', 'general', 'requests'];
 // A folder opened again after this long is loaded from scratch
 const FOLDER_CACHE_MS = 5 * 60_000;
-// While the live connection is down the open chat is checked every now and
-// then: less and less often as long as nothing new arrives
-const FIRST_CHECK_MS = 60_000;
-const MAX_CHECK_MS = 10 * 60_000;
-// Requests made on their own after a reconnection are at least this far apart
-const CATCH_UP_INTERVAL_MS = 60_000;
 // A chat that is not in the list makes it load again at most this often
 const UNLISTED_INTERVAL_MS = 5 * 60_000;
 // Pages loaded on their own to fill the screen, before waiting for the user
 const MAX_AUTOMATIC_PAGES = 5;
-// Header, help line and the row FullScreen leaves free; the roomier layout has
-// the folders on a row of their own
-const LIST_CHROME_ROWS = {compact: 3, classic: 4};
+// Header, help line and the row FullScreen leaves free
+const LIST_CHROME_ROWS = 3;
 // The same around a conversation, plus the composer and two rows to find the
 // place again after moving by a page
-const PAGE_CHROME_ROWS = {compact: 6, classic: 8};
-const INFO_MS = 3000;
-const ERROR_MS = 10_000;
+const PAGE_CHROME_ROWS = 6;
 
 const emptyChatTexts = {
 	loading: 'Loading messages...',
@@ -130,20 +117,17 @@ const isDraft = (text: string) =>
 	text.trim() !== '' && !/^:(?!:|reply\s)/.test(text);
 
 type ChatViewProps = {
-	readonly initialSearchQuery?: string;
-	readonly initialSearchMode?: SearchMode;
 	readonly readClipboard?: typeof readSystemClipboard;
 	readonly playVoice?: typeof startPlayback;
 };
 
 export default function ChatView({
-	initialSearchQuery,
-	initialSearchMode,
 	readClipboard = readSystemClipboard,
 	playVoice,
 }: ChatViewProps) {
 	const {exit} = useApp();
-	const client = useClient();
+	const connector = useConnector();
+	const {folders} = connector;
 	const {columns: width, rows: height} = useWindowSize();
 	const isWindowFocused = useWindowFocus();
 	const imageProtocol = useImageProtocol();
@@ -158,8 +142,6 @@ export default function ChatView({
 		selectedMessageId: undefined,
 		isSelectionMode: false,
 	}));
-	// Of the live connection: stays until it is back
-	const [liveProblem, setLiveProblem] = useState(() => client.getProblem());
 	// Read by what runs later, so that it finds the latest state
 	const messagesRef = useRef(chatState.messages);
 	messagesRef.current = chatState.messages;
@@ -169,25 +151,15 @@ export default function ChatView({
 	currentThreadRef.current = chatState.currentThread;
 
 	const [currentView, setCurrentView] = useState<'threads' | 'chat'>('threads');
-	const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>(() =>
-		client.getRealtimeStatus(),
-	);
-	const wasOfflineRef = useRef(false);
-	const [reconnectionCount, setReconnectionCount] = useState(0);
-	const lastCatchUpRef = useRef(0);
 
 	// The list of chats
-	const [folder, setFolder] = useState<InboxFolder>('primary');
+	const [folder, setFolder] = useState(folders[0]!.id);
 	const folderRef = useRef(folder);
 	folderRef.current = folder;
 	const inboxRef = useRef<Inbox | undefined>(undefined);
-	inboxRef.current ??= new Inbox(async (threadId, itemId, isLive) =>
-		isLive
-			? client.markItemAsSeen(threadId, itemId)
-			: client.markThreadAsSeen(threadId, itemId),
-	);
+	inboxRef.current ??= new Inbox(connector);
 	const inbox = inboxRef.current;
-	const listPositionsRef = useRef(new Map<InboxFolder, ThreadListPosition>());
+	const listPositionsRef = useRef(new Map<string, ThreadListPosition>());
 	const [listPosition, setListPosition] = useState<
 		ThreadListPosition | undefined
 	>(undefined);
@@ -196,7 +168,7 @@ export default function ChatView({
 	const automaticPagesRef = useRef(0);
 	const isRefreshingRef = useRef(false);
 	const unlistedThreadsRef = useRef(new Map<string, number>());
-	const [notices, setNotices] = useState<ReadonlyMap<string, Notice>>(
+	const [notices, setNotices] = useState<ReadonlyMap<string, ChatNotice>>(
 		new Map(),
 	);
 
@@ -227,38 +199,40 @@ export default function ChatView({
 
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
-	const [notification, setNotification] = useState<
-		{text: string; isError: boolean} | undefined
-	>(undefined);
-	const showMessage = useCallback((text: string) => {
-		setNotification({text, isError: false});
-	}, []);
-	const showError = useCallback((text: string) => {
-		setNotification({text, isError: true});
-	}, []);
-
-	useEffect(() => {
-		if (!notification) return;
-		const timer = setTimeout(
-			() => {
-				setNotification(undefined);
-			},
-			notification.isError ? ERROR_MS : INFO_MS,
-		);
-		return () => {
-			clearTimeout(timer);
-		};
-	}, [notification]);
+	const {notice, showMessage, showError} = useNotice();
+	const {readState} = inbox;
+	const [reconnections, setReconnections] = useState(0);
+	const {
+		status,
+		problem: liveProblem,
+		reconnect,
+	} = useConnection({
+		connector,
+		onDropped() {
+			readState.interrupt();
+		},
+		onBack() {
+			readState.resume();
+			setReconnections(count => count + 1);
+		},
+		onMessage: showMessage,
+		onError: showError,
+	});
 
 	const {currentThread, messages} = chatState;
-	const voice = useVoicePlayer({play: playVoice, messages, onError: showError});
+	const voice = useVoicePlayer({
+		connector,
+		play: playVoice,
+		messages,
+		onError: showError,
+	});
 	const hasVoiceBar = useVoicePlayback(Boolean, voice);
 	const playingId = useVoicePlayback(
 		playback => (playback?.isPlaying ? playback.message.id : undefined),
 		voice,
 	);
 	const media = useMediaOpener({
-		client,
+		connector,
 		isRequest: Boolean(currentThread?.isRequest),
 		// Opening something and leaving the chat is changing one's mind
 		getVisit: useCallback(() => visitRef.current, []),
@@ -309,19 +283,18 @@ export default function ChatView({
 	}, [inbox]);
 
 	useSeenMarker({
-		client,
+		connector,
 		threadId: currentThread?.id,
 		messages,
-		readState: inbox.readState,
+		readState,
 		isReading,
-		connection: realtimeStatus,
+		connection: status,
 		onSeen: showInbox,
 	});
 
 	/** From the list, without opening the chat */
 	const toggleUnread = async (shown: Thread) => {
 		const {id, title, isRequest} = shown;
-		const {readState} = inbox;
 		if (isRequest) {
 			showError(acceptFirstMessage);
 			return;
@@ -348,7 +321,7 @@ export default function ChatView({
 						: 'Not marked: open the chat to read it',
 				);
 			} else {
-				await client.markThreadAsUnread(id);
+				await connector.markAsUnread(id);
 				readState.markUnread(id);
 				showMessage(`Marked as unread: ${title}`);
 			}
@@ -368,9 +341,8 @@ export default function ChatView({
 
 		let thread = selected;
 		// People found by searching don't have a chat yet, or it is not known
-		if (selected.id.startsWith('PENDING_')) {
-			const person = selected.id.replace('PENDING_', '');
-			thread = inbox.open(await client.ensureThread(person));
+		if (selected.personId) {
+			thread = inbox.open(await connector.openPerson(selected.personId));
 			if (!isCurrent()) return;
 
 			const typed = drafts.get(selected.id);
@@ -381,7 +353,7 @@ export default function ChatView({
 		}
 
 		const askedAt = inbox.now();
-		const page = await client.getMessages(thread.id);
+		const page = await connector.getMessages(thread.id);
 		// An earlier attempt can answer after the one that worked
 		if (!isCurrent() || chatStatusRef.current === 'ready') return;
 
@@ -414,9 +386,7 @@ export default function ChatView({
 		});
 		setChatState(previous => ({
 			...previous,
-			currentThread: selected.id.startsWith('PENDING_')
-				? selected
-				: inbox.open(selected),
+			currentThread: selected.personId ? selected : inbox.open(selected),
 			messages: [],
 			messageCursor: undefined,
 			selectedMessageId: undefined,
@@ -436,10 +406,10 @@ export default function ChatView({
 		currentView === 'chat' && chatStatus === 'lost',
 		async () => {
 			const thread = currentThreadRef.current;
-			if (thread) await client.runInBackground(async () => loadChat(thread));
+			if (thread) await connector.runInBackground(async () => loadChat(thread));
 		},
 		{
-			startAgain: realtimeStatus,
+			startAgain: status,
 			scope: String(visitRef.current),
 			onGiveUp(error) {
 				setChatStatus('failed');
@@ -464,23 +434,12 @@ export default function ChatView({
 		}));
 	};
 
-	const search = useChatSearch({
-		client,
-		initialSearch:
-			initialSearchMode && initialSearchQuery
-				? {mode: initialSearchMode, query: initialSearchQuery}
-				: undefined,
-		onOpen(thread) {
-			search.close();
-			void openThread(thread);
-		},
-		onError: showError,
-	});
+	const search = useChatSearch({connector, onError: showError});
 	// In the list "/" starts a search: "/settings" works there too
 	const isSettingsQuery =
-		search.mode === 'title' && search.query.trim().toLowerCase() === 'settings';
+		search.mode === 'chats' && search.query.trim().toLowerCase() === 'settings';
 
-	// Load threads when client is ready and when the folder changes
+	// Load the chats at the beginning and when the folder changes
 	useEffect(() => {
 		let isCurrent = true;
 
@@ -493,7 +452,7 @@ export default function ChatView({
 			try {
 				setChatState(previous => ({...previous, loading: true}));
 				const askedAt = inbox.now();
-				const page = await client.getThreads(false, folder);
+				const page = await connector.getThreads(folder);
 				inbox.addFirstPage(folder, {...page, askedAt});
 				showInbox();
 				if (!isCurrent) return;
@@ -518,14 +477,7 @@ export default function ChatView({
 		return () => {
 			isCurrent = false;
 		};
-	}, [client, folder, inbox, showInbox]);
-
-	/** They load again when they are opened */
-	const expireOtherFolders = useCallback(() => {
-		for (const name of FOLDERS) {
-			if (name !== folderRef.current) inbox.expire(name);
-		}
-	}, [inbox]);
+	}, [connector, folder, inbox, showInbox]);
 
 	// Loads the first page of the current folder again, on top of the list
 	const refreshThreads = useCallback(async () => {
@@ -535,7 +487,7 @@ export default function ChatView({
 		const refreshed = folderRef.current;
 		const askedAt = inbox.now();
 		try {
-			const page = await client.getThreads(false, refreshed);
+			const page = await connector.getThreads(refreshed);
 			inbox.addFirstPage(refreshed, {...page, askedAt});
 			showInbox();
 			if (folderRef.current !== refreshed) return;
@@ -548,10 +500,10 @@ export default function ChatView({
 		} finally {
 			isRefreshingRef.current = false;
 		}
-	}, [client, inbox, showInbox]);
+	}, [connector, inbox, showInbox]);
 
-	useRetry(isListLost, async () => client.runInBackground(refreshThreads), {
-		startAgain: realtimeStatus,
+	useRetry(isListLost, async () => connector.runInBackground(refreshThreads), {
+		startAgain: status,
 		scope: folder,
 		onGiveUp(error) {
 			setIsListLost(false);
@@ -561,17 +513,6 @@ export default function ChatView({
 			}));
 		},
 	});
-	// Opening it can also take a while: the attempts go on until it is there
-	useRetry(
-		realtimeStatus !== 'connected' && client.hasLostRealtime(),
-		async () => client.runInBackground(async () => client.retryRealtime()),
-		{
-			onGiveUp(error) {
-				setLiveProblem(`Realtime connection failed: ${getErrorText(error)}`);
-			},
-		},
-	);
-
 	// Looks for new messages in the open chat; returns whether there were any
 	const refreshMessages = useCallback(async (): Promise<boolean> => {
 		const thread = currentThreadRef.current;
@@ -579,7 +520,7 @@ export default function ChatView({
 
 		const visit = visitRef.current;
 		const askedAt = inbox.now();
-		const page = await client.getMessages(thread.id);
+		const page = await connector.getMessages(thread.id);
 		if (visitRef.current !== visit) return false;
 
 		const {messages: latest, cursor} = page;
@@ -593,22 +534,21 @@ export default function ChatView({
 		}));
 		showInbox();
 		return latest.some(({id}) => !known.has(id));
-	}, [client, inbox, showInbox]);
+	}, [connector, inbox, showInbox]);
 
 	const refreshByHand = async () => {
 		showMessage('Refreshing...');
 		try {
 			await refreshThreads();
-			setLiveProblem(undefined);
-			await client.retryRealtime();
+			await reconnect();
 			showMessage('Up to date');
 		} catch (error) {
 			showError(getErrorText(error));
 		}
 	};
 
-	const switchFolder = (nextFolder: InboxFolder) => {
-		if (nextFolder === folderRef.current) return;
+	const switchFolder = (nextFolder: string | undefined) => {
+		if (!nextFolder || nextFolder === folderRef.current) return;
 
 		// At once: another key can come before the next render
 		folderRef.current = nextFolder;
@@ -623,54 +563,6 @@ export default function ChatView({
 		}));
 		showInbox();
 	};
-
-	// Effect for realtime status and errors (no thread dependency)
-	useEffect(() => {
-		const handleError = (error: Error) => {
-			setLiveProblem(error.message);
-		};
-
-		// Said once for each interruption, and not at every attempt
-		const reasons = new Set<string>();
-		let isInterrupted = false;
-		const noteStatus = (status: RealtimeStatus) => {
-			setRealtimeStatus(status);
-			const isDropped = status === 'disconnected' || status === 'error';
-			const isBack = isInterrupted && status === 'connected';
-			if (!isDropped && !isBack) return;
-
-			isInterrupted = isDropped;
-			// It can drop and be back before the next render
-			if (isDropped) {
-				inbox.readState.interrupt();
-				wasOfflineRef.current = true;
-			} else {
-				inbox.readState.resume();
-				setReconnectionCount(count => count + 1);
-			}
-		};
-
-		const handleStatus = (status: RealtimeStatus, reason?: string) => {
-			noteStatus(status);
-			if (status === 'connected') {
-				setLiveProblem(undefined);
-				if (reasons.size > 0) showMessage('Connected again');
-				reasons.clear();
-			} else if (reason && !reasons.has(reason)) {
-				showError(reason);
-				reasons.add(reason);
-			}
-		};
-
-		client.on('realtimeStatus', handleStatus);
-		client.on('error', handleError);
-		noteStatus(client.getRealtimeStatus());
-
-		return () => {
-			client.off('realtimeStatus', handleStatus);
-			client.off('error', handleError);
-		};
-	}, [client, inbox, showError, showMessage]);
 
 	// Effect for message events: refs, so that none is lost between two chats
 	useEffect(() => {
@@ -688,9 +580,9 @@ export default function ChatView({
 				Date.now() - lastTry > UNLISTED_INTERVAL_MS
 			) {
 				unlistedThreadsRef.current.set(threadId, Date.now());
-				expireOtherFolders();
+				inbox.expireOthers(folderRef.current);
 				// On its own: if it fails, the list stays as it is
-				client.runInBackground(refreshThreads).catch(() => undefined);
+				connector.runInBackground(refreshThreads).catch(() => undefined);
 			}
 
 			const thread = inbox.getThread(threadId);
@@ -710,16 +602,7 @@ export default function ChatView({
 				});
 			}
 
-			// Realtime message pks don't always match the pk format cached from
-			// the inbox fetch, so fall back to the sole participant on 1:1 DMs.
-			const sender =
-				thread?.users.find(({pk}) => pk === message.userId) ??
-				(thread?.users.length === 1 ? thread.users[0] : undefined);
-			void sendDesktopNotification({
-				title,
-				message: getMessagePreviewText(message),
-				iconUrl: sender?.profilePicUrl,
-			});
+			sendDesktopNotification({title, message: getMessagePreviewText(message)});
 		};
 
 		// A like: the chat is to read, but nobody wrote
@@ -728,30 +611,30 @@ export default function ChatView({
 			showInbox();
 		};
 
-		client.on('message', handleMessage);
-		client.on('activity', handleActivity);
+		connector.on('message', handleMessage);
+		connector.on('activity', handleActivity);
 
 		return () => {
-			client.off('message', handleMessage);
-			client.off('activity', handleActivity);
+			connector.off('message', handleMessage);
+			connector.off('activity', handleActivity);
 		};
-	}, [client, inbox, refreshThreads, expireOtherFolders, showInbox]);
+	}, [connector, inbox, refreshThreads, showInbox]);
 
-	// Effect for threadseen events
+	// Effect for the chats others have read
 	useEffect(() => {
-		const handleThreadSeen = ({threadId, itemId}: SeenEvent) => {
-			const seen = messagesRef.current.find(({id}) => id === itemId);
+		const handleThreadSeen = ({threadId, messageId}: SeenEvent) => {
+			const seen = messagesRef.current.find(({id}) => id === messageId);
 			const seenAt = seen?.timestamp ?? new Date();
 			inbox.setSeenByOthers(threadId, seenAt);
 			showInbox();
 		};
 
-		client.on('threadSeen', handleThreadSeen);
+		connector.on('threadSeen', handleThreadSeen);
 
 		return () => {
-			client.off('threadSeen', handleThreadSeen);
+			connector.off('threadSeen', handleThreadSeen);
 		};
-	}, [client, inbox, showInbox]);
+	}, [connector, inbox, showInbox]);
 
 	// Effect for reaction events
 	useEffect(() => {
@@ -763,15 +646,15 @@ export default function ChatView({
 			);
 		};
 
-		client.on('reaction', handleReaction);
+		connector.on('reaction', handleReaction);
 
 		return () => {
-			client.off('reaction', handleReaction);
+			connector.off('reaction', handleReaction);
 		};
-	}, [client]);
+	}, [connector]);
 
 	useIncompleteNews({
-		client,
+		connector,
 		getOpenThreadId: () => currentThreadRef.current?.id,
 		// What is loading now was asked for before
 		isLoading: () =>
@@ -780,102 +663,34 @@ export default function ChatView({
 				chatStatusRef.current === 'loading'),
 		refreshMessages,
 		async refreshThreads() {
-			expireOtherFolders();
+			inbox.expireOthers(folderRef.current);
 			await refreshThreads();
 		},
 	});
 
-	// Without the live connection, check the open chat now and then
-	const openThreadId = currentThread?.id;
-	const isOffline =
-		realtimeStatus === 'disconnected' || realtimeStatus === 'error';
-	useEffect(() => {
-		if (!openThreadId || !isOffline) return;
-
-		let delay = FIRST_CHECK_MS;
-		let timer: NodeJS.Timeout | undefined;
-		let isCurrent = true;
-
-		const check = async () => {
-			let hasNews = false;
-			try {
-				hasNews = await client.runInBackground(refreshMessages);
-			} catch {
-				// Already logged by the client: the next check comes later
-			}
-
-			if (!isCurrent) return;
-			delay = hasNews ? FIRST_CHECK_MS : Math.min(delay * 2, MAX_CHECK_MS);
-			timer = setTimeout(check, delay);
-		};
-
-		timer = setTimeout(check, delay);
-
-		return () => {
-			isCurrent = false;
-			clearTimeout(timer);
-		};
-	}, [client, openThreadId, isOffline, refreshMessages]);
-
-	// Once the live connection is back, load what arrived in the meantime
-	useEffect(() => {
-		if (realtimeStatus !== 'connected' || !wasOfflineRef.current) return;
-
-		const catchUp = async () => {
-			wasOfflineRef.current = false;
-			lastCatchUpRef.current = Date.now();
-			try {
-				await client.runInBackground(async () => {
-					await refreshThreads();
-					// The list can take a while: the wait starts from the last request
-					lastCatchUpRef.current = Date.now();
-					await refreshMessages();
-				});
-			} catch {
-				// Already logged by the client; new messages arrive live again
-			}
-		};
-
-		const elapsed = Date.now() - lastCatchUpRef.current;
-		const timer = setTimeout(
-			catchUp,
-			Math.max(0, CATCH_UP_INTERVAL_MS - elapsed),
-		);
-		return () => {
-			clearTimeout(timer);
-		};
-	}, [
-		client,
-		realtimeStatus,
-		reconnectionCount,
-		refreshThreads,
-		refreshMessages,
-	]);
-
-	// If that did not work, the open chat was still loading, or the list tells of
-	// more, something is missing: until it is there, nothing new is marked as seen
-	useRetry(
-		realtimeStatus === 'connected' &&
+	useCatchUp({
+		connector,
+		status,
+		reconnections,
+		openThreadId: currentThread?.id,
+		isBehind:
 			currentView === 'chat' &&
 			chatStatus === 'ready' &&
 			currentThread !== undefined &&
-			inbox.readState.isBehind(currentThread.id),
-		async () => {
-			if (Date.now() - lastCatchUpRef.current < CATCH_UP_INTERVAL_MS) return;
-			lastCatchUpRef.current = Date.now();
-			await client.runInBackground(refreshMessages);
-		},
-		{scope: String(visitRef.current)},
-	);
+			readState.isBehind(currentThread.id),
+		visit: visitRef.current,
+		refreshMessages,
+		refreshThreads,
+	});
 
 	// Close the live connection when leaving, not every time its status changes
 	useEffect(
 		() => () => {
 			// Nothing more is asked for the open chat
 			currentThreadRef.current = undefined;
-			void client.shutdown();
+			void connector.close();
 		},
-		[client],
+		[connector],
 	);
 
 	const handleOpenSettings = useCallback(() => {
@@ -889,14 +704,14 @@ export default function ChatView({
 	const showOwnMessage = useCallback(
 		(own: OwnMessage, replacedId?: string) => {
 			const message = makeOwnMessage(
-				{...own, username: client.getUsername() ?? 'You'},
+				{...own, username: connector.getUsername() ?? 'You'},
 				messagesRef.current.at(-1)?.timestamp.getTime() ?? 0,
 			);
 			if (own.delivery === 'sent') inbox.addOwn(message);
 			setChatState(previous => addOwnMessage(previous, message, replacedId));
 			showInbox();
 		},
-		[client, inbox, showInbox],
+		[connector, inbox, showInbox],
 	);
 
 	/** Another chat can be open by now, and its end would count as seen */
@@ -906,13 +721,14 @@ export default function ChatView({
 	};
 
 	const photo = usePhotoDraft({
+		serviceName: connector.name,
 		thread: currentThread,
 		messages,
 		isReady: chatStatus === 'ready',
 		readClipboard,
 		async send(threadId, photoToSend, view) {
-			const id = await client.sendPhoto(threadId, photoToSend, view);
-			// Instagram tells of these in its own way, and perhaps late
+			const id = await connector.sendPhoto(threadId, photoToSend, view);
+			// The service can tell of these in its own way, and perhaps late
 			if (view !== 'keep') {
 				showOwnMessage({id, threadId, view, delivery: 'sent'});
 				scrollToOwn(threadId);
@@ -960,7 +776,7 @@ export default function ChatView({
 
 		try {
 			const finalText = await preprocessMessage(text, {
-				client,
+				connector,
 				threadId,
 				hasPhoto,
 				onPhotoSent(rest) {
@@ -976,9 +792,7 @@ export default function ChatView({
 
 			// Files are already sent: only the text is left to try again
 			unsent = finalText;
-			const id = original
-				? await client.sendReply(threadId, finalText, original)
-				: await client.sendMessage(threadId, finalText);
+			const id = await connector.sendText(threadId, finalText, original);
 			showOwnMessage(
 				{id, threadId, text: finalText, replyTo: original, delivery: 'sent'},
 				sendingId,
@@ -1007,11 +821,9 @@ export default function ChatView({
 		};
 
 		const result = await parseAndDispatchChatCommand(text, {
-			client,
+			connector,
 			chatState,
 			setChatState,
-			height,
-			scrollViewRef,
 			viewNumbers,
 			onOpenMessage: media.open,
 			onOpenSettings: handleOpenSettings,
@@ -1019,8 +831,8 @@ export default function ChatView({
 				inbox.accept(accepted);
 				showInbox();
 				// The other folders load again when they are opened
-				if (folderRef.current !== 'requests') {
-					client.runInBackground(refreshThreads).catch(() => undefined);
+				if (!folders.find(({id}) => id === folderRef.current)?.isRequests) {
+					connector.runInBackground(refreshThreads).catch(() => undefined);
 				}
 			},
 			onSent(sent) {
@@ -1044,7 +856,7 @@ export default function ChatView({
 		}
 	};
 
-	/** The photo goes first and the text after it, as in the Instagram app */
+	/** The photo goes first and the text after it */
 	const handleSubmit = async (text: string) => {
 		if (isChatCommand(text)) {
 			await handleSend(text);
@@ -1095,7 +907,7 @@ export default function ChatView({
 		setIsReacting(false);
 		if (!currentThread || !selected) return;
 		try {
-			await client.sendReaction(currentThread.id, selected.id, emoji);
+			await connector.sendReaction(currentThread.id, selected.id, emoji);
 			showMessage(`${emoji} sent`);
 		} catch (error) {
 			showError(getErrorText(error));
@@ -1109,8 +921,6 @@ export default function ChatView({
 	const selectedIdRef = useRef(chatState.selectedMessageId);
 	selectedIdRef.current = chatState.selectedMessageId;
 	const settings = getChatSettings();
-	const {isCompact} = settings;
-	const layout = isCompact ? 'compact' : 'classic';
 	const voiceRows = hasVoiceBar ? 1 : 0;
 	const canOpen = (message?: Message) =>
 		message !== undefined && isViewable(message, settings);
@@ -1144,7 +954,7 @@ export default function ChatView({
 		const visit = visitRef.current;
 		setIsLoadingOlder(true);
 		try {
-			const page = await client.getMessages(currentThread.id, cursor);
+			const page = await connector.getMessages(currentThread.id, cursor);
 			if (visitRef.current !== visit) return;
 
 			setChatState(previous => {
@@ -1180,8 +990,7 @@ export default function ChatView({
 	const scrollPages = (pages: number) => {
 		scrollViewRef.current?.scrollTo(
 			offset =>
-				offset +
-				pages * Math.max(1, height - PAGE_CHROME_ROWS[layout] - voiceRows),
+				offset + pages * Math.max(1, height - PAGE_CHROME_ROWS - voiceRows),
 		);
 	};
 
@@ -1192,7 +1001,7 @@ export default function ChatView({
 		!isReacting &&
 		!chatState.isSelectionMode;
 
-	// The keys that need a message Instagram knows
+	// The keys that need a message that has been sent
 	const handleMessageAction = (input: string, message: Message) => {
 		const canAnswer = !currentThread?.isRequest;
 		switch (input) {
@@ -1277,15 +1086,15 @@ export default function ChatView({
 		// Ctrl+S is not "s"
 		if (key.ctrl) return;
 
-		if (key.escape && !isCompact) {
-			exit();
+		if (key.tab) {
+			const step = key.shift ? folders.length - 1 : 1;
+			const index = folders.findIndex(({id}) => id === folder);
+			switchFolder(folders[(index + step) % folders.length]?.id);
 			return;
 		}
 
-		if (key.tab) {
-			const step = key.shift ? FOLDERS.length - 1 : 1;
-			const next = (FOLDERS.indexOf(folder) + step) % FOLDERS.length;
-			switchFolder(FOLDERS[next]!);
+		if (/^[1-9]$/.test(input)) {
+			switchFolder(folders[Number(input) - 1]?.id);
 			return;
 		}
 
@@ -1296,19 +1105,12 @@ export default function ChatView({
 			}
 
 			case '/': {
-				search.start('title');
+				search.start('chats');
 				break;
 			}
 
 			case '@': {
-				search.start('username');
-				break;
-			}
-
-			case '1':
-			case '2':
-			case '3': {
-				switchFolder(FOLDERS[Number(input) - 1]!);
+				search.start('people');
 				break;
 			}
 
@@ -1393,9 +1195,9 @@ export default function ChatView({
 		setChatState(previous => ({...previous, loadingMoreThreads: true}));
 		try {
 			const askedAt = inbox.now();
-			const load = async () => client.getThreads(true, folder);
+			const load = async () => connector.getThreads(folder, {isNextPage: true});
 			const page = isAutomatic
-				? await client.runInBackground(load)
+				? await connector.runInBackground(load)
 				: await load();
 			inbox.addNextPage(folder, {...page, askedAt});
 			showInbox();
@@ -1419,8 +1221,7 @@ export default function ChatView({
 			chatState.loading ||
 			chatState.loadingMoreThreads === true ||
 			!chatState.hasMoreThreads ||
-			chatState.threads.length * getThreadRows(isCompact) >=
-				height - LIST_CHROME_ROWS[layout] ||
+			chatState.threads.length >= height - LIST_CHROME_ROWS ||
 			automaticPagesRef.current >= MAX_AUTOMATIC_PAGES
 		) {
 			return;
@@ -1450,7 +1251,6 @@ export default function ChatView({
 					<ThreadList
 						key={`${search.mode}:${search.results ? search.query : ''}`}
 						isSearchMode
-						isCompact={isCompact}
 						isActive={canChoose}
 						threads={search.results ?? chatState.threads}
 						emptyMessage={`Nobody found for "${search.query.trim()}"`}
@@ -1460,7 +1260,6 @@ export default function ChatView({
 						}}
 					/>
 					<SearchInput
-						isCompact={isCompact}
 						mode={search.mode}
 						value={search.query}
 						isSearching={search.isSearching}
@@ -1484,7 +1283,6 @@ export default function ChatView({
 		return (
 			<ThreadList
 				key={folder}
-				isCompact={isCompact}
 				threads={chatState.threads}
 				drafts={drafts}
 				emptyMessage={
@@ -1516,13 +1314,9 @@ export default function ChatView({
 	};
 
 	const getPlaceholder = (thread: Thread) => {
-		if (!isCompact && chatState.isSelectionMode) {
-			return `Selection mode — j/k to navigate, ${settings.vimKeys ? 'i to write' : 'Esc to exit'}`;
-		}
-
 		if (thread.isRequest) return ':accept to reply';
 		if (replyTo) return 'Reply';
-		return isCompact ? 'Message' : undefined;
+		return 'Message';
 	};
 
 	const renderComposer = (thread: Thread) => {
@@ -1566,7 +1360,6 @@ export default function ChatView({
 				{photo.draft && (
 					<PhotoDraftView
 						draft={photo.draft}
-						isCompact={isCompact}
 						hasPreview={settings.previews !== 'off'}
 					/>
 				)}
@@ -1574,7 +1367,6 @@ export default function ChatView({
 					key={`${thread.id}:${composerVersion}`}
 					initialValue={drafts.get(thread.id)}
 					hasAttachment={photo.draft !== undefined}
-					isCompact={isCompact}
 					isDisabled={chatState.isSelectionMode}
 					isAltEscape={settings.vimKeys}
 					placeholder={getPlaceholder(thread)}
@@ -1597,7 +1389,6 @@ export default function ChatView({
 		);
 	};
 
-	const Messages = isCompact ? CompactMessageList : MessageList;
 	const renderChat = (thread: Thread) => (
 		<>
 			<FreeSpace onRowsChange={setMessageRows}>
@@ -1618,7 +1409,7 @@ export default function ChatView({
 								void loadOlder();
 							}}
 						>
-							<Messages
+							<MessageList
 								currentThread={thread}
 								messages={messages}
 								selectedMessageId={chatState.selectedMessageId ?? replyTo?.id}
@@ -1653,7 +1444,7 @@ export default function ChatView({
 
 	const problem = getProblem();
 	const getStatusMessage = () => {
-		if (notification) return notification;
+		if (notice) return notice;
 		if (problem) return {text: problem, isError: true};
 		if (isLoadingOlder && currentView === 'chat') {
 			return {text: 'Loading older messages...', isError: false};
@@ -1666,8 +1457,7 @@ export default function ChatView({
 
 	const renderHeader = () => (
 		<ChatHeader
-			isCompact={isCompact}
-			realtimeStatus={realtimeStatus}
+			status={status}
 			searchMode={search.mode}
 			thread={currentView === 'chat' ? currentThread : undefined}
 			notices={[...notices.values()]}
@@ -1675,10 +1465,11 @@ export default function ChatView({
 				Boolean(currentThread?.unread) && !isAtEnd && chatStatus === 'ready'
 			}
 			folder={folder}
-			folders={FOLDERS.map(name => {
-				const list = inbox.getList(name);
+			folders={folders.map(({id, label}) => {
+				const list = inbox.getList(id);
 				return {
-					folder: name,
+					id,
+					label,
 					unread: list?.threads.filter(({unread}) => unread).length,
 					hasMore: list?.hasMore,
 				};
@@ -1686,22 +1477,12 @@ export default function ChatView({
 			total={chatState.threads.length}
 			offset={listPosition?.offset ?? 0}
 			rows={listPosition?.rows}
-			isLoading={
-				chatState.loading ||
-				(currentView === 'chat' && chatStatus === 'loading')
-			}
-			error={problem}
 		/>
 	);
 
 	const renderOverlay = () => {
 		if (isSettingsOpen) {
-			return (
-				<SettingsView
-					usage={client.getRequestUsage()}
-					onClose={handleCloseSettings}
-				/>
-			);
+			return <SettingsView onClose={handleCloseSettings} />;
 		}
 
 		if (!media.shown) return undefined;
@@ -1723,7 +1504,6 @@ export default function ChatView({
 
 	const {hints, back} = getKeyHints({
 		screen: search.mode ? 'search' : currentView,
-		isCompact,
 		hasVimKeys: settings.vimKeys && messages.length > 0,
 		isSettingsQuery,
 		isSelectedUnread: Boolean(
@@ -1755,7 +1535,7 @@ export default function ChatView({
 					<FullScreen>
 						<Box flexDirection="column" height="100%" width="100%">
 							{renderHeader()}
-							<VoiceBar player={voice} isCompact={isCompact} />
+							<VoiceBar player={voice} />
 							{currentView === 'chat' && currentThread
 								? renderChat(currentThread)
 								: renderThreads()}

@@ -1,27 +1,29 @@
 import React from 'react';
 import {Box, Text, useWindowSize} from 'ink';
-import type {InboxFolder, Thread} from '../../types/instagram.js';
-import type {RealtimeStatus} from '../../client.js';
+import type {ConnectionStatus, Folder} from '../../chat/connector.js';
+import type {Thread} from '../../chat/types.js';
 import {truncateText} from '../../utils/text-utils.js';
-import StatusBar from './status-bar.js';
+import type {SearchMode} from '../hooks/use-chat-search.js';
 
-const connectionLabels: Record<RealtimeStatus, {label: string; color: string}> =
-	{
-		connected: {label: 'Live', color: 'green'},
-		connecting: {label: 'Connecting', color: 'yellow'},
-		disconnected: {label: 'Offline', color: 'yellow'},
-		error: {label: 'Offline', color: 'red'},
-	};
+const connectionLabels: Record<
+	ConnectionStatus,
+	{label: string; color: string}
+> = {
+	connected: {label: 'Live', color: 'green'},
+	connecting: {label: 'Connecting', color: 'yellow'},
+	disconnected: {label: 'Offline', color: 'yellow'},
+	error: {label: 'Offline', color: 'red'},
+};
 
-type CompactRowProperties = {
+type RowProperties = {
 	readonly children: React.ReactNode;
 	/** New messages in other chats, or where the list is */
 	readonly detail?: React.ReactNode;
-	readonly realtimeStatus: RealtimeStatus;
+	readonly status: ConnectionStatus;
 };
 
-function CompactRow({children, detail, realtimeStatus}: CompactRowProperties) {
-	const {label, color} = connectionLabels[realtimeStatus];
+function Row({children, detail, status}: RowProperties) {
+	const {label, color} = connectionLabels[status];
 	return (
 		<Box width="100%" height={1} flexShrink={0} columnGap={3} paddingRight={1}>
 			<Box flexGrow={1} flexShrink={1} flexBasis={0} overflow="hidden">
@@ -35,14 +37,7 @@ function CompactRow({children, detail, realtimeStatus}: CompactRowProperties) {
 	);
 }
 
-const folderLabels: Record<InboxFolder, string> = {
-	primary: 'Primary',
-	general: 'General',
-	requests: 'Requests',
-};
-
-export type FolderSummary = {
-	readonly folder: InboxFolder;
+export type FolderSummary = Folder & {
 	/** Chats to read among the loaded ones; missing until the folder is */
 	readonly unread?: number;
 	readonly hasMore?: boolean;
@@ -54,23 +49,23 @@ function FolderTabs({
 	current,
 }: {
 	readonly folders: FolderSummary[];
-	readonly current: InboxFolder;
+	readonly current: string;
 }) {
 	const {columns} = useWindowSize();
 	return (
 		<Text wrap="truncate">
-			{folders.map(({folder, unread, hasMore}, index) => {
-				const isCurrent = folder === current;
+			{folders.map(({id, label: name, unread, hasMore}, index) => {
+				const isCurrent = id === current;
 				const count =
 					unread === undefined
 						? ' ?'
 						: unread > 0
 							? ` ${unread}${hasMore ? '+' : ''}`
 							: '';
-				const label = `${index + 1} ${folderLabels[folder]}${count}`;
+				const label = `${index + 1} ${name}${count}`;
 				const gap = index === 0 ? '' : columns < 70 ? ' ' : '  ';
 				return (
-					<Text key={folder} bold={isCurrent} dimColor={!isCurrent}>
+					<Text key={id} bold={isCurrent} dimColor={!isCurrent}>
 						{gap}
 						{isCurrent ? `[${label}]` : ` ${label} `}
 					</Text>
@@ -98,9 +93,8 @@ const getNews = (
 };
 
 type ChatHeaderProperties = {
-	readonly isCompact: boolean;
-	readonly realtimeStatus: RealtimeStatus;
-	readonly searchMode?: 'username' | 'title';
+	readonly status: ConnectionStatus;
+	readonly searchMode?: SearchMode;
 	/** The open chat; without it the list is on screen */
 	readonly thread?: Thread;
 	/** The latest is the last one */
@@ -108,19 +102,16 @@ type ChatHeaderProperties = {
 	/** Something arrived while reading older messages */
 	readonly hasNewBelow: boolean;
 	readonly folders: FolderSummary[];
-	readonly folder: InboxFolder;
+	readonly folder: string;
 	/** Chats loaded, the first one on screen and how many fit */
 	readonly total: number;
 	readonly offset: number;
 	readonly rows?: number;
-	readonly isLoading: boolean;
-	readonly error?: string;
 };
 
 /** First rows of the screen: where you are, what is new, the connection. */
 export default function ChatHeader({
-	isCompact,
-	realtimeStatus,
+	status,
 	searchMode,
 	thread,
 	notices,
@@ -130,11 +121,9 @@ export default function ChatHeader({
 	total,
 	offset,
 	rows = total,
-	isLoading,
-	error,
 }: ChatHeaderProperties) {
 	const {columns} = useWindowSize();
-	const hasMore = folders.find(({folder: name}) => name === folder)?.hasMore;
+	const hasMore = folders.find(({id}) => id === folder)?.hasMore;
 	const news = thread && getNews(notices, hasNewBelow);
 	const position = total > 0 && columns >= 70 && (
 		<Text dimColor>
@@ -144,54 +133,27 @@ export default function ChatHeader({
 	);
 	const tabs = <FolderTabs current={folder} folders={folders} />;
 
-	if (!isCompact) {
-		return (
-			<>
-				<StatusBar
-					isLoading={isLoading}
-					error={error}
-					currentView={thread ? 'chat' : 'threads'}
-					currentThread={thread}
-					realtimeStatus={realtimeStatus}
-					searchMode={searchMode}
-					news={news}
-				/>
-				{!thread && !searchMode && (
-					<Box
-						paddingX={1}
-						height={1}
-						flexShrink={0}
-						justifyContent="space-between"
-					>
-						{tabs}
-						{position}
-					</Box>
-				)}
-			</>
-		);
-	}
-
 	if (searchMode) {
 		return (
-			<CompactRow realtimeStatus={realtimeStatus}>
+			<Row status={status}>
 				<Text bold>
-					{searchMode === 'title' ? 'Search chats' : 'Search people'}
+					{searchMode === 'chats' ? 'Search chats' : 'Search people'}
 				</Text>
-			</CompactRow>
+			</Row>
 		);
 	}
 
 	if (!thread) {
 		return (
-			<CompactRow realtimeStatus={realtimeStatus} detail={position}>
+			<Row status={status} detail={position}>
 				{tabs}
-			</CompactRow>
+			</Row>
 		);
 	}
 
 	return (
-		<CompactRow
-			realtimeStatus={realtimeStatus}
+		<Row
+			status={status}
 			detail={
 				news && (
 					<Text bold color="green">
@@ -205,6 +167,6 @@ export default function ChatHeader({
 				{thread.isRequest && <Text color="yellow"> (request)</Text>}
 				{thread.muted && <Text dimColor> (muted)</Text>}
 			</Text>
-		</CompactRow>
+		</Row>
 	);
 }

@@ -105,14 +105,9 @@ type InputBoxProperties = {
 	/** Something goes with the text, so it can be sent even without one */
 	readonly hasAttachment?: boolean;
 	readonly isDisabled?: boolean;
-	/** One row without the frame */
-	readonly isCompact?: boolean;
 	readonly placeholder?: string;
 };
 
-// Cells around the text, needed to know where a click falls
-const FRAME = {left: 2, right: 2, top: 1};
-const NO_FRAME = {left: 0, right: 0, top: 0};
 const PROMPT_WIDTH = 2;
 
 type AutocompleteState = {
@@ -143,8 +138,7 @@ export default function InputBox({
 	onPaste,
 	hasAttachment = false,
 	isDisabled = false,
-	isCompact = false,
-	placeholder = 'Message, : for commands, # for files',
+	placeholder = 'Message',
 }: InputBoxProperties) {
 	const {exit} = useApp();
 	const [message, setMessage] = useState(initialValue);
@@ -428,23 +422,14 @@ export default function InputBox({
 				const clickY = event.row - 1;
 				const layout = measureAbsoluteLayout(node);
 
-				const frame = isCompact ? NO_FRAME : FRAME;
-				const inputTextY = layout.y + frame.top;
-				if (
-					clickY < inputTextY ||
-					clickY >= layout.y + layout.height - frame.top
-				) {
+				if (clickY < layout.y || clickY >= layout.y + layout.height) {
 					return false;
 				}
 
 				// Text starts right after the prompt
-				const inputTextX = layout.x + frame.left + PROMPT_WIDTH;
-				const lineWidth = Math.max(
-					1,
-					layout.width - frame.left - frame.right - PROMPT_WIDTH,
-				);
-				const lineIndex = clickY - inputTextY;
-				const colInLine = Math.max(0, clickX - inputTextX);
+				const lineWidth = Math.max(1, layout.width - PROMPT_WIDTH);
+				const lineIndex = clickY - layout.y;
+				const colInLine = Math.max(0, clickX - layout.x - PROMPT_WIDTH);
 				const cursorPos = clickToCharOffset(
 					messageRef.current,
 					lineWidth,
@@ -456,28 +441,16 @@ export default function InputBox({
 				setCursorOffset({offset: before.length});
 				return true;
 			},
-			[isDisabled, isCompact],
+			[isDisabled],
 		),
 	);
 
-	const modeTag = autocomplete.isActive
-		? autocomplete.type === 'command'
-			? ' CMD '
-			: ' FILE '
-		: undefined;
-
 	return (
 		<Box flexDirection="column" flexShrink={0}>
-			<Box
-				ref={boxRef}
-				alignItems={isCompact ? undefined : 'center'}
-				borderStyle={isCompact ? undefined : 'round'}
-				borderColor={isDisabled ? 'gray' : 'magenta'}
-				paddingX={isCompact ? 0 : 1}
-			>
+			<Box ref={boxRef}>
 				<Box width={PROMPT_WIDTH} flexShrink={0}>
 					<Text bold color={isDisabled ? 'gray' : 'magenta'}>
-						{isCompact ? '> ' : isDisabled ? '⊘ ' : '❯ '}
+						{'> '}
 					</Text>
 				</Box>
 				<Box flexGrow={1} flexShrink={1} flexBasis={0}>
@@ -496,15 +469,9 @@ export default function InputBox({
 						onSubmit={() => {}}
 					/>
 				</Box>
-				{!isCompact && modeTag && (
-					<Text bold backgroundColor="magenta" color="white">
-						{modeTag}
-					</Text>
-				)}
 			</Box>
 			{autocomplete.isActive && (
 				<AutocompleteView
-					isCompact={isCompact}
 					suggestions={autocomplete.suggestions}
 					selectedIndex={autocomplete.selectedIndex}
 				/>

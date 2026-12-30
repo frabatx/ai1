@@ -1,95 +1,59 @@
-# Contributing to instagram-cli
+# Contributing
 
-Thank you for contributing to instagram-cli!
+Bugs and ideas are welcome in the [issues](https://github.com/frabatx/ai1/issues). For anything bigger than a fix, open an issue before writing it.
 
-## How to Contribute
+Never put in an issue, a commit or a test what belongs to someone: messages, usernames, tokens, answers of a service. The logs don't have them on purpose, but read what you attach.
 
-> If you are experienced in contributing to open-source projects, jump ahead to [DEVELOPMENT.md](./DEVELOPMENT.md) for setup and code contribution instructions.
+Not accepted: bots, mass messages, collecting data, hiding from the others what the official apps show them.
 
-### 1. Create an Issue
-
-Before working on any changes, **you must first create an issue** in the [Issues](../../issues) section so that everyone is informed and you can receive feedback from others in the community and maintainers. Your issue should fall into one of these categories:
-
-- **Bug Report** – If you've found a bug, please provide clear steps to reproduce it.
-- **Feature Request** – If you have an idea for a new feature, describe its purpose and how it improves the project.
-
-> [!IMPORTANT]
-> Please clearly indicate that you are working on the issue by commenting or assigning yourself to it. Otherwise, we assume the issue is up for grabs or will be worked on by maintainers.
-
-### 2. Fork the Repository
-
-Fork this repository to your own GitHub account and clone it locally:
+## Working on it
 
 ```bash
-git clone https://github.com/<your-username>/instagram-cli.git
-cd instagram-cli
+npm ci              # also applies the patches in patches/
+npm run demo        # builds and opens the app with made-up chats
+npm run dev         # builds again at every change
+npm start           # runs what was built, with your account
+npm test
+npm run lint        # prettier and xo
+npm run build       # checks the types and makes what is installed
 ```
 
-Add the original repository as an upstream remote:
+Use the demo for anything about the screen: it costs no requests, and nobody receives your tests. The settings are the real ones.
 
-```bash
-git remote add upstream https://github.com/supreme-gg-gg/instagram-cli.git
+Before a commit, `npm run lint`, `npm test` and `npm run build` must pass. Commit messages are one line that says what changed, after `[ADD]`, `[MOD]`, `[FIX]` or `[DEL]`. Work goes on in branches from `develop`; `main` has what is released.
+
+## How it is made
+
+```plaintext
+source/
+├── cli.ts            Start: settings, logs, checks on the connections
+├── config.ts         Settings, and where the files are
+├── commands/         One file for each command of the shell
+├── chat/             What a chat is, whatever the service: no React, no network
+├── connectors/       One folder for each service
+├── media/            Photos, videos, voice messages and the clipboard
+├── storage/          Secrets on the disk
+├── ui/               The screen: views, components, hooks
+├── demo/             A made-up service, left out of what is installed
+└── utils/
 ```
 
-### 3. Create a Feature Branch
+- `ui` and `chat` never import from `connectors`: they know only `chat/connector.ts`. See [docs/connectors.md](docs/connectors.md).
+- What must be right (what is read, what was sent, what a key does) is outside of React, in plain functions and classes that can be tried on their own.
+- How the screen behaves, and why, is in [docs/interface.md](docs/interface.md). What must stay private is in [docs/privacy.md](docs/privacy.md). Read them before changing those parts, and change them too.
+- Comments say why, in simple English. No comment is better than one that repeats the code.
+- A new dependency has to be worth it: each one can read everything the app reads.
 
-Create a new branch based on the issue you’re working on:
+## Tests
 
-```bash
-git checkout -b fix-bug-123  # For bug fixes
-git checkout -b feature-new-command  # For new features
+They are in `tests/` and use [AVA](https://github.com/avajs/ava). `_fake-chat.tsx` opens the whole screen with a made-up service: write keys, and look at what is on the screen.
+
+```tsx
+const connector = makeConnector();
+const {press, waitFor} = await open(t, connector);
+await waitFor('hello from alice');
+await press(ENTER, 'hi', ENTER);
+await connector.waitForCall('send');
 ```
 
-### 4. Make Your Changes
-
-Setup the development environment as per the instructions in [DEVELOPMENT.md](./DEVELOPMENT.md). More guidelines for contributing code are included there as well.
-
-### 5. Test Your Changes
-
-> [!IMPORTANT]
-> **PRs that have not been tested locally will be closed without review.**
-
-Before opening a PR, make sure that:
-
-1. **Tests and linters pass.** Run `npm test`, which runs Prettier, XO and the Ava test suite. If the pre-commit hooks did not run, also run `npm run format` and `npm run lint-check`. See [DEVELOPMENT.md](./DEVELOPMENT.md) for details.
-2. **You have run your change in the CLI**, not only built it. How you do this depends on what you changed:
-   - **UI-only changes** (layout, styling, keybindings, and similar): testing with mock data is fine (`npm run start:mock -- --chat | --feed | --story`). Attach screenshots or GIFs to your PR.
-   - **Changes involving API calls** (anything in `source/client.ts`, auth, realtime/MQTT, or new endpoints): you must test against a real Instagram account. Mock data cannot show how Instagram actually responds. Capturing real responses also makes it easier to update the mocks; see the [API Debugging Guide](./docs/api-debugging.md).
-3. **Your PR description says how you tested.** List the commands you ran and the scenarios you tried (e.g. "sent a text and an image in a DM and a group chat").
-
-If you cannot test against a real account (for example because your account is restricted) but you believe the change is correct, say so in your PR description. Explain why you could not test it and what you did to check it instead. Untested API changes are reviewed more slowly and may need a maintainer to test them before they can be merged.
-
-> [!TIP]
-> During development, we recommend using a secondary Instagram account if you are making a lot of API calls to avoid appearing suspicious to Instagram.
-
-### 6. Submit a Pull Request (PR)
-
-Once you're done with your changes:
-
-0. Update with latest main branch: `git fetch upstream && git rebase upstream/main`
-1. Push your branch to your forked repository: `git push origin feature-new-command`
-2. Open a Pull Request (PR) against the `main` branch of this repository.
-3. In your PR description, mention the issue number it resolves (e.g., `Closes #123`).
-4. Wait for review and respond to any feedback.
-
-### 7. Releases and Versioning
-
-You don't need to worry about changing version numbers; maintainers will handle that during the release process.
-
-Releases are created manually through GitHub's release page. Select the commit to release (normally the latest `main`), create a tag named `ts-vX.Y.Z`, and publish a stable release. Drafts and prereleases do not publish to npm.
-
-The release workflow sets `package.json` and `package-lock.json` to the tag's version before building and publishing to npm. After npm publishing succeeds, it opens a version update PR from `release/version-X.Y.Z` to `main` and updates the Homebrew formula. Merge that PR after the required checks pass. No manual version edit or branch protection bypass is needed. An older release will not lower the version on `main`, and repeated PR creation attempts reuse an existing open PR or branch.
-
-**Semantic Versioning:**
-
-- Bug fixes increment the patch version (e.g., `1.0.1`)
-- New features increment the minor version (e.g., `1.1.0`)
-- Breaking changes increment the major version (e.g., `2.0.0`)
-
-## Code of Conduct
-
-Be respectful to others in the community. Follow GitHub’s [Community Guidelines](https://docs.github.com/en/site-policy/github-terms/github-community-guidelines).
-
-## License
-
-By contributing, you agree that your contributions will be licensed under the same license as this project.
+Tests never connect to a service, never touch the real Keychain, clipboard or settings, and have only made-up names in them.

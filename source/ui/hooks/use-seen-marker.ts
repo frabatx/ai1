@@ -1,15 +1,15 @@
 import {useEffect, useRef, useState} from 'react';
-import type {InstagramClient} from '../../client.js';
-import type {Message} from '../../types/instagram.js';
+import type {Connector} from '../../chat/connector.js';
+import type {Message} from '../../chat/types.js';
 import {isConnectionProblem} from '../../utils/error-text.js';
-import type {ReadState} from '../../utils/read-state.js';
+import type {ReadState} from '../../chat/read-state.js';
 import {useRetry} from './use-retry.js';
 
 // Passing by a chat, or by the window, is not reading
 const READING_DELAY_MS = 500;
 
 type SeenMarkerOptions = {
-	readonly client: Pick<InstagramClient, 'runInBackground'>;
+	readonly connector: Pick<Connector, 'runInBackground'>;
 	readonly threadId: string | undefined;
 	readonly messages: Message[];
 	readonly readState: ReadState;
@@ -23,7 +23,7 @@ type SeenMarkerOptions = {
 
 /** Tells the sender that a chat was read, only once it really is. */
 export function useSeenMarker({
-	client,
+	connector,
 	threadId,
 	messages,
 	readState,
@@ -67,7 +67,7 @@ export function useSeenMarker({
 			try {
 				await markRef.current();
 			} catch (error) {
-				// Logged by the client. The chat stays unread: the next message, or
+				// Logged by the connector. The chat stays unread: the next message, or
 				// coming back to it, tries again
 				if (isCurrent && isConnectionProblem(error)) setFailedId(itemId);
 			}
@@ -81,7 +81,7 @@ export function useSeenMarker({
 
 	useRetry(
 		itemId !== undefined && failedId === itemId,
-		async () => client.runInBackground(async () => markRef.current()),
+		async () => connector.runInBackground(async () => markRef.current()),
 		{
 			startAgain: connection,
 			scope: itemId,

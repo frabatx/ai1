@@ -2,7 +2,7 @@
 
 import {PassThrough} from 'node:stream';
 import test from 'ava';
-import {ConnectionWatchdog} from '../source/utils/connection-watchdog.js';
+import {ConnectionWatchdog} from '../source/connectors/instagram/connection-watchdog.js';
 
 const SECOND = 1000;
 

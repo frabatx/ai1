@@ -2,39 +2,30 @@ import {Buffer} from 'node:buffer';
 import React, {useMemo} from 'react';
 import {Box, Text} from 'ink';
 import Image, {useTerminalInfo} from 'ink-picture';
-import {PHOTO_VIEWS} from '../../utils/photo.js';
-import {fitInArea} from '../../utils/video-player.js';
+import {PHOTO_VIEWS} from '../../media/photo.js';
+import {fitInArea} from '../../media/video-player.js';
 import {useImageProtocol} from '../hooks/use-image-protocol.js';
 import type {PhotoDraft} from '../hooks/use-photo-draft.js';
 
 type PhotoDraftViewProperties = {
 	readonly draft: PhotoDraft;
-	readonly isCompact: boolean;
 	readonly hasPreview: boolean;
 };
 
-const MAX_CELLS = {
-	compact: {columns: 12, rows: 3},
-	classic: {columns: 24, rows: 6},
-};
+const MAX_CELLS = {columns: 12, rows: 3};
 
 /** The photo about to be sent, and for how long the other person can see it. */
 export default function PhotoDraftView({
 	draft: {photo, view, isSending, isUncertain},
-	isCompact,
 	hasPreview,
 }: PhotoDraftViewProperties) {
 	const imageProtocol = useImageProtocol();
 	const {cellWidth, cellHeight} = useTerminalInfo();
 	const file = useMemo(() => Buffer.from(photo.data), [photo.data]);
-	const size = fitInArea(photo, {
-		...MAX_CELLS[isCompact ? 'compact' : 'classic'],
-		cellWidth,
-		cellHeight,
-	});
+	const size = fitInArea(photo, {...MAX_CELLS, cellWidth, cellHeight});
 
 	return (
-		<Box columnGap={1} flexShrink={0} paddingX={isCompact ? 0 : 1}>
+		<Box columnGap={1} flexShrink={0}>
 			{hasPreview && (
 				<Box
 					width={Math.max(1, Math.ceil(size.width / cellWidth))}

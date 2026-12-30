@@ -8,7 +8,8 @@ import test from 'ava';
 import {configFile} from './_temporary-home.js';
 
 const {ConfigManager} = await import('../source/config.js');
-const {parseMessageItem} = await import('../source/utils/message-parser.js');
+const {parseMessageItem} =
+	await import('../source/connectors/instagram/message-parser.js');
 const {
 	checkServer,
 	describeServers,
@@ -18,7 +19,7 @@ const {
 	isUntrustedServerError,
 	secureConnections,
 	untrustedServerMessage,
-} = await import('../source/utils/secure-connections.js');
+} = await import('../source/connectors/instagram/secure-connections.js');
 
 const certificate = (owner: string, host = 'i.instagram.com') =>
 	({
@@ -59,10 +60,10 @@ test.serial('GIFs are the only exception, when asked for', async t => {
 	const host = 'media1.giphy.com';
 	const giphy = certificate('Giphy, Inc.', host);
 	t.truthy(checkServer(host, giphy));
-	await ConfigManager.getInstance().set('chat.gifs', true);
+	await ConfigManager.getInstance().set('instagram.gifs', true);
 	t.true(fs.readFileSync(configFile, 'utf8').includes('gifs: true'));
 	t.is(checkServer(host, giphy), undefined);
-	await ConfigManager.getInstance().set('chat.gifs', false);
+	await ConfigManager.getInstance().set('instagram.gifs', false);
 	// It is not a server of Instagram, so it is not listed as one
 	t.false(getVerifiedServers().some(server => server.host === host));
 });
@@ -84,12 +85,12 @@ test.serial('GIFs stay closed until someone asks for them', async t => {
 	t.like(parse(), {itemType: 'placeholder'});
 	t.false(JSON.stringify(parse()).includes('giphy.com'));
 
-	await ConfigManager.getInstance().set('chat.gifs', true);
+	await ConfigManager.getInstance().set('instagram.gifs', true);
 	t.like(parse(), {
 		itemType: 'media',
-		media: {image_versions2: {candidates: [{url}]}},
+		media: {photos: [{ref: url}]},
 	});
-	await ConfigManager.getInstance().set('chat.gifs', false);
+	await ConfigManager.getInstance().set('instagram.gifs', false);
 });
 
 test.serial('every connection of the app goes through the checks', async t => {

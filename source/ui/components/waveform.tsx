@@ -1,6 +1,6 @@
 import React, {useMemo} from 'react';
 import {Text} from 'ink';
-import {getWaveBars} from '../../utils/waveform.js';
+import {getWaveBars} from '../../media/waveform.js';
 
 type WaveformProperties = {
 	readonly samples: readonly number[] | undefined;
