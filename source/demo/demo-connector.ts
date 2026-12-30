@@ -196,7 +196,7 @@ export class DemoConnector
 		view: PhotoView,
 	): Promise<string> {
 		const ref = `photo-${this.lastId}`;
-		this.files.set(ref, async () => data);
+		if (view === 'keep') this.files.set(ref, async () => data);
 		const message = this.add(
 			threadId,
 			ME,

@@ -52,7 +52,7 @@ export async function makePhoto(
 		const [red, green, blue] = color.map(value => Math.round(value));
 		image.bitmap.data.writeUInt32BE(rgbaToInt(red!, green!, blue!, 255), index);
 	});
-	return image.getBuffer('image/png');
+	return image.getBuffer('image/jpeg');
 }
 
 /** How loud a made-up voice is at each moment, from 0 to 1 */

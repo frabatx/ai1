@@ -9,7 +9,7 @@
 
 <p align="center">
   <img alt="Made on macOS" src="https://img.shields.io/badge/made%20on-macOS-black?logo=apple">
-  <img alt="Node.js 22.19 or later" src="https://img.shields.io/badge/Node.js-22.19%2B-5FA04E?logo=nodedotjs&logoColor=white">
+  <img alt="Node.js 22 or 24" src="https://img.shields.io/badge/Node.js-22%20%7C%2024-5FA04E?logo=nodedotjs&logoColor=white">
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-2ea44f">
   <img alt="Unofficial" src="https://img.shields.io/badge/unofficial-not%20by%20Meta-orange">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6f42c1">
@@ -37,13 +37,13 @@ You are working. The phone lights up, you pick it up to answer one message, and 
 
 AI1 keeps the message and leaves out the rest. It is a window next to your work: a row for each chat, you answer, you go back.
 
-| With the phone in your hand                      | With AI1                                                              |
-| ------------------------------------------------ | --------------------------------------------------------------------- |
-| You open it for a message and land on a feed     | It opens on your chats, and there is nothing else                     |
-| Stories, suggestions, one more reel              | Only what your friends send you. Reels too, unless you hide them      |
-| A buzz for everything                            | Notifications are off until you turn them on                          |
-| To listen to a voice message you stop everything | It plays while you write, to the same person or to someone else       |
-| You leave the keyboard                           | You never do: every action has a key, and the last row says which one |
+| With the phone in your hand                      | With AI1                                                                            |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| You open it for a message and land on a feed     | It opens on your chats. There is no feed and no stories to browse                   |
+| Stories, suggestions, one more reel              | Only what people send you. You can hide the reels too                               |
+| A buzz for everything                            | Desktop notifications are off until you turn them on                                |
+| To listen to a voice message you stop everything | It plays while you write, to the same person or to someone else                     |
+| You leave the keyboard                           | You don't have to: there is a key for it, and the last row suggests the useful ones |
 
 ## What it does
 
@@ -56,7 +56,7 @@ AI1 keeps the message and leaves out the rest. It is a window next to your work:
 - **Voice messages.** They play inside the conversation, with their wave, at 1x, 1.5x or 2x. When one ends, the next one of the same person starts.
 - **Photos and videos.** You see them in the terminal, small in the chat or on the whole window. Reels as well.
 - **Send a photo.** Paste it from the clipboard and choose how long it stays: in the chat, to view once, or to replay.
-- **Read and unread.** A chat is marked as seen only when you are really looking at it, and you can put it back among those to read.
+- **Read and unread.** A chat is marked as seen when its last messages are on screen and the window is in front, if the terminal can tell, as Ghostty does. You can also put it back among those to read.
 
 <table>
   <tr>
@@ -94,17 +94,18 @@ flowchart LR
     B -- "No: a proxy, an antivirus,<br/>an unknown server" --> D["Closed before<br/>anything is sent"]
 ```
 
-- **It checks who answers.** Every connection must reach a server of Instagram, with a certificate that belongs to Meta and comes from a public authority. If something in the middle tries to read the traffic, such as a company proxy, the app stops instead of going through it. Only you can turn this off.
+- **It checks who answers.** Every connection to Instagram must reach one of its servers, with a certificate that belongs to Meta and comes from a public authority. If something in the middle tries to read the traffic, such as a company proxy, the app stops instead of going through it. Only you can turn this off.
 - **Your messages are not written to the disk.** Messages, photos, videos and voices stay in memory and go away when you close it. Only what you choose to download is saved. Desktop notifications start turned off, because the system can keep them.
 - **What keeps you logged in is encrypted.** On a Mac the key is in the Keychain. The password is never kept.
-- **Nobody else is told.** There is no telemetry and no server of this project. The app talks only to the services you log in to. GIFs are kept by Giphy, so they are not loaded unless you ask for them.
-- **The logs don't know your friends.** No messages and no names in them, and they are deleted after two weeks.
-- **It asks for little.** While nothing happens it makes no requests at all, and those it makes on its own have a limit for each hour.
+- **Nobody else is told.** There is no telemetry and no server of this project. The app talks only to Instagram. GIFs are the one exception: they are kept by Giphy, so they are not loaded until you turn them on.
+- **The logs don't know your friends.** No messages and no names in them. Those older than two weeks are deleted when you open the app.
+- **It asks for little.** New messages arrive on a connection that stays open, so there is no need to keep asking. When that connection drops the app checks on its own, more and more rarely, and those checks have a limit for each hour that you can change.
 
-You don't have to take it on trust: the settings show which servers were reached, who they belong to and how many requests were made.
+You don't have to take it on trust: the settings show the servers that were checked, who they belong to and how many requests were counted.
 
 <p align="center">
   <img src="docs/readme/settings.png" alt="The settings, with the servers that were checked and the number of requests" width="640">
+  <br><sub>An example: the numbers are made up, and there is nothing of a real account in it</sub>
 </p>
 
 What it can't do is just as important: Instagram still reads what you write, as with its own app, and a program that runs on your computer with your user can see what you see. All the details are in [What stays private, and how](docs/privacy.md).
@@ -113,7 +114,7 @@ What it can't do is just as important: Instagram still reads what you write, as 
 
 ## Try it without an account
 
-The demo is the whole app with made-up chats, like the ones in these pictures. It connects to nothing.
+The demo is the same screen with made-up chats, like the ones in these pictures, and connects to nothing. The settings are the ones of the real app, and pasting and downloading work on your computer as usual.
 
 ```bash
 git clone https://github.com/frabatx/ai1.git
@@ -124,7 +125,7 @@ npm run demo
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 22.19 or later, [FFmpeg](https://ffmpeg.org) for videos and voice messages, and a terminal that can show pictures, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/). From the same folder:
+You need [Node.js](https://nodejs.org) 22 or 24, up to date, [FFmpeg](https://ffmpeg.org) for videos and voice messages, and a terminal that can show pictures, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/). From the same folder:
 
 ```bash
 npm run build
@@ -138,25 +139,25 @@ It is made and tried on macOS, and it should work on Linux too. The [guide](docs
 
 ## The keys to start with
 
-The last row of the screen always shows the keys that work at that moment, so there is nothing to learn by heart.
+The last row of the screen suggests the keys that are useful at that moment, so there is nothing to learn by heart.
 
-| Key           | What it does                                                    |
-| ------------- | --------------------------------------------------------------- |
-| `Enter`       | Opens a chat, sends a message, plays a voice, opens a photo     |
-| `Tab`         | From writing to the messages, and back                          |
-| `j` `k`       | Move among chats and messages, as the arrows do                 |
-| `r` `a`       | Reply to a message, react to it                                 |
-| `Ctrl+V`      | Pastes a photo                                                  |
-| `Ctrl+P`      | Pauses a voice message, wherever you are. `Ctrl+S` is its speed |
-| `u`           | Marks a chat as read or unread                                  |
-| `s` `Esc` `q` | Settings, back, quit                                            |
+| Key           | What it does                                                        |
+| ------------- | ------------------------------------------------------------------- |
+| `Enter`       | Opens a chat, sends a message, plays a voice, opens a photo         |
+| `Tab`         | From writing to the messages, and back                              |
+| `j` `k`       | Move among chats and messages, as the arrows do                     |
+| `r` `a`       | Reply to a message, react to it                                     |
+| `Ctrl+V`      | Pastes a photo                                                      |
+| `Ctrl+P`      | Pauses a voice message, also while you write. `Ctrl+S` is its speed |
+| `u`           | Marks a chat as read or unread                                      |
+| `s` `Esc` `q` | Settings, back, quit                                                |
 
 The mouse works too. All the keys, the commands and the settings are in the [guide](docs/guide.md#keys).
 
 ## Good to know
 
 - **Chats encrypted end to end** on Instagram are not supported.
-- **Calls, stories and the feed** are left out on purpose.
+- **Calls, the feed and browsing stories** are left out on purpose. A story that someone sends you in a chat is there.
 - **Videos** need a terminal with the Kitty graphics protocol. Without it you still have the rest.
 - **It is a chat for people.** Contributions for bots, mass messages or collecting data are not accepted.
 
