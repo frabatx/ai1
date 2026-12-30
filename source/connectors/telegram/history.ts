@@ -81,7 +81,7 @@ export async function loadHistory(
 		{messages: found, users: [], chats: []},
 		askedAt,
 	);
-	if (!cursor) memory.chats.noteLatest(threadId);
+	if (!cursor) memory.chats.noteLatest(threadId, page.at(-1), askedAt);
 	return {
 		messages: page,
 		cursor: isOver ? undefined : String(offsetId),

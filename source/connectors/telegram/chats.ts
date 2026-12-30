@@ -132,15 +132,23 @@ export class Chats {
 		return this.chats.get(id)?.lastMessageId === messageId;
 	}
 
-	/** Its latest page was loaded: after the last one known there is nothing. */
-	public noteLatest(id: string): void {
+	/** Only what is still in the latest page can tell where the chat ends. */
+	public noteLatest(
+		id: string,
+		latest: Message | undefined,
+		askedAt: number,
+	): void {
 		const chat = this.chats.get(id);
-		const latest = this.options.getLatest(id, Infinity);
-		if (!chat || !latest) return;
+		if (!chat || !latest || chat.askedAt > askedAt) return;
+		// Another message may have arrived while the page was on its way
+		const lastNumber = getNumber(latest.id);
+		if (lastNumber < getNumber(chat.lastMessageId ?? '0')) return;
+
 		this.chats.set(id, {
 			...chat,
 			lastMessageId: latest.id,
-			lastNumber: getNumber(latest.id),
+			lastActivity: latest.timestamp,
+			lastNumber,
 		});
 	}
 
@@ -235,17 +243,23 @@ export class Chats {
 						unreadCount: Math.max(
 							unreadCount,
 							this.options.countReceived(id, number),
+							// Even if every number just read was a message from someone
+							// else, some of the ones in the list can still be after it
+							number >= chat.lastNumber
+								? 0
+								: chat.unreadCount - (number - chat.readByMe),
 						),
 					},
 		);
 	}
 
 	/** Takes note of until where the others have read. */
-	public noteSeen(id: string, number: number): void {
+	public noteSeen(id: string, number: number): number {
 		this.update(id, chat => ({
 			...chat,
 			readByOthers: Math.max(chat.readByOthers, number),
 		}));
+		return this.chats.get(id)?.readByOthers ?? number;
 	}
 
 	/** @param until - Seconds since the epoch */

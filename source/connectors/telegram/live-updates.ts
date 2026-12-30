@@ -208,11 +208,11 @@ export class LiveUpdates {
 
 	private noteSeen(threadId: string, number: number): void {
 		const {memory, emit} = this.options;
-		memory.chats.noteSeen(threadId, number);
+		const readByOthers = memory.chats.noteSeen(threadId, number);
 		// In a group it says that someone has read, but not who
 		const {kind} = memory.people.get(threadId) ?? {};
 		if (kind !== 'person' && kind !== 'bot') return;
-		const seen = memory.getLatest(threadId, number);
+		const seen = memory.getLatest(threadId, readByOthers);
 		if (seen) emit('seen', {threadId, messageId: seen.id});
 	}
 

@@ -351,13 +351,72 @@ test('a message that is no longer there does not come back with an older answer'
 	);
 });
 
+test('a chat does not end at an older message when the whole page is taken back', async t => {
+	const {client, server, getEvents} = await openWith(
+		t,
+		[makeDialog(ALICE, 10, {readInboxMaxId: 5, unreadCount: 3})],
+		[makeMessage(10, ALICE), makeMessage(5, ALICE)],
+	);
+	const late = answerLate(server, 'messages.getHistory', {
+		...toPage(makeMessage(10, ALICE)),
+		_: 'messages.messagesSlice',
+		count: 8,
+	});
+	const loading = client.getMessages(alice, {limit: 1});
+	await late.isAsked();
+	server.push({_: 'updateDeleteMessages', messages: [10], ...server.count()});
+	await until(() => getEvents('removal').length > 0);
+	late.arrive();
+	const page = await loading;
+	t.deepEqual(page.messages, []);
+	server.answer('messages.readHistory', () => ({
+		_: 'messages.affectedMessages',
+		...server.count(),
+	}));
+	await client.markAsSeen(alice, `${alice}/5`);
+	const current = await client.openPerson(alice);
+	t.true(current.unread);
+});
+
+test('a page cannot restore an old last message missing from both the page and the list', async t => {
+	const {client, server} = await openWith(
+		t,
+		[makeDialog(ALICE, 10)],
+		[makeMessage(10, ALICE)],
+	);
+	const last = makeMessage(9, ALICE);
+	server.answer('messages.getDialogs', () =>
+		makeDialogs([makeDialog(ALICE, 9)], [last]),
+	);
+	await client.getThreads('main', {limit: 20});
+	server.answer('messages.getHistory', () => toPage(last));
+	await client.getMessages(alice, {limit: 10});
+	const current = await client.openPerson(alice);
+	t.is(current.lastMessage?.id, `${alice}/9`);
+});
+
+test('a removal found by asking for the message also clears its preview', async t => {
+	const {client, server} = await openWith(
+		t,
+		[makeDialog(ALICE, 10, {readInboxMaxId: 9, unreadCount: 1})],
+		[makeMessage(10, ALICE), makeMessage(9, ALICE)],
+	);
+	server.answer('messages.getMessages', () =>
+		toPage({_: 'messageEmpty', id: 10}),
+	);
+	t.is(await client.getMessage(alice, `${alice}/10`), undefined);
+	const current = await client.openPerson(alice);
+	t.is(current.lastMessage?.id, `${alice}/9`);
+	t.false(current.unread);
+});
+
 test('of two lists the one asked last counts', async t => {
 	const messages = [
 		makeMessage(10, ALICE),
 		makeMessage(9, ALICE, {out: true}),
 		makeMessage(8, ALICE, {out: true}),
 	];
-	const {client, server} = await openWith(
+	const {client, server, getEvents} = await openWith(
 		t,
 		[makeDialog(ALICE, 10, {readInboxMaxId: 7, unreadCount: 1})],
 		messages,
@@ -407,6 +466,7 @@ test('of two lists the one asked last counts', async t => {
 		},
 	);
 	await aMoment();
+	t.false(getEvents('seen').some(({messageId}) => messageId === `${alice}/8`));
 	t.like(await client.openPerson(alice), {
 		unread: false,
 		seenId: `${alice}/9`,

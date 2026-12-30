@@ -66,12 +66,10 @@ export async function askMessages(
 			: {_: 'messages.getMessages', id},
 	);
 	if (answer._ === 'messages.messagesNotModified') return [];
-	memory.noteMissing(
-		toChannel(threadId),
-		answer.messages
-			.filter(({_: kind}) => kind === 'messageEmpty')
-			.map(({id: number}) => number),
-	);
+	const missing = answer.messages
+		.filter(({_: kind}) => kind === 'messageEmpty')
+		.map(({id: number}) => number);
+	if (missing.length > 0) memory.forget(toChannel(threadId), missing);
 	return memory.addMessages(
 		{
 			...answer,

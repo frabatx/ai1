@@ -234,6 +234,21 @@ const readOnPhone = (
 	ptsCount: 0,
 });
 
+test('a late reading on the phone leaves unread messages not loaded here', async t => {
+	const {client, server, getEvents} = await openWith(
+		t,
+		[makeDialog(ALICE, 10, {readInboxMaxId: 7, unreadCount: 2})],
+		[makeMessage(10, ALICE, {out: true})],
+	);
+	// Reading up to 8 came before the message at 9. Only our answer is here.
+	server.push({...readOnPhone(8, 0), ...server.count()});
+	await until(() => getEvents('thread').length > 0);
+	t.true(await isUnread(client, alice));
+	server.push({...readOnPhone(9, 0), ...server.count()});
+	await until(() => getEvents('thread').length > 1);
+	t.false(await isUnread(client, alice));
+});
+
 test('what came after a reading on the phone is still to read', async t => {
 	const {client, server, getEvents} = await openUnread(t);
 	const {pts} = server.count();
