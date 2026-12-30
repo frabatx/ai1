@@ -557,8 +557,11 @@ export class ChatStore {
 	}
 
 	/** Something changed about a message: its text, or who has read it. */
-	public updateMessage(key: WAMessageKey, update: Partial<WAMessage>): void {
-		const chat = this.findChatOf(key);
+	public updateMessage(
+		key: WAMessageKey,
+		update: Partial<WAMessage>,
+		chat = this.findChatOf(key),
+	): void {
 		if (!chat) return;
 		const isRemoval =
 			update.message === null || update.messageStubType === Stub.REVOKE;

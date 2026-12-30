@@ -12,6 +12,8 @@ export class Sending {
 	public readonly confirmed: Promise<void>;
 	public readonly startedAt = Date.now();
 	public readonly chat: Chat;
+	/** A later attempt can use the hidden id instead of the number. */
+	public readonly addresses = new Set<string>();
 	public message: WAMessage;
 	/** Whether who sent it was told that it may not be there */
 	public isUncertain = false;
@@ -20,6 +22,7 @@ export class Sending {
 	constructor(chat: Chat, message: WAMessage) {
 		this.chat = chat;
 		this.message = message;
+		this.addresses.add(normalizeJid(message.key.remoteJid));
 		this.confirmed = new Promise(resolve => {
 			this.confirm = resolve;
 		});
@@ -49,6 +52,7 @@ export class Outbox {
 		const known = this.get(chat, message.key.id ?? '');
 		if (known) {
 			// It is tried again: the first time can still turn out to be good
+			known.addresses.add(normalizeJid(message.key.remoteJid));
 			known.message = message;
 			return known;
 		}
@@ -77,8 +81,7 @@ export class Outbox {
 		this.forgetOld();
 		const address = normalizeJid(remoteJid);
 		return [...this.sendings].find(
-			({message: {key}}) =>
-				key.id === id && normalizeJid(key.remoteJid) === address,
+			({message: {key}, addresses}) => key.id === id && addresses.has(address),
 		);
 	}
 

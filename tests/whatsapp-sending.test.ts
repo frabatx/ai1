@@ -6,6 +6,7 @@ import {
 	anna,
 	annaHidden,
 	bruno,
+	brunoHidden,
 	group,
 	inChat,
 	makeBoom,
@@ -478,3 +479,49 @@ test('in a group too, once all of them have seen it', async t => {
 	see(bruno);
 	t.deepEqual(getLive('seen'), [{threadId: group, messageId: id}]);
 });
+
+test('the first answer still counts after a retry to the hidden id', async t => {
+	const opened = await openEngine();
+	const {engine, receive, getSocket, getLive} = opened;
+	receive(makeMessage({id: 'A'}, 'Hi'));
+	const socket = getSocket();
+	const send = async () => engine.sendText(anna, 'For Anna', {sendingId: '1'});
+	socket.sendError = makeBoom(408);
+	await t.throwsAsync(send(), {message: 'uncertain'});
+	socket.emit('lid-mapping.update', {lid: annaHidden, pn: anna});
+	receive(makeMessage({id: 'B', remoteJidAlt: brunoHidden}, 'From Bruno', 2));
+	socket.sendError = makeBoom(403);
+	await t.throwsAsync(send(), {message: 'uncertain'});
+	const {messageId = ''} = socket.asked[0]!;
+	say(opened, messageId, WAMessageStatus.READ);
+	t.like(getLive('message').at(-1), {threadId: anna, text: 'For Anna'});
+	const {threads} = await engine.getThreads('chats', page);
+	t.is(threads.find(({id}) => id === anna)?.seenId, mineIn(anna, messageId));
+	t.is(threads.find(({id}) => id === brunoHidden)?.seenId, undefined);
+	await send();
+	t.is(socket.asked.length, 2);
+});
+
+test.serial(
+	'a failed upload cannot undo a confirmation that came in the meantime',
+	async t => {
+		const opened = await openEngine();
+		const {engine, receive, getSocket} = opened;
+		receive(makeMessage({id: 'A'}, 'Hi'));
+		const socket = getSocket();
+		fakeUploads(t, () => {
+			const id = socket.asked[0]?.messageId;
+			if (id) {
+				say(opened, id, WAMessageStatus.DELIVERY_ACK);
+				throw new Error('Made up');
+			}
+		});
+		socket.sendError = makeBoom(408);
+		await t.throwsAsync(engine.sendMedia(anna, photo, 'keep'), {
+			message: 'uncertain',
+		});
+		const id = await engine.sendMedia(anna, photo, 'keep');
+		t.is(id, mineIn(anna, socket.asked[0]!.messageId!));
+		t.is(socket.asked.length, 1);
+	},
+);

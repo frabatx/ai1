@@ -559,6 +559,12 @@ export class Engine implements WorkerMethods {
 				await this.send(this.getChat(threadId), key.id, outgoing);
 			}
 		} catch (error) {
+			// A confirmation can arrive even while another upload fails.
+			const current = this.store.lookUp(threadId);
+			if (current && this.store.findMessage(current, key)) {
+				return this.store.toShownId(current, key);
+			}
+
 			// What goes wrong now says nothing of the time before
 			if (!this.outbox.get(chat, key.id)?.isUncertain) throw error;
 			throw new Problem('uncertain', {cause: error});
@@ -798,8 +804,8 @@ export class Engine implements WorkerMethods {
 		events.on('messages.update', updates => {
 			for (const {key, update} of updates) {
 				const isThere = (update.status ?? 0) >= WAMessageStatus.SERVER_ACK;
-				if (isThere) this.confirmSent(key);
-				this.store.updateMessage(key, update);
+				const sentTo = isThere ? this.confirmSent(key) : undefined;
+				this.store.updateMessage(key, update, sentTo);
 			}
 		});
 		events.on('messages.reaction', reactions => {
@@ -904,13 +910,15 @@ export class Engine implements WorkerMethods {
 	}
 
 	/** Something is there, says who has it: it can be known before the answer. */
-	private confirmSent(key: WAMessageKey): void {
+	private confirmSent(key: WAMessageKey): Chat | undefined {
 		const chat = key.fromMe ? this.store.findByJid(key.remoteJid) : undefined;
 		const sending =
 			// The number it was sent to can have passed to someone else
 			this.outbox.getNamed(key) ??
 			(chat && this.outbox.get(chat, key.id ?? ''));
-		if (sending) this.confirm(sending);
+		if (!sending) return undefined;
+		this.confirm(sending);
+		return this.store.lookUp(sending.chat.id);
 	}
 
 	private confirm(sending: Sending): void {
