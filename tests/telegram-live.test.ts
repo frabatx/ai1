@@ -109,7 +109,7 @@ test('a busy chat does not make the others be forgotten', t => {
 	}
 
 	t.deepEqual(
-		memory.findByNumbers([1]).map(({id}) => id),
+		memory.findMessages(undefined, [1]).map(({id}) => id),
 		[`${alice}/1`],
 	);
 	t.is(memory.getMessage(`${group}/2`), undefined);
@@ -157,6 +157,61 @@ test('who has read is told only for a single person', async t => {
 	t.truthy(person.seenAt);
 	const several = await client.openPerson(group);
 	t.is(several.seenAt, undefined);
+});
+
+test('a message taken back is no longer to read', async t => {
+	const {server, getEvents} = await openChats(t);
+	const getLatest = (id: string) =>
+		getEvents('thread').findLast(thread => thread.id === id);
+	server.pushMessage(makeMessage(11, ALICE));
+	server.pushMessage(makeMessage(12, GROUP));
+	server.pushMessage(makeMessage(13, GROUP));
+	await until(() => getEvents('message').length === 3);
+	const remove = (...messages: number[]) => {
+		server.push({_: 'updateDeleteMessages', messages, ...server.count()});
+	};
+
+	// Here another one is still to read
+	remove(11, 13);
+	await until(() => getEvents('removal').length === 2);
+	t.false(getLatest(alice)?.unread);
+	t.is(getLatest(alice)?.lastMessage?.id, `${alice}/10`);
+	t.true(getLatest(group)?.unread);
+	remove(12);
+	await until(() => getEvents('removal').length === 3);
+	t.false(getLatest(group)?.unread);
+});
+
+test('what was marked by hand stays to read, and in a channel too it counts', async t => {
+	const {server, getEvents} = await openWith(
+		t,
+		[
+			makeDialog(ALICE, 11, {
+				readInboxMaxId: 10,
+				unreadCount: 1,
+				unreadMark: true,
+			}),
+			// Of the two that are to read here only the last one is known
+			makeDialog(CHANNEL, 9, {readInboxMaxId: 7, unreadCount: 2, pts: 50}),
+		],
+		[makeMessage(11, ALICE), makeMessage(9, CHANNEL, {fromId: undefined})],
+	);
+	const getLatest = (id: string) =>
+		getEvents('thread').findLast(thread => thread.id === id);
+	server.push(
+		{_: 'updateDeleteMessages', messages: [11], ...server.count()},
+		{
+			_: 'updateDeleteChannelMessages',
+			channelId: CHANNEL,
+			messages: [7, 8, 9],
+			pts: 53,
+			ptsCount: 3,
+		},
+	);
+	await until(() => getEvents('removal').length === 2);
+	t.true(getLatest(alice)?.unread);
+	t.true(getLatest(alice)?.isMarkedUnread);
+	t.false(getLatest(channel)?.unread);
 });
 
 test('what is done from the phone is seen here', async t => {

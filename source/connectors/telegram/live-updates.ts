@@ -1,10 +1,9 @@
 import type {PeersIndex, tl} from '@mtcute/core';
 import type {ConnectorEvents} from '../../chat/connector.js';
-import type {Message, Thread} from '../../chat/types.js';
-import {withOpenCount} from '../../chat/view-once.js';
+import type {Thread} from '../../chat/types.js';
 import {ARCHIVE, type ChatGroup} from './chats.js';
-import type {Memory} from './memory.js';
-import {parseReactions, toHeard, toMessageId} from './message-parser.js';
+import {toChannel, type Memory} from './memory.js';
+import {parseReactions, toOpened} from './message-parser.js';
 import type {FoldersUpdate} from './folders.js';
 import {toChannelId, toId} from './people.js';
 
@@ -41,7 +40,7 @@ export class LiveUpdates {
 
 			case 'updateEditMessage':
 			case 'updateEditChannelMessage': {
-				const message = this.options.memory.addMessage(update.message);
+				const message = this.options.memory.editMessage(update.message);
 				if (message) this.options.emit('change', message);
 				break;
 			}
@@ -57,40 +56,23 @@ export class LiveUpdates {
 			}
 
 			case 'updateReadMessagesContents': {
-				this.noteOpened(this.options.memory.findByNumbers(update.messages));
+				this.changeMessages(undefined, update.messages, toOpened);
 				break;
 			}
 
 			case 'updateChannelReadMessagesContents': {
-				const threadId = toChannelId(update.channelId);
-				this.noteOpened(
-					update.messages
-						.map(number =>
-							this.options.memory.getMessage(toMessageId(threadId, number)),
-						)
-						.filter(message => message !== undefined),
-				);
+				const channel = toChannelId(update.channelId);
+				this.changeMessages(channel, update.messages, toOpened);
 				break;
 			}
 
 			case 'updateDeleteMessages': {
-				const gone = this.options.memory.findByNumbers(update.messages);
-				for (const threadId of new Set(gone.map(one => one.threadId))) {
-					this.remove(
-						threadId,
-						gone.filter(one => one.threadId === threadId).map(({id}) => id),
-					);
-				}
-
+				this.remove(undefined, update.messages);
 				break;
 			}
 
 			case 'updateDeleteChannelMessages': {
-				const threadId = toChannelId(update.channelId);
-				this.remove(
-					threadId,
-					update.messages.map(number => toMessageId(threadId, number)),
-				);
+				this.remove(toChannelId(update.channelId), update.messages);
 				break;
 			}
 
@@ -121,11 +103,13 @@ export class LiveUpdates {
 		if (memory.chats.has(id)) emit('thread', toThread(id));
 	}
 
-	public remove(threadId: string, messageIds: readonly string[]): void {
+	/** @param channel - Missing when the numbers are of any other chat */
+	public remove(channel: string | undefined, numbers: readonly number[]): void {
 		const {memory, emit} = this.options;
-		memory.forgetMessages(threadId, messageIds);
-		emit('removal', {threadId, messageIds});
-		this.tellThread(threadId);
+		for (const event of memory.forget(channel, numbers)) {
+			emit('removal', event);
+			this.tellThread(event.threadId);
+		}
 	}
 
 	/** What happens to a chat, and not to what is written in it */
@@ -210,9 +194,10 @@ export class LiveUpdates {
 		emit('message', message);
 	}
 
-	private replace(message: Message): void {
-		this.options.memory.replaceMessage(message);
-		this.options.emit('change', message);
+	private changeMessages(...change: Parameters<Memory['change']>): void {
+		for (const message of this.options.memory.change(...change)) {
+			this.options.emit('change', message);
+		}
 	}
 
 	private changeReactions({
@@ -220,29 +205,11 @@ export class LiveUpdates {
 		msgId,
 		reactions,
 	}: tl.RawUpdateMessageReactions): void {
-		const {memory} = this.options;
-		const message = memory.getMessage(toMessageId(toId(peer), msgId));
-		if (!message) return;
-		this.replace({
+		const selfId = this.options.memory.people.getSelfId() ?? '';
+		this.changeMessages(toChannel(toId(peer)), [msgId], message => ({
 			...message,
-			reactions: parseReactions(
-				reactions,
-				memory.people.getSelfId() ?? '',
-				message.reactions,
-			),
-		});
-	}
-
-	/** From another device: what can be opened once is over, a voice was heard. */
-	private noteOpened(messages: readonly Message[]): void {
-		for (const message of messages) {
-			if (message.isOutgoing) continue;
-			if (message.itemType === 'voice' && message.isUnheard) {
-				this.replace(toHeard(message));
-			} else if (message.itemType === 'view_once' && !message.isOver) {
-				this.replace(withOpenCount(message, 1));
-			}
-		}
+			reactions: parseReactions(reactions, selfId, message.reactions),
+		}));
 	}
 
 	private noteSeen(threadId: string, number: number): void {

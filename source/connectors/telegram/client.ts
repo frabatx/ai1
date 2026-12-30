@@ -18,7 +18,6 @@ import type {
 	Thread,
 	ThreadPage,
 } from '../../chat/types.js';
-import {withOpenCount} from '../../chat/view-once.js';
 import type {MediaDownload} from '../../media/media-download.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {createContextualLogger} from '../../utils/logger.js';
@@ -35,8 +34,8 @@ import {
 import {loadHistory} from './history.js';
 import {makeLibrary} from './library.js';
 import {LiveUpdates} from './live-updates.js';
-import {Memory} from './memory.js';
-import {getNumber, toHeard} from './message-parser.js';
+import {Memory, toChannel} from './memory.js';
+import {getNumber, toOpened} from './message-parser.js';
 import {isChannelId, toChannelId} from './people.js';
 import {RequestGuard, RequestLimitError} from './request-guard.js';
 import {
@@ -336,9 +335,9 @@ export class TelegramClient
 		messageId: string,
 		isReplay: boolean,
 	): Promise<void> {
+		const {library, memory} = this.access;
 		// Telegram tells it once
 		if (isReplay) return;
-		const {library, memory} = this.access;
 		await this.attempt('mark as opened', async () => {
 			const id = [getNumber(messageId)];
 			if (isChannelId(threadId)) {
@@ -351,12 +350,7 @@ export class TelegramClient
 				);
 			}
 		});
-		const message = memory.getMessage(messageId);
-		if (message?.itemType === 'view_once') {
-			memory.replaceMessage(withOpenCount(message, message.openCount + 1));
-		} else if (message?.itemType === 'voice') {
-			memory.replaceMessage(toHeard(message));
-		}
+		memory.change(toChannel(threadId), [getNumber(messageId)], toOpened);
 	}
 
 	public async sendText(
@@ -446,7 +440,7 @@ export class TelegramClient
 				);
 			}
 
-			this.live.remove(threadId, [messageId]);
+			this.live.remove(toChannel(threadId), id);
 		});
 	}
 
@@ -510,10 +504,13 @@ export class TelegramClient
 		...answer
 	}: tl.updates.RawChannelDifferenceTooLong): void {
 		this.live.learn(answer);
-		for (const id of this.access.memory.addDialogs({
-			...answer,
-			dialogs: [dialog],
-		})) {
+		const {memory} = this.access;
+		// The library gives in order what happens, also while it asks for this
+		const askedAt = performance.now();
+		for (const id of memory.addDialogs(
+			{...answer, dialogs: [dialog]},
+			askedAt,
+		)) {
 			this.live.tellThread(id);
 			this.emit('incomplete', id);
 		}

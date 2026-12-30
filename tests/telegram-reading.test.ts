@@ -94,6 +94,17 @@ test('a chat that could not be read stays to read', async t => {
 	t.true(await isUnread(client, alice));
 });
 
+/** What Telegram says of a text sent to Alice */
+const takeText = (server: FakeServer, id: number) => {
+	server.answer('messages.sendMessage', () => ({
+		_: 'updateShortSentMessage',
+		out: true,
+		id,
+		date: 1_760_000_000 + id * 60,
+		...server.count(),
+	}));
+};
+
 const photoMedia: tl.RawMessageMediaPhoto = {
 	_: 'messageMediaPhoto',
 	photo: {

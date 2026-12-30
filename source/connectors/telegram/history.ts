@@ -35,6 +35,7 @@ export async function loadHistory(
 	{limit, cursor}: PageOptions & {readonly cursor?: string},
 ): Promise<MessagePage> {
 	const peer = await getPeer(access, threadId);
+	const askedAt = performance.now();
 	const found: tl.TypeMessage[] = [];
 	let offsetId = Number(cursor ?? 0);
 	let isOver = false;
@@ -68,11 +69,10 @@ export async function loadHistory(
 
 	await loadReplied(access, threadId, found);
 	return {
-		messages: access.memory.addMessages({
-			messages: found,
-			users: [],
-			chats: [],
-		}),
+		messages: access.memory.addMessages(
+			{messages: found, users: [], chats: []},
+			askedAt,
+		),
 		cursor: isOver ? undefined : String(offsetId),
 	};
 }
