@@ -1,3 +1,17 @@
+diff --git a/node_modules/baileys/lib/Socket/messages-recv.js b/node_modules/baileys/lib/Socket/messages-recv.js
+index 2e9729d..f8cebdd 100644
+--- a/node_modules/baileys/lib/Socket/messages-recv.js
++++ b/node_modules/baileys/lib/Socket/messages-recv.js
+@@ -2254,7 +2254,8 @@ export const makeMessagesRecvSocket = (config) => {
+                     const unavailable = getBinaryNodeChild(node, 'unavailable')?.attrs;
+                     const unavailableType = unavailable?.hosted === 'true' ? 'hosted' : unavailable?.type;
+                     if (msg.messageStubParameters?.[0] === NO_MESSAGE_FOUND_ERROR_TEXT &&
+-                        (unavailableType === 'sender_drop' || unavailableType === 'hosted')) {
++                        // also what can be viewed once, which was dropped without a word
++                        (unavailableType === 'sender_drop' || unavailableType === 'hosted' || unavailableType?.startsWith('view_once'))) {
+                         // "Restricted chat" keeps the message off linked devices, and the phone never answers a resend for it.
+                         // WA Web shows a placeholder without asking, for these and for hosted accounts
+                         // (ACP_UNAVAILABLE_FANOUT, HOSTED_UNAVAILABLE_FANOUT), so emit the stub with the reason.
 diff --git a/node_modules/baileys/lib/Socket/socket.js b/node_modules/baileys/lib/Socket/socket.js
 index f1155e9..dd5e807 100644
 --- a/node_modules/baileys/lib/Socket/socket.js
