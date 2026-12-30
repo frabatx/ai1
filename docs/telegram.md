@@ -39,17 +39,17 @@ A link hidden behind other words is written next to them: `here (https://example
 
 ## What does not, and why
 
-| What                                                          | Why                                                                          |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Secret chats                                                  | They live only on the phone that started them                                |
-| Stickers show only their emoji                                | They are in a format that the app cannot draw yet, and many of them move     |
-| Voice messages to hear once                                   | They are gone as soon as they are heard: the app only says that there is one |
-| Calls, stories, polls to answer, games, payments, bot buttons | The app says what they are. Open them from the phone                         |
-| Topics of the big groups                                      | All of them are together, as one chat                                        |
-| Drafts                                                        | Those written here stay here, those of the phone stay there                  |
-| Folders changed on the phone                                  | The names and the rules of the folders are read when the app opens           |
-| Files that are not photos or videos                           | They can be saved, not sent                                                  |
-| Who has read in a group                                       | Telegram says that someone did, not who: the app says nothing                |
+| What                                                          | Why                                                                                                 |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Secret chats                                                  | They live only on the phone that started them                                                       |
+| Stickers show only their emoji                                | They are in a format that the app cannot draw yet, and many of them move                            |
+| Voice messages to hear once                                   | They are gone as soon as they are heard: the app only says that there is one                        |
+| Calls, stories, polls to answer, games, payments, bot buttons | The app says what they are. Open them from the phone                                                |
+| Topics of the big groups                                      | All of them are together, as one chat                                                               |
+| Drafts                                                        | Those written here stay here, those of the phone stay there                                         |
+| Chats moved to another folder on the phone                    | New folders and names change at once. Which chats are in them is seen when the list is loaded again |
+| Files that are not photos or videos                           | They can be saved, not sent                                                                         |
+| Who has read in a group                                       | Telegram says that someone did, not who: the app says nothing                                       |
 
 ## What stays on the computer
 
@@ -73,7 +73,7 @@ Everything else is only in memory: messages, names, phone numbers and contacts a
 - It connects only to the addresses of Telegram that are written in the library. Telegram is not asked for others, and those it suggests while talking are not used. If all of them changed, the app would need an update.
 - It uses no proxy, and photos and files come through the same connection: never from an address on the web.
 - What was written in a message, in a name or in the name of a file is cleaned before it is shown. The name of a file can never say in which folder to save it.
-- Nothing is told to the others on its own. A chat is marked as read only while you read it, and who sent something to view once knows it only when you open it.
+- Nothing is told to the others on its own. A chat is marked as read only while you read it. Who sent something to view once, or a voice message, knows it only when you open it or listen to it, as with the app of Telegram.
 
 ## For who writes code
 
