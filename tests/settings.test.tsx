@@ -5,13 +5,12 @@ import process from 'node:process';
 import React from 'react';
 import test from 'ava';
 import {render} from 'ink-testing-library';
-import {FakeConnector, delay} from './_fake-chat.js';
+import {FakeConnector, delay, makeHub} from './_fake-chat.js';
 import {configFile} from './_temporary-home.js';
 
 const {default: SettingsView} =
 	await import('../source/ui/components/settings-view.js');
-const {ConnectorContext} =
-	await import('../source/ui/context/connector-context.js');
+const {HubContext} = await import('../source/ui/context/hub-context.js');
 const {default: Config} = await import('../source/commands/config.js');
 const {ConfigManager} = await import('../source/config.js');
 const {areGifsShown, getBackgroundLimit, isStrictConnectionWanted} =
@@ -46,13 +45,13 @@ test.serial('settings change with the arrows, and at once', async t => {
 		],
 	});
 	const {lastFrame, stdin, unmount} = render(
-		<ConnectorContext.Provider value={connector}>
+		<HubContext.Provider value={makeHub(connector)}>
 			<SettingsView
 				onClose={() => {
 					isClosed = true;
 				}}
 			/>
-		</ConnectorContext.Provider>,
+		</HubContext.Provider>,
 	);
 	const getFrame = () => String(lastFrame());
 	const press = async (...keys: string[]) => {

@@ -4,7 +4,8 @@ import {
 	receiveMessage,
 	replaceMessage,
 } from '../../chat/chat-updates.js';
-import type {Connector, ConnectorEvents} from '../../chat/connector.js';
+import type {ConnectorEvents} from '../../chat/connector.js';
+import type {Hub} from '../../chat/hub.js';
 import type {History} from '../../chat/history.js';
 import type {Inbox} from '../../chat/inbox.js';
 import type {Message} from '../../chat/types.js';
@@ -13,7 +14,7 @@ import type {Message} from '../../chat/types.js';
 const UNLISTED_INTERVAL_MS = 5 * 60_000;
 
 type LiveEventsOptions = {
-	readonly connector: Pick<Connector, 'on' | 'off'>;
+	readonly hub: Pick<Hub, 'on' | 'off'>;
 	readonly inbox: Inbox;
 	readonly history: History;
 	/** Called after every change of the inbox and of the messages */
@@ -21,12 +22,12 @@ type LiveEventsOptions = {
 	/** Called with what the user should know */
 	readonly onNews: (message: Message) => void;
 	/** Called when the list lacks a chat: it is new, or further down */
-	readonly onUnlisted: () => void;
+	readonly onUnlisted: (threadId: string) => void;
 };
 
 /** Puts what arrives live where it goes, whichever chat is open. */
 export function useLiveEvents(options: LiveEventsOptions): void {
-	const {connector, inbox, history} = options;
+	const {hub, inbox, history} = options;
 	const optionsRef = useRef(options);
 	optionsRef.current = options;
 	const askedAtRef = useRef(new Map<string, number>());
@@ -54,7 +55,7 @@ export function useLiveEvents(options: LiveEventsOptions): void {
 					Date.now() - askedAt > UNLISTED_INTERVAL_MS
 				) {
 					askedAtRef.current.set(threadId, Date.now());
-					optionsRef.current.onUnlisted();
+					optionsRef.current.onUnlisted(threadId);
 				}
 
 				if (isNews) optionsRef.current.onNews(message);
@@ -103,24 +104,24 @@ export function useLiveEvents(options: LiveEventsOptions): void {
 			},
 		} satisfies Handlers;
 
-		connector.on('message', handlers.message);
-		connector.on('activity', handlers.activity);
-		connector.on('seen', handlers.seen);
-		connector.on('reaction', handlers.reaction);
-		connector.on('change', handlers.change);
-		connector.on('removal', handlers.removal);
-		connector.on('thread', handlers.thread);
-		connector.on('incomplete', handlers.incomplete);
+		hub.on('message', handlers.message);
+		hub.on('activity', handlers.activity);
+		hub.on('seen', handlers.seen);
+		hub.on('reaction', handlers.reaction);
+		hub.on('change', handlers.change);
+		hub.on('removal', handlers.removal);
+		hub.on('thread', handlers.thread);
+		hub.on('incomplete', handlers.incomplete);
 
 		return () => {
-			connector.off('message', handlers.message);
-			connector.off('activity', handlers.activity);
-			connector.off('seen', handlers.seen);
-			connector.off('reaction', handlers.reaction);
-			connector.off('change', handlers.change);
-			connector.off('removal', handlers.removal);
-			connector.off('thread', handlers.thread);
-			connector.off('incomplete', handlers.incomplete);
+			hub.off('message', handlers.message);
+			hub.off('activity', handlers.activity);
+			hub.off('seen', handlers.seen);
+			hub.off('reaction', handlers.reaction);
+			hub.off('change', handlers.change);
+			hub.off('removal', handlers.removal);
+			hub.off('thread', handlers.thread);
+			hub.off('incomplete', handlers.incomplete);
 		};
-	}, [connector, inbox, history]);
+	}, [hub, inbox, history]);
 }

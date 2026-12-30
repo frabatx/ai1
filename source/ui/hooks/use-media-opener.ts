@@ -18,7 +18,7 @@ import {
 } from '../../chat/viewable.js';
 
 type MediaOpenerOptions = {
-	readonly connector: ViewerConnector;
+	readonly hub: ViewerConnector;
 	/** Opening view-once media would tell who sent the request */
 	readonly isRequest: boolean;
 	/** Changes when the chat is left */
@@ -49,7 +49,7 @@ export type MediaOpener = {
 
 /** Opens the photo, video, post or voice message carried by a message. */
 export function useMediaOpener({
-	connector,
+	hub,
 	isRequest,
 	getVisit,
 	onVoice,
@@ -78,7 +78,7 @@ export function useMediaOpener({
 		preparationRef.current = preparation;
 		const {signal} = preparation;
 		try {
-			const result = await resolveViewable(message, connector, {
+			const result = await resolveViewable(message, hub, {
 				signal,
 				canShowVideos,
 			});

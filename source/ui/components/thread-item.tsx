@@ -1,13 +1,17 @@
 import React from 'react';
 import {Box, Text} from 'ink';
+import type {ServiceInfo} from '../../chat/connector.js';
 import type {Thread} from '../../chat/types.js';
 import {getMessagePreviewText} from '../../chat/thread-utils.js';
 import {formatDay, formatTime, isSameDay} from '../../utils/dates.js';
+import ServiceBadge from './service-badge.js';
 
 type ThreadItemProperties = {
 	readonly thread: Thread;
 	readonly isSelected: boolean;
 	readonly isHovered: boolean;
+	/** Told only where there are chats of others too */
+	readonly service?: ServiceInfo;
 	/** Width of the title column, shared by all rows so previews line up */
 	readonly titleWidth?: number;
 	/** Text written here and not sent yet */
@@ -19,6 +23,7 @@ export default function ThreadItem({
 	thread,
 	isSelected,
 	isHovered,
+	service,
 	titleWidth = 24,
 	draft,
 }: ThreadItemProperties) {
@@ -46,6 +51,11 @@ export default function ThreadItem({
 				</Text>
 				<Text dimColor>{thread.muted ? 'm' : ' '}</Text>
 			</Box>
+			{service && (
+				<Box flexShrink={0} marginRight={1}>
+					<ServiceBadge service={service} />
+				</Box>
+			)}
 			<Box width={titleWidth} flexShrink={0} marginRight={2}>
 				<Text
 					bold={thread.unread}

@@ -7,7 +7,7 @@ import {
 	type OwnContent,
 	type OwnMessage,
 } from '../../chat/chat-updates.js';
-import type {Connector} from '../../chat/connector.js';
+import type {Hub} from '../../chat/hub.js';
 import type {History} from '../../chat/history.js';
 import type {Inbox} from '../../chat/inbox.js';
 import {findMedia} from '../../chat/preprocess.js';
@@ -43,7 +43,7 @@ export type Letter = {
 };
 
 type OutboxOptions = {
-	readonly connector: Connector;
+	readonly hub: Hub;
 	readonly inbox: Inbox;
 	readonly history: History;
 	/** Those on screen */
@@ -96,7 +96,7 @@ function describeFailure(
  * chat at once, and leaves in the same order. What fails goes back.
  */
 export function useOutbox({
-	connector,
+	hub,
 	inbox,
 	history,
 	messages,
@@ -122,7 +122,7 @@ export function useOutbox({
 		});
 		if (wrong.length === 0) return;
 
-		const {name} = connector.getService(wrong[0]!.threadId);
+		const {name} = hub.getService(wrong[0]!.threadId);
 		onError(
 			`Careful: ${name} did not make that photo disappear. To take it back: Tab, choose it, : and unsend`,
 		);
@@ -131,12 +131,12 @@ export function useOutbox({
 			for (const {id} of wrong) others.delete(id);
 			return others;
 		});
-	}, [messages, sentViews, onError, connector]);
+	}, [messages, sentViews, onError, hub]);
 
 	/** Shows at once what is sent from here, and later what became of it */
 	const show = (own: Omit<OwnMessage, 'username'>, replacedId?: string) => {
 		history.change(own.threadId, messages => {
-			const username = connector.getUsername() ?? 'You';
+			const username = hub.getUsername(own.threadId) ?? 'You';
 			const message = makeOwnMessage({...own, username}, messages);
 			if (own.delivery === 'sent') inbox.addOwn(message);
 			return addOwnMessage(messages, message, replacedId);
@@ -175,7 +175,7 @@ export function useOutbox({
 
 				if (named.length > 0) {
 					const all = [...media, ...named];
-					if (!getCommonViews(connector, threadId, all).includes(view)) {
+					if (!getCommonViews(hub, threadId, all).includes(view)) {
 						throw new Error(cannotDisappearMessage);
 					}
 
@@ -189,12 +189,8 @@ export function useOutbox({
 			for (const item of media) {
 				if (item.kind === 'photo' && view === 'keep') {
 					const {data, preview} = item;
-					keepPhoto(connector, getOwnRef(item, 'whole'), Buffer.from(data));
-					keepPhoto(
-						connector,
-						getOwnRef(item, 'preview'),
-						Buffer.from(preview),
-					);
+					keepPhoto(hub, getOwnRef(item, 'whole'), Buffer.from(data));
+					keepPhoto(hub, getOwnRef(item, 'preview'), Buffer.from(preview));
 				}
 
 				showWaiting({media: item, view});
@@ -205,9 +201,9 @@ export function useOutbox({
 			onShown(threadId);
 
 			await previous;
-			for (const group of split(media, connector.maxMediaTogether)) {
+			for (const group of split(media, hub.getMaxMediaTogether(threadId))) {
 				// eslint-disable-next-line no-await-in-loop -- they arrive in this order
-				const ids = await connector.sendMedia(threadId, group, view);
+				const ids = await hub.sendMedia(threadId, group, view);
 				sentCount += group.length;
 				for (const [index, item] of group.entries()) {
 					const id = ids[index]!;
@@ -228,7 +224,7 @@ export function useOutbox({
 			}
 
 			if (!words) return;
-			const id = await connector.sendText(threadId, words, replyTo);
+			const id = await hub.sendText(threadId, words, replyTo);
 			show(
 				{id, threadId, content: {text: words}, replyTo, delivery: 'sent'},
 				waiting.shift(),

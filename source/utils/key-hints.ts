@@ -8,6 +8,10 @@ type KeyHintsState = {
 	/** Esc goes from the text to the messages, and from there to the list */
 	readonly hasVimKeys: boolean;
 	readonly isSettingsQuery: boolean;
+	/** How many numbers open something, when they are for the services */
+	readonly serviceTabs?: number;
+	/** Whether Tab stays in the same service */
+	readonly hasFolders: boolean;
 	readonly isSelectedUnread: boolean;
 	readonly isRequest: boolean;
 	readonly isReplying: boolean;
@@ -48,7 +52,10 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 		return {
 			hints: [
 				['Enter', 'open'],
-				['Tab', 'folder'],
+				...(state.serviceTabs
+					? [[`1-${state.serviceTabs}`, 'service'] as const]
+					: []),
+				...(state.hasFolders ? [['Tab', 'folder'] as const] : []),
 				['/', 'chats'],
 				['@', 'people'],
 				['u', state.isSelectedUnread ? 'mark read' : 'mark unread'],

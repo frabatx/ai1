@@ -6,7 +6,7 @@ import {
 	useSyncExternalStore,
 } from 'react';
 import {ConfigManager} from '../../config.js';
-import type {Connector} from '../../chat/connector.js';
+import type {Hub} from '../../chat/hub.js';
 import type {Message} from '../../chat/types.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
 import {getErrorText} from '../../utils/error-text.js';
@@ -40,13 +40,13 @@ export function useVoicePlayback<T>(
 
 /** The player of the voice messages: the sound stops when the app is left. */
 export function useVoicePlayer({
-	connector,
+	hub,
 	play,
 	messages,
 	threadId,
 	onError,
 }: {
-	readonly connector: Pick<Connector, 'download'>;
+	readonly hub: Pick<Hub, 'download'>;
 	readonly play?: typeof startPlayback;
 	/** The open chat, once its messages are here */
 	readonly threadId: string | undefined;
@@ -58,7 +58,7 @@ export function useVoicePlayer({
 	const playerRef = useRef<VoicePlayer | undefined>(undefined);
 	playerRef.current ??= createVoicePlayer({
 		play,
-		download: file => connector.download(file),
+		download: file => hub.download(file),
 		onError,
 		getSpeed: () => getChatSettings().voiceSpeed,
 		getNext: message =>

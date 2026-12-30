@@ -11,6 +11,7 @@ import type {
 	ConnectionStatus,
 	Connector,
 	ConnectorEvents,
+	ServiceInfo,
 } from '../source/chat/connector.js';
 import type {
 	MediaFile,
@@ -26,8 +27,8 @@ import type {startPlayback} from '../source/media/video-player.js';
 import './_temporary-home.js';
 
 const {default: ChatView} = await import('../source/ui/views/chat-view.js');
-const {ConnectorContext} =
-	await import('../source/ui/context/connector-context.js');
+const {HubContext} = await import('../source/ui/context/hub-context.js');
+const {Hub} = await import('../source/chat/hub.js');
 const {MouseProvider} = await import('../source/ui/context/mouse-context.js');
 const {ConfigManager} = await import('../source/config.js');
 
@@ -124,6 +125,20 @@ export const makeThread = (
 /** Each time some sound starts: nothing is heard for real */
 type Sound = Parameters<typeof startPlayback>[0] & {isStopped: boolean};
 
+export const makeInfo = (
+	name: string,
+	shortName = name.slice(0, 2).toUpperCase(),
+): ServiceInfo => ({
+	id: name.toLowerCase(),
+	name,
+	shortName,
+	colors: ['#ff0000', '#0000ff'],
+});
+
+/** The chats of one service, as the screen sees them */
+export const makeHub = (connector: Connector) =>
+	new Hub([{info: makeInfo('Service'), connector}]);
+
 type Call = [name: string, ...arguments_: string[]];
 
 export class FakeConnector
@@ -217,15 +232,6 @@ export class FakeConnector
 	setStatus(status: ConnectionStatus, reason?: string) {
 		this.status = status;
 		this.emit('status', status, reason);
-	}
-
-	getService() {
-		return {
-			id: 'service',
-			name: 'the service',
-			shortName: 'TS',
-			colors: ['#ff0000', '#0000ff'],
-		} as const;
 	}
 
 	getMediaViews(): readonly MediaView[] {
@@ -367,22 +373,22 @@ export class FakeConnector
 }
 
 export const open = async (t: ExecutionContext, connector: FakeConnector) =>
-	openApp(t, connector, {
+	openApp(t, makeHub(connector), {
 		readClipboard: async () => connector.clipboard,
 		playVoice: connector.playVoice,
 	});
 
 export const openApp = async (
 	t: ExecutionContext,
-	connector: Connector,
+	hub: InstanceType<typeof Hub>,
 	properties: Parameters<typeof ChatView>[0] = {},
 ) => {
 	const app = render(
 		<InkPictureProvider>
 			<MouseProvider>
-				<ConnectorContext.Provider value={connector}>
+				<HubContext.Provider value={hub}>
 					<ChatView {...properties} />
-				</ConnectorContext.Provider>
+				</HubContext.Provider>
 			</MouseProvider>
 		</InkPictureProvider>,
 	);

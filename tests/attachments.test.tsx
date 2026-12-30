@@ -395,7 +395,7 @@ test('a photo that should disappear but stays is reported', async t => {
 	await press(TAB, ENTER);
 	await waitFor('Photo sent: view once');
 	receive('sent:50x30', {itemType: 'media'});
-	await waitFor('Careful: the service did not make that photo disappear');
+	await waitFor('Careful: Service did not make that photo disappear');
 });
 
 test('that it stays can come out later, once the service tells all of it', async t => {
@@ -417,7 +417,7 @@ test('that it stays can come out later, once the service tells all of it', async
 	await delay(100);
 	t.false(getFrame().includes('Careful'));
 	connector.receive({...viewOnce, ...sent, itemType: 'media'});
-	await waitFor('Careful: the service did not make that photo disappear');
+	await waitFor('Careful: Service did not make that photo disappear');
 });
 
 test('a photo that arrives late leaves the chat that is open where it is', async t => {
@@ -432,7 +432,7 @@ test('a photo that arrives late leaves the chat that is open where it is', async
 	await press(ENTER, PASTE);
 	await waitFor('40×30');
 	await press(TAB, ENTER);
-	await connector.waitForCall('photo');
+	await waitFor(/You +View once photo/);
 	await press(ESCAPE);
 	await waitFor('hello from bob');
 	await press('j', ENTER);

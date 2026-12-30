@@ -57,7 +57,7 @@ import {
 	explainUntrustedServer,
 	isConnectionStrict,
 } from './secure-connections.js';
-import {instagram, instagramSettings} from './settings.js';
+import {instagramSettings} from './settings.js';
 import {describeShape} from './shape.js';
 import {readThread} from './thread-page.js';
 import {trustPost} from './trusted-media.js';
@@ -71,6 +71,8 @@ const SEARCHED = 20;
 const MAX_TURNS = 5;
 /** Where a message still being talked about is */
 const RECENT = 30;
+/** The other services do not wait for this one longer */
+const MAX_OPENING_MS = 8000;
 // 0 finds only the same words, 1 finds everything
 const SEARCH_THRESHOLD = 0.3;
 
@@ -158,17 +160,25 @@ export class InstagramClient
 		return 1;
 	}
 
-	public getService() {
-		return instagram;
-	}
-
 	public getUsername(): string | undefined {
 		return this.account.getUsername()?.toLowerCase();
 	}
 
-	/** Starts receiving what happens, with the session of the account. */
+	/**
+	 * Starts receiving what happens, with the session of the account. With a slow
+	 * network it goes on later.
+	 */
 	public async open(): Promise<void> {
-		await Promise.all([this.openLiveOrTell(), this.account.imitateOpening()]);
+		let timer: NodeJS.Timeout | undefined;
+		await Promise.race([
+			Promise.all([this.openLiveOrTell(), this.account.imitateOpening()]),
+			new Promise(resolve => {
+				timer = setTimeout(resolve, MAX_OPENING_MS);
+			}),
+		]);
+		clearTimeout(timer);
+		// What comes before it is connected has to be asked for
+		if (this.status === 'connecting') this.setStatus('disconnected');
 	}
 
 	/** To call when leaving: the live connection would keep the app open. */

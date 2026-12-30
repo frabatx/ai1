@@ -1,29 +1,55 @@
 import React from 'react';
 import {Box, Text, useWindowSize} from 'ink';
-import type {ConnectionStatus, Folder} from '../../chat/connector.js';
+import type {ConnectionStatus, ServiceInfo} from '../../chat/connector.js';
+import type {Place, Tab} from '../../chat/tabs.js';
 import type {Thread} from '../../chat/types.js';
 import {truncateText} from '../../utils/text-utils.js';
 import type {SearchMode} from '../hooks/use-chat-search.js';
+import type {Connection} from '../hooks/use-connections.js';
+import ServiceBadge from './service-badge.js';
 
-const connectionLabels: Record<
-	ConnectionStatus,
-	{label: string; color: string}
-> = {
+// Below this the services that are not on screen are only two letters
+const FULL_NAMES_COLUMNS = 100;
+
+const statusLabels: Record<ConnectionStatus, {label: string; color: string}> = {
 	connected: {label: 'Live', color: 'green'},
 	connecting: {label: 'Connecting', color: 'yellow'},
 	disconnected: {label: 'Offline', color: 'yellow'},
 	error: {label: 'Offline', color: 'red'},
 };
 
+/** `Live`, or `TG Offline` for each one that is not as the others */
+function Status({connections}: {readonly connections: readonly Connection[]}) {
+	const labels = connections.map(({service, status}) => ({
+		...statusLabels[status],
+		service,
+	}));
+	const [first] = labels;
+	if (labels.every(({label}) => label === first?.label)) {
+		return <Text color={first?.color}>{first?.label}</Text>;
+	}
+
+	return (
+		<Box columnGap={2}>
+			{labels
+				.filter(({label}) => label !== statusLabels.connected.label)
+				.map(({service, label, color}) => (
+					<Text key={service.id} color={color}>
+						{service.shortName} {label}
+					</Text>
+				))}
+		</Box>
+	);
+}
+
 type RowProperties = {
 	readonly children: React.ReactNode;
 	/** New messages in other chats, or where the list is */
 	readonly detail?: React.ReactNode;
-	readonly status: ConnectionStatus;
+	readonly connections: readonly Connection[];
 };
 
-function Row({children, detail, status}: RowProperties) {
-	const {label, color} = connectionLabels[status];
+function Row({children, detail, connections}: RowProperties) {
 	return (
 		<Box width="100%" height={1} flexShrink={0} columnGap={3} paddingRight={1}>
 			<Box flexGrow={1} flexShrink={1} flexBasis={0} overflow="hidden">
@@ -31,46 +57,84 @@ function Row({children, detail, status}: RowProperties) {
 			</Box>
 			{detail && <Box flexShrink={0}>{detail}</Box>}
 			<Box flexShrink={0}>
-				<Text color={color}>{label}</Text>
+				<Status connections={connections} />
 			</Box>
 		</Box>
 	);
 }
 
-export type FolderSummary = Folder & {
-	/** Chats to read among the loaded ones; missing until the folder is */
+/** What is known of the chats of a place */
+export type PlaceSummary = {
+	/** Chats to read among the loaded ones; missing until there are some */
 	readonly unread?: number;
 	readonly hasMore?: boolean;
 };
 
-/** `[1 Primary 3+]   2 General 1   3 Requests ?` */
-function FolderTabs({
-	folders,
-	current,
-}: {
-	readonly folders: FolderSummary[];
-	readonly current: string;
-}) {
+const getCount = ({unread, hasMore}: PlaceSummary): string => {
+	if (unread === undefined) return ' ?';
+	return unread > 0 ? ` ${unread}${hasMore ? '+' : ''}` : '';
+};
+
+type TabBarProperties = {
+	readonly tabs: readonly Tab[];
+	readonly current: Place;
+	readonly getSummary: (place: Place) => PlaceSummary;
+};
+
+/**
+ * `[1 Primary 3+]   2 General 1   3 Requests ?`, or with more services
+ * ` 1 All 5   2 Instagram [Primary 2]  General 1   3 TG 3`
+ */
+function TabBar({tabs, current, getSummary}: TabBarProperties) {
 	const {columns} = useWindowSize();
+	const gap = columns < 70 ? ' ' : '  ';
 	return (
 		<Text wrap="truncate">
-			{folders.map(({id, label: name, unread, hasMore}, index) => {
-				const isCurrent = id === current;
-				const count =
-					unread === undefined
-						? ' ?'
-						: unread > 0
-							? ` ${unread}${hasMore ? '+' : ''}`
-							: '';
-				const label = `${index + 1} ${name}${count}`;
-				const gap = index === 0 ? '' : columns < 70 ? ' ' : '  ';
+			{tabs.map(({label, shortLabel, places}, index) => {
+				const isCurrent = places.includes(current);
+				const name =
+					isCurrent || columns >= FULL_NAMES_COLUMNS ? label : shortLabel;
+				const number = `${index + 1} ${name}`;
+				const start = index === 0 ? '' : gap;
+				if (isCurrent && places.length > 1) {
+					return (
+						<Text key={label}>
+							{start} <Text bold>{number}</Text>{' '}
+							{places.map(place => (
+								<PlaceName
+									key={place.id}
+									isCurrent={place === current}
+									text={`${place.label}${getCount(getSummary(place))}`}
+								/>
+							))}
+						</Text>
+					);
+				}
+
 				return (
-					<Text key={id} bold={isCurrent} dimColor={!isCurrent}>
-						{gap}
-						{isCurrent ? `[${label}]` : ` ${label} `}
+					<Text key={label}>
+						{start}
+						<PlaceName
+							isCurrent={isCurrent}
+							text={`${number}${getCount(getSummary(places[0]!))}`}
+						/>
 					</Text>
 				);
 			})}
+		</Text>
+	);
+}
+
+function PlaceName({
+	text,
+	isCurrent,
+}: {
+	readonly text: string;
+	readonly isCurrent: boolean;
+}) {
+	return (
+		<Text bold={isCurrent} dimColor={!isCurrent}>
+			{isCurrent ? `[${text}]` : ` ${text} `}
 		</Text>
 	);
 }
@@ -92,38 +156,40 @@ const getNews = (
 	return news.length > 0 ? news.join(', ') : undefined;
 };
 
-type ChatHeaderProperties = {
-	readonly status: ConnectionStatus;
+type ChatHeaderProperties = TabBarProperties & {
+	/** Of what is on screen */
+	readonly connections: readonly Connection[];
 	readonly searchMode?: SearchMode;
 	/** The open chat; without it the list is on screen */
 	readonly thread?: Thread;
+	/** Told when there are others: of the open chat, or where a search looks */
+	readonly service?: ServiceInfo;
 	/** The latest is the last one */
 	readonly notices: readonly Notice[];
 	/** Something arrived while reading older messages */
 	readonly hasNewBelow: boolean;
-	readonly folders: FolderSummary[];
-	readonly folder: string;
-	/** Chats loaded, the first one on screen and how many fit */
+	/** Chats loaded, whether there are more, the first one on screen and how many fit */
 	readonly total: number;
+	readonly hasMore: boolean;
 	readonly offset: number;
 	readonly rows?: number;
 };
 
-/** First rows of the screen: where you are, what is new, the connection. */
+/** First row of the screen: where you are, what is new, the connection. */
 export default function ChatHeader({
-	status,
+	connections,
 	searchMode,
 	thread,
+	service,
 	notices,
 	hasNewBelow,
-	folders,
-	folder,
 	total,
+	hasMore,
 	offset,
 	rows = total,
+	...tabs
 }: ChatHeaderProperties) {
 	const {columns} = useWindowSize();
-	const hasMore = folders.find(({id}) => id === folder)?.hasMore;
 	const news = thread && getNews(notices, hasNewBelow);
 	const position = total > 0 && columns >= 70 && (
 		<Text dimColor>
@@ -131,13 +197,13 @@ export default function ChatHeader({
 			{hasMore ? '+' : ''}
 		</Text>
 	);
-	const tabs = <FolderTabs current={folder} folders={folders} />;
 
 	if (searchMode) {
 		return (
-			<Row status={status}>
+			<Row connections={connections}>
 				<Text bold>
 					{searchMode === 'chats' ? 'Search chats' : 'Search people'}
+					{service && ` on ${service.name}`}
 				</Text>
 			</Row>
 		);
@@ -145,15 +211,15 @@ export default function ChatHeader({
 
 	if (!thread) {
 		return (
-			<Row status={status} detail={position}>
-				{tabs}
+			<Row connections={connections} detail={position}>
+				<TabBar {...tabs} />
 			</Row>
 		);
 	}
 
 	return (
 		<Row
-			status={status}
+			connections={connections}
 			detail={
 				news && (
 					<Text bold color="green">
@@ -163,6 +229,11 @@ export default function ChatHeader({
 			}
 		>
 			<Text bold wrap="truncate">
+				{service && (
+					<>
+						<ServiceBadge service={service} />{' '}
+					</>
+				)}
 				{thread.title}
 				{thread.isRequest && <Text color="yellow"> (request)</Text>}
 				{thread.muted && <Text dimColor> (muted)</Text>}

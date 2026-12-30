@@ -88,12 +88,14 @@ export class ReadState {
 	private readonly seenAt = new Map<string, number>();
 	private readonly pending = new Map<string, Promise<void>>();
 	private readonly send: Send;
+	private readonly getServiceId: (threadId: string) => string;
 	private moment = 0;
-	/** Up to when something may have been missed: always, while it is dropped */
-	private interruptedAt = 0;
+	/** Up to when a service may have missed something: always, while dropped */
+	private readonly interruptedAt = new Map<string, number>();
 
-	constructor(send: Send) {
+	constructor(send: Send, getServiceId: (threadId: string) => string) {
 		this.send = send;
+		this.getServiceId = getServiceId;
 	}
 
 	/** Goes up at every call: tells what came before what, not at what time. */
@@ -112,14 +114,14 @@ export class ReadState {
 		return this.received.has(itemId);
 	}
 
-	/** The live connection dropped: what still comes may not follow a page. */
-	public interrupt(): void {
-		this.interruptedAt = Infinity;
+	/** A live connection dropped: what still comes may not follow a page. */
+	public interrupt(serviceId: string): void {
+		this.interruptedAt.set(serviceId, Infinity);
 	}
 
 	/** The live connection is back: a page asked for from now on has it all. */
-	public resume(): void {
-		this.interruptedAt = this.now();
+	public resume(serviceId: string): void {
+		this.interruptedAt.set(serviceId, this.now());
 	}
 
 	/** Whether only a new page can tell what the user has not seen yet. */
@@ -129,7 +131,7 @@ export class ReadState {
 
 		const {page, unread} = chat;
 		return (
-			page.askedAt < this.interruptedAt ||
+			page.askedAt < this.getInterruptedAt(threadId) ||
 			[...unread.values()].some(news => isAfterPage(news, page))
 		);
 	}
@@ -241,7 +243,9 @@ export class ReadState {
 		const shown = messages
 			?.filter(({delivery}) => !delivery)
 			.map(message => toItem(message));
-		const isReadable = shown ? this.makeFilter(chat, shown) : () => true;
+		const isReadable = shown
+			? this.makeFilter(chat, shown, this.getInterruptedAt(threadId))
+			: () => true;
 		const news = [...chat.unread.values()].filter(item => isReadable(item));
 		if (news.length === 0 && !chat.marked) return undefined;
 
@@ -306,6 +310,7 @@ export class ReadState {
 	private makeFilter(
 		{page, unread}: Chat,
 		shown: Item[],
+		interruptedAt: number,
 	): (item: Item) => boolean {
 		if (!page) return () => false;
 
@@ -314,7 +319,7 @@ export class ReadState {
 			item => (!item.isHidden && !ids.has(item.id)) || isAfterPage(item, page),
 		);
 		const start = Math.min(...missing.map(({time}) => time));
-		if (page.askedAt > this.interruptedAt) return ({time}) => time < start;
+		if (page.askedAt > interruptedAt) return ({time}) => time < start;
 
 		// The page has all that came before what was already known then
 		const known = [...unread.values()].filter(
@@ -382,6 +387,10 @@ export class ReadState {
 			arrivedAt,
 			clock: Date.now(),
 		});
+	}
+
+	private getInterruptedAt(threadId: string): number {
+		return this.interruptedAt.get(this.getServiceId(threadId)) ?? 0;
 	}
 
 	private getChat(threadId: string): Chat {

@@ -13,7 +13,7 @@ import {
 import {noBrowserMessage} from '../../utils/error-text.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import type {MediaDownload} from '../../media/media-download.js';
-import {useConnector} from '../context/connector-context.js';
+import {useHub} from '../context/hub-context.js';
 import {usePhotoFile} from '../hooks/use-photo-file.js';
 import FullScreen from './full-screen.js';
 
@@ -41,10 +41,10 @@ export default function MediaViewer({
 	const {stdout} = useStdout();
 	const terminal = useTerminalInfo();
 	const isPlayable = item.kind === 'video';
-	const connector = useConnector();
+	const hub = useHub();
 	const webAddress = item.isEphemeral
 		? undefined
-		: connector.getWebAddress(item.file);
+		: hub.getWebAddress(item.file);
 	// What disappears is already here, and must not stay among the others
 	const given = useMemo(() => item.data && Buffer.from(item.data), [item]);
 	const photo = usePhotoFile(isPlayable || given ? undefined : item.file);
@@ -92,7 +92,7 @@ export default function MediaViewer({
 		if (!playback.isPlaying) return;
 
 		// Once for the whole time it is on screen
-		downloadRef.current ??= item.download ?? connector.download(item.file);
+		downloadRef.current ??= item.download ?? hub.download(item.file);
 		return startPlayback({
 			media: downloadRef.current,
 			size: {width: layout.pixelWidth, height: layout.pixelHeight},
@@ -127,7 +127,7 @@ export default function MediaViewer({
 			},
 		});
 	}, [
-		connector,
+		hub,
 		item,
 		layout,
 		playback,
