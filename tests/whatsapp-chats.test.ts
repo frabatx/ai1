@@ -44,7 +44,7 @@ test('the same person, called in two ways, has one chat', async t => {
 	const {messages} = await engine.getMessages(threads[0]!.id, {limit: 2});
 	t.deepEqual(getTexts(messages), ['By number', 'By the other id']);
 	// The answer goes where the last message came from
-	await engine.sendText(threads[0]!.id, 'Hello');
+	await engine.sendText(threads[0]!.id, 'Hello', {sendingId: '1'});
 	t.is(getSocket().sent[0]!.to, annaHidden);
 });
 
@@ -86,7 +86,7 @@ test('a number that passes to someone else does not take the chat with it', asyn
 
 	const {messages} = await engine.getMessages(id, {limit: 1});
 	t.deepEqual(getTexts(messages), ['Me']);
-	await engine.sendText(id, 'Only for the first one');
+	await engine.sendText(id, 'Only for the first one', {sendingId: '1'});
 	t.is(getSocket().sent[0]!.to, annaHidden);
 });
 
@@ -398,7 +398,7 @@ test('on the disk: which chats and until when, never names or texts', async t =>
 	>;
 	t.deepEqual(
 		Object.keys(chats[0]!).sort(),
-		['address', 'id', 'last', 'lastIncoming', 'readUntil'].sort(),
+		['address', 'id', 'jids', 'last', 'unread'].sort(),
 	);
 });
 
@@ -430,7 +430,7 @@ test('a chat found again has the same things to read', async t => {
 
 test('someone called in two ways is still one after the app is closed', async t => {
 	const {engine, receive} = await openEngine({
-		chats: [makeSavedChat(anna, 'OLD', 0, {address: annaHidden})],
+		chats: [makeSavedChat(anna, 'OLD', 0, {jids: [anna, annaHidden]})],
 	});
 	receive(makeMessage({id: 'B', remoteJid: annaHidden}, 'Again', 2));
 	const {threads} = await engine.getThreads('chats', page);
@@ -503,9 +503,12 @@ test('the same id in two chats is of two messages', async t => {
 	// Never in a chat something said in another one
 	t.is(await engine.getMessage(anna, second!.id), undefined);
 	t.is(await engine.getMessage(anna, 'SAME'), undefined);
-	await t.throwsAsync(engine.sendText(anna, 'Yes', second!.id), {
-		message: 'gone',
-	});
+	await t.throwsAsync(
+		engine.sendText(anna, 'Yes', {sendingId: '1', replyToId: second!.id}),
+		{
+			message: 'gone',
+		},
+	);
 	await t.throwsAsync(engine.unsend(anna, second!.id), {message: 'gone'});
 	t.is(getSocket().sent.length, 0);
 });

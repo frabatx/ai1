@@ -1,7 +1,7 @@
 import {ChangedFileError} from '../../storage/secret-file.js';
 import type {getSecretKey} from '../../storage/secret-key.js';
 import {createContextualLogger} from '../../utils/logger.js';
-import {AccountStore, getWindowPath} from './account-store.js';
+import {AccountStore, getWindowPath, hasSavedAccount} from './account-store.js';
 import {endTexts, WhatsAppError} from './problems.js';
 import type {AccountChange, EndCode, SavedAccount} from './protocol.js';
 import {
@@ -13,8 +13,16 @@ import {WindowLock} from './window-lock.js';
 
 const logger = createContextualLogger('WhatsApp');
 const FINISH_TIMEOUT_MS = 5000;
-/** The process asks again on its own, for something that lasts a moment */
-const MAX_SAVE_FAILURES = 3;
+
+export class AlreadyLinkedError extends Error {
+	override name = 'AlreadyLinkedError';
+
+	constructor() {
+		super(
+			'WhatsApp is already linked to this computer. To change number: ai1 logout whatsapp, then log in again',
+		);
+	}
+}
 
 /** What the account does not answer on its own */
 export type AccountNews = Exclude<WorkerNews, {type: 'save'}>;
@@ -39,16 +47,13 @@ export class WhatsAppAccount {
 	private readonly store: AccountStore;
 	private readonly window: WindowLock;
 	private process: WorkerProcess | undefined;
-	private saveFailures = 0;
 	private isOpen = false;
 
 	constructor(events: AccountEvents, options: AccountOptions = {}) {
 		this.events = events;
 		this.options = options;
 		this.store = new AccountStore(options.getKey);
-		this.window = new WindowLock(getWindowPath(), () => {
-			this.giveUp('replaced');
-		});
+		this.window = new WindowLock(getWindowPath());
 	}
 
 	/** @returns whether there is an account */
@@ -66,11 +71,20 @@ export class WhatsAppAccount {
 		}
 	}
 
-	/** Starts without keys: nothing is kept until the phone says yes. */
+	/**
+	 * Starts without keys: nothing is kept until the phone says yes.
+	 *
+	 * @throws AlreadyLinkedError if there is an account, also from a moment ago
+	 */
 	public async openNew(): Promise<void> {
-		await this.window.take();
-		this.isOpen = true;
 		this.store.hold();
+		await this.window.take();
+		if (await hasSavedAccount()) {
+			await this.window.leave();
+			throw new AlreadyLinkedError();
+		}
+
+		this.isOpen = true;
 		this.start();
 	}
 
@@ -130,6 +144,15 @@ export class WhatsAppAccount {
 		await this.window.leave();
 	}
 
+	/** Closes everything, with nothing left of a login that failed. */
+	public async discard(): Promise<void> {
+		this.isOpen = false;
+		this.process?.stop();
+		this.process = undefined;
+		await this.store.remove();
+		await this.window.leave();
+	}
+
 	private start(account?: SavedAccount): void {
 		const process = new WorkerProcess({
 			...this.options,
@@ -166,16 +189,15 @@ export class WhatsAppAccount {
 	): Promise<void> {
 		try {
 			await this.store.save(change);
-			this.saveFailures = 0;
 			process.confirm(id, true);
 		} catch (error) {
+			// Many were waiting for the same one
+			if (this.process !== process) return;
 			logger.error('The keys were not saved', error);
-			process.confirm(id, false);
 			// Another window has written its own, or has logged out
 			if (error instanceof ChangedFileError) this.giveUp('replaced');
-			else if (++this.saveFailures >= MAX_SAVE_FAILURES) {
-				this.giveUp('not-saved');
-			}
+			else if (this.store.hasFailed()) this.giveUp('not-saved');
+			else process.confirm(id, false);
 		}
 	}
 

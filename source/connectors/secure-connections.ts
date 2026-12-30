@@ -149,7 +149,8 @@ export const canUseOnlyPublicAuthorities = () =>
 
 /**
  * Lets this process talk only to some servers, also when it is a library that
- * tries to reach another one. To be done once.
+ * tries to reach another one. To be done once, before the library is loaded: it
+ * stops mistakes and wrong addresses, not who is written to get around it.
  *
  * A certificate added to this computer is not enough, as company proxies and
  * antivirus programs do to read the traffic: it must come from a public

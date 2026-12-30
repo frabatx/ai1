@@ -45,11 +45,13 @@ import {whatsappSettings} from './settings.js';
 const OPEN_TIMEOUT_MS = 8000;
 /** A process that lasts less than this has failed again */
 const STABLE_AFTER_MS = 60_000;
+/** Then it is not something that passes on its own */
+const MAX_RESTARTS = 5;
 /** What the others see of a photo before they load it */
 const THUMBNAIL_SIDE = 96;
 
 /** Reconnecting by hand can only help with these */
-const TEMPORARY_ENDS = new Set<EndCode>(['replaced', 'not-saved']);
+const TEMPORARY_ENDS = new Set<EndCode>(['replaced', 'not-saved', 'broken']);
 
 async function makeThumbnail({preview}: Photo): Promise<Uint8Array> {
 	const image = await Jimp.read(Buffer.from(preview));
@@ -156,6 +158,8 @@ export class WhatsAppClient
 
 		await this.account.close();
 		this.end = undefined;
+		this.failures = 0;
+		this.startedAt = Date.now();
 		this.setStatus('connecting');
 		try {
 			if (!(await this.account.open())) this.finish('logged-out');
@@ -251,9 +255,10 @@ export class WhatsAppClient
 	public async sendText(
 		threadId: string,
 		text: string,
-		{replyTo}: Partial<TextOptions> = {},
+		{sendingId, replyTo}: TextOptions,
 	): Promise<string> {
-		return this.send('The message', 'sendText', threadId, text, replyTo?.id);
+		const options = {sendingId, replyToId: replyTo?.id};
+		return this.send('The message', 'sendText', threadId, text, options);
 	}
 
 	public getMediaViews(): readonly MediaView[] {
@@ -367,6 +372,11 @@ export class WhatsAppClient
 
 		const hasLasted = Date.now() - this.startedAt > STABLE_AFTER_MS;
 		this.failures = hasLasted ? 1 : this.failures + 1;
+		if (this.failures > MAX_RESTARTS) {
+			this.finish('broken');
+			return;
+		}
+
 		this.setStatus('disconnected', stoppedText);
 		this.restartTimer = setTimeout(async () => {
 			this.startedAt = Date.now();

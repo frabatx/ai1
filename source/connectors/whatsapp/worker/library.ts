@@ -53,6 +53,7 @@ const silent = {
 const {HistorySyncType} = proto.HistorySync;
 /** How long the servers can take to answer, less than the app waits */
 const QUERY_TIMEOUT_MS = 20_000;
+const KEEP_ALIVE_MS = 30_000;
 
 /** The only place where a connection with WhatsApp is made. */
 export function openSocket({version, ...options}: SocketOptions): Socket {
@@ -64,6 +65,9 @@ export function openSocket({version, ...options}: SocketOptions): Socket {
 		browser: ['AI1', 'Chrome', '1.0'],
 		autoConnect: false,
 		defaultQueryTimeoutMs: QUERY_TIMEOUT_MS,
+		// The only thing that leaves when nothing happens, or nobody would know that
+		// the connection dropped: it says only that this computer is still there
+		keepAliveIntervalMs: KEEP_ALIVE_MS,
 		// Never "online" because the app is open
 		markOnlineOnConnect: false,
 		// Only the recent chats: the messages are asked for when they are needed

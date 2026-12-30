@@ -2,12 +2,13 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import {Buffer} from 'node:buffer';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import process from 'node:process';
 import test from 'ava';
 import type {AccountChange} from '../source/connectors/whatsapp/protocol.js';
 import {dataDir} from './_temporary-home.js';
+import {skipWaits} from './_whatsapp.js';
 import {makeStarter, until, type FakeProcess} from './_whatsapp-process.js';
 
 const {AccountStore, hasSavedAccount} =
@@ -28,11 +29,14 @@ test.before(async () => {
 });
 
 test.beforeEach(async () => {
-	await fs.rm(path.join(dataDir, 'whatsapp'), {recursive: true, force: true});
+	const folder = path.dirname(accountFile);
+	// Also after one that stopped while it could not be written
+	await fs.chmod(folder, 0o700).catch(() => undefined);
+	await fs.rm(folder, {recursive: true, force: true});
 });
 
 const exists = async (file: string) =>
-	fs.access(file).then(
+	fs.lstat(file).then(
 		() => true,
 		() => false,
 	);
@@ -135,20 +139,66 @@ serial(
 		const child = getLast();
 		const folder = path.dirname(accountFile);
 		await fs.chmod(folder, 0o500);
-		for (let id = 1; id <= 3; id++) {
-			child.say({type: 'save', id, change: {keys: [[`key/${id}`, 'x']]}});
-			// eslint-disable-next-line no-await-in-loop -- one after the other
-			await until(() => getSaved(child, id) !== undefined);
-			t.false(getSaved(child, id));
-		}
-
-		await fs.chmod(folder, 0o700);
+		child.say({type: 'save', id: 1, change: {keys: [['key/1', 'x']]}});
+		child.say({type: 'save', id: 2, change: {chats: '["x"]'}});
 		await until(() => news.length > 0);
+		await fs.chmod(folder, 0o700);
+		// At the first one: a message could be lost with the next
 		t.deepEqual(news, [{type: 'over', reason: 'not-saved'}]);
 		t.true(child.isKilled);
+		t.not(getSaved(child, 1), true);
+		child.say({type: 'save', id: 3, change: {keys: [['key/3', 'x']]}});
 		await account.close();
+		t.is(news.length, 1);
+		const found = await new AccountStore().load();
+		t.deepEqual(found, {credentials: 'made up', chats: '[]', keys: []});
 	},
 );
+
+serial(
+	'what could not be written is not there, and nothing is added to it',
+	async t => {
+		await save(['key/1', 'old']);
+		const store = new AccountStore();
+		await store.load();
+		const folder = path.dirname(accountFile);
+		await fs.chmod(folder, 0o500);
+		const results = await Promise.allSettled([
+			store.save({keys: [['key/1', 'new']]}),
+			store.save({credentials: 'new'}),
+		]);
+		await fs.chmod(folder, 0o700);
+		t.true(results.every(({status}) => status === 'rejected'));
+		// The disk is back, but who asked was told that they were not kept
+		await t.throwsAsync(store.save({keys: [['key/2', 'later']]}));
+		const old = {credentials: 'made up', chats: '[]', keys: [['key/1', 'old']]};
+		t.deepEqual<unknown, unknown>(await new AccountStore().load(), old);
+
+		// Starting from what is there, it goes on
+		t.deepEqual<unknown, unknown>(await store.load(), old);
+		await store.save({keys: [['key/2', 'later']]});
+		const found = await new AccountStore().load();
+		t.is(found?.keys.length, 2);
+	},
+);
+
+serial('which chats there are can wait for the disk to be back', async t => {
+	await save();
+	const {account, news, getLast} = openAccount();
+	await account.open();
+	const child = getLast();
+	const folder = path.dirname(accountFile);
+	await fs.chmod(folder, 0o500);
+	child.say({type: 'save', id: 1, change: {chats: '["x"]'}});
+	await until(() => getSaved(child, 1) !== undefined);
+	t.false(getSaved(child, 1));
+	await fs.chmod(folder, 0o700);
+	child.say({type: 'save', id: 2, change: {keys: [['key', 'x']]}});
+	await until(() => getSaved(child, 2) !== undefined);
+	t.true(getSaved(child, 2));
+	t.deepEqual(news, []);
+	await account.close();
+});
 
 serial('keys that someone else has changed are left as they are', async t => {
 	await save();
@@ -186,13 +236,8 @@ serial('one window at a time, also after one that crashed', async t => {
 	await second.account.close();
 
 	// A process that is no longer there
-	await fs.writeFile(windowFile, '999999999 crashed');
-	t.true(await second.account.open());
-	await second.account.close();
-	// One that is there, but has not used it for a long time
-	await fs.writeFile(windowFile, `${process.ppid} stuck`);
-	const before = new Date(Date.now() - 10 * 60_000);
-	await fs.utimes(windowFile, before, before);
+	const crashed = {pid: 999_999_999, start: 'before', id: randomUUID()};
+	await fs.symlink(JSON.stringify(crashed), windowFile);
 	t.true(await second.account.open());
 	await second.account.close();
 });
@@ -280,7 +325,7 @@ serial(
 		first!.say({type: 'save', id: 1, change: {keys: [['key', 'latest']]}});
 		await until(() => getSaved(first!, 1) === true);
 
-		const sending = client.sendText('a@lid', 'Hi');
+		const sending = client.sendText('a@lid', 'Hi', {sendingId: '1'});
 		first!.exit();
 		const error = await t.throwsAsync(sending);
 		t.true(isUncertain(error));
@@ -298,6 +343,42 @@ serial(
 		t.is(getLast().getCall('finish')?.method, 'finish');
 	},
 );
+
+serial('one that crashes over and over is left alone', async t => {
+	skipWaits(t);
+	await save();
+	const {options, processes, getLast} = makeStarter();
+	const client = new WhatsAppClient(options);
+	const problems: string[] = [];
+	client.on('problem', problem => {
+		problems.push(problem);
+	});
+	const opening = client.open();
+	await until(() => processes.length === 1);
+	getLast().say({type: 'status', status: 'connected'});
+	await opening;
+	for (let count = 1; count <= 6; count++) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await until(() => processes.length === count);
+		getLast().exit();
+	}
+
+	await until(() => problems.length > 0);
+	t.regex(problems[0]!, /keeps stopping/);
+	t.is(client.getStatus(), 'error');
+	await new Promise(resolve => {
+		setTimeout(resolve, 100);
+	});
+	t.is(processes.length, 6);
+
+	// The user can still try again
+	const again = client.reconnect();
+	await until(() => processes.length === 7);
+	await again;
+	getLast().say({type: 'status', status: 'connected'});
+	t.is(client.getStatus(), 'connected');
+	await client.close();
+});
 
 serial('what it says live is checked before the screen gets it', async t => {
 	await save();

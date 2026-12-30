@@ -8,12 +8,15 @@ import net, {type AddressInfo} from 'node:net';
 import path from 'node:path';
 import test from 'ava';
 import * as esbuild from 'esbuild';
+import type {Message} from '../source/chat/types.js';
 import {dataDir} from './_temporary-home.js';
 import {skipWaits} from './_whatsapp.js';
 import {FakeProcess, makeStarter, until} from './_whatsapp-process.js';
 
 const {startProcess, WorkerProcess} =
 	await import('../source/connectors/whatsapp/worker-process.js');
+const {parseLiveEvent} =
+	await import('../source/connectors/whatsapp/protocol.js');
 type Options = ConstructorParameters<typeof WorkerProcess>[0];
 
 const WORKER = 'connectors/whatsapp/worker';
@@ -54,19 +57,59 @@ async function runApart(name: string, code: string): Promise<unknown> {
 	return answer;
 }
 
-test('the real process starts with only its own code to read', async t => {
-	// It connects only when it is told to start: here it never is
-	const child = startProcess({
-		entry: path.join(folder, WORKER, 'main.js'),
-		folders: [folder],
-	});
-	const [answer] = (await once(child, 'message')) as [unknown];
-	t.deepEqual(answer, {type: 'ready'});
-	// Without the app it ends too
-	const ended = once(child, 'exit');
-	child.disconnect();
-	t.deepEqual(await ended, [0, null]);
-});
+test.serial(
+	'the real process starts with only its own code to read',
+	async t => {
+		// It connects only when it is told to start: here it never is
+		const child = startProcess({
+			entry: path.join(folder, WORKER, 'main.js'),
+			folders: [folder],
+		});
+		const [answer] = (await once(child, 'message')) as [unknown];
+		t.deepEqual(answer, {type: 'ready'});
+		// Without the app it ends too
+		const ended = once(child, 'exit');
+		child.disconnect();
+		t.deepEqual(await ended, [0, null]);
+	},
+);
+
+test.serial(
+	'the library is there only once the network is guarded',
+	async t => {
+		// Wherever the pieces of the process are, this one is found first
+		const place = path.join(folder, 'node_modules/baileys');
+		await fs.mkdir(place, {recursive: true});
+		const real = import.meta.resolve('baileys');
+		await fs.writeFile(
+			path.join(place, 'package.json'),
+			JSON.stringify({type: 'module', exports: './index.js'}),
+		);
+		// As soon as it is loaded it tries to go somewhere else
+		await fs.writeFile(
+			path.join(place, 'index.js'),
+			`
+import net from 'node:net';
+export * from ${JSON.stringify(real)};
+const socket = net.connect(9, '127.0.0.1');
+socket.once('error', error => process.send({type: 'tried', code: error.code}));
+`,
+		);
+		t.teardown(async () => fs.rm(place, {recursive: true}));
+		const child = startProcess({
+			entry: path.join(folder, WORKER, 'main.js'),
+			folders: [folder],
+		});
+		const code = await new Promise(resolve => {
+			child.on('message', (message: {type: string; code?: string}) => {
+				if (message.type !== 'ready') resolve(message.code);
+			});
+			child.once('exit', resolve);
+		});
+		child.kill('SIGKILL');
+		t.is(code, 'ERR_UNKNOWN_SERVER');
+	},
+);
 
 test('it cannot read files, write, or start anything', async t => {
 	await fs.mkdir(dataDir, {recursive: true});
@@ -215,13 +258,55 @@ test('an answer that is not as expected is an error, and texts are cleaned', asy
 	t.false(opened.title.includes('\n'));
 	await t.throwsAsync(
 		worker.call('getThreads', 'chats', {limit: 1, isNextPage: false}),
-		{message: 'Something went wrong with WhatsApp'},
+		{message: 'WhatsApp did not answer'},
 	);
+	// It has left, also if what comes back makes no sense
+	child.answers['sendText'] = {id: 'A'};
+	await t.throwsAsync(
+		worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'}),
+		{message: 'It may have been sent'},
+	);
+});
+
+test('nothing that could draw on the screen comes through', t => {
+	const base = {
+		id: 'a@lid/A',
+		timestamp: new Date(),
+		userId: 'a@lid',
+		username: 'Anna',
+		isOutgoing: false,
+		threadId: 'a@lid',
+	};
+	const text = {...base, itemType: 'text', text: 'Hi'};
+	const parse = (value: unknown) =>
+		parseLiveEvent('message', value)?.value as Message | undefined;
+	const answering = (itemType: string) =>
+		parse({
+			...text,
+			repliedTo: {id: 'a@lid/B', userId: 'a@lid', username: 'Anna', itemType},
+		});
+	const linking = (url: string) =>
+		parse({...base, itemType: 'link', link: {url, text: 'Look'}});
+
+	t.truthy(answering('voice'));
+	t.truthy(linking('https://example.com/a?b=%07#c'));
+	// Written as they are, not to have them in this file
+	for (const code of [0x07, 0x1b, 0x0a, 0x9b, 0x20_2e]) {
+		const character = String.fromCodePoint(code);
+		t.is(answering(`text${character}`), undefined);
+		const linked = linking(`https://example.com/${character}a`);
+		// A new line is taken away, as browsers do
+		const url = linked?.itemType === 'link' ? linked.link.url : undefined;
+		t.is(url, character === '\n' ? 'https://example.com/a' : undefined);
+	}
+
+	t.is(answering('anything'), undefined);
+	t.is(linking('https://example.com/a b'), undefined);
 });
 
 test('a process that says something else is stopped at once', async t => {
 	const {worker, child, getGoneCount} = open();
-	const text = worker.call('sendText', 'a@lid', 'Hi');
+	const text = worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'});
 	const list = worker.call('searchThreads', 'x');
 	child.say({type: 'open', path: '/etc/passwd'});
 	t.true(child.isKilled);
@@ -248,6 +333,34 @@ test('a process that crashes is told once, one that is stopped is not', t => {
 	t.is(stopped.getGoneCount(), 0);
 });
 
+test('one that has a problem is told only once it is really over', async t => {
+	const {worker, child, getGoneCount} = open();
+	child.isSlow = true;
+	const text = worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'});
+	child.emit('error', new Error('Made up'));
+	// Another one now would use the same keys together with it
+	t.true(child.isKilled);
+	t.is(getGoneCount(), 0);
+	// But nobody has to wait for it
+	await t.throwsAsync(text, {message: 'It may have been sent'});
+	child.exit();
+	t.is(getGoneCount(), 1);
+
+	const strange = open();
+	strange.child.isSlow = true;
+	strange.child.say({type: 'open', path: '/etc/passwd'});
+	t.is(strange.getGoneCount(), 0);
+	strange.child.exit();
+	t.is(strange.getGoneCount(), 1);
+
+	// One that did not even start says nothing else
+	const missing = open();
+	missing.child.isSlow = true;
+	missing.child.pid = undefined;
+	missing.child.emit('error', new Error('Made up'));
+	t.is(missing.getGoneCount(), 1);
+});
+
 test.serial('without an answer nobody waits forever', async t => {
 	const {worker, child} = open();
 	child.say({type: 'ready'});
@@ -255,9 +368,12 @@ test.serial('without an answer nobody waits forever', async t => {
 	await t.throwsAsync(worker.call('getMessage', 'a@lid', 'a@lid/A'), {
 		message: 'WhatsApp did not answer',
 	});
-	await t.throwsAsync(worker.call('sendText', 'a@lid', 'Hi'), {
-		message: 'It may have been sent',
-	});
+	await t.throwsAsync(
+		worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'}),
+		{
+			message: 'It may have been sent',
+		},
+	);
 
 	const pieces = worker.download('one', new AbortController().signal);
 	await t.throwsAsync(pieces.next(), {message: 'WhatsApp did not answer'});

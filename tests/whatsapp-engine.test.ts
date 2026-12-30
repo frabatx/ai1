@@ -21,6 +21,7 @@ import {
 	settle,
 	skipWaits,
 	toBytes,
+	start,
 } from './_whatsapp.js';
 
 const page = {limit: 50, isNextPage: false};
@@ -103,11 +104,10 @@ test('a text goes to its chat, with what it answers to, and is there at once', a
 		makeMessage({id: 'A', remoteJid: annaHidden}, 'Question', 1),
 		makeMessage({id: 'B', remoteJid: bruno}, 'Other chat', 2),
 	);
-	const id = await engine.sendText(
-		annaHidden,
-		'Answer',
-		inChat(annaHidden, 'A'),
-	);
+	const id = await engine.sendText(annaHidden, 'Answer', {
+		sendingId: '1',
+		replyToId: inChat(annaHidden, 'A'),
+	});
 	const [sent] = getSocket().sent;
 	t.is(sent!.to, annaHidden);
 	t.is(inChat(annaHidden, sent!.options.messageId!), id);
@@ -131,7 +131,10 @@ test('a text goes to its chat, with what it answers to, and is there at once', a
 	t.is(getLive('message').length, 2);
 
 	// To answer one of mine I am called as in that chat
-	await engine.sendText(annaHidden, 'And also', id);
+	await engine.sendText(annaHidden, 'And also', {
+		sendingId: '2',
+		replyToId: id,
+	});
 	const own = getSocket().sent[1]!.message.extendedTextMessage?.contextInfo;
 	t.is(own?.participant, myHidden);
 });
@@ -140,7 +143,7 @@ test('a message to a chat where they disappear does it too', async t => {
 	const {engine, getSocket} = await openEngine({
 		chats: [makeSavedChat(anna, 'A', 0, {timer: [86_400, 1]})],
 	});
-	await engine.sendText(anna, 'Hi');
+	await engine.sendText(anna, 'Hi', {sendingId: '1'});
 	const {contextInfo} = getSocket().sent[0]!.message.extendedTextMessage!;
 	t.is(contextInfo?.expiration, 86_400);
 });
@@ -160,7 +163,9 @@ test('a refusal is a refusal, and all the rest may have been sent', async t => {
 	for (const [error, code] of cases) {
 		socket.sendError = error;
 		// eslint-disable-next-line no-await-in-loop -- one after the other
-		await t.throwsAsync(engine.sendText(anna, 'Hi'), {message: code});
+		await t.throwsAsync(engine.sendText(anna, 'Hi', {sendingId: '1'}), {
+			message: code,
+		});
 	}
 
 	const {messages} = await engine.getMessages(anna, {limit: 1});
@@ -168,7 +173,9 @@ test('a refusal is a refusal, and all the rest may have been sent', async t => {
 
 	socket.emit('connection.update', {connection: 'close'});
 	socket.sendError = undefined;
-	await t.throwsAsync(engine.sendText(anna, 'Hi'), {message: 'not-connected'});
+	await t.throwsAsync(engine.sendText(anna, 'Hi', {sendingId: '1'}), {
+		message: 'not-connected',
+	});
 	t.is(socket.sent.length, 0);
 });
 
@@ -182,7 +189,9 @@ test('what may have been sent comes back when it turns out that it arrived', asy
 		throw makeBoom(408);
 	};
 
-	await t.throwsAsync(engine.sendText(anna, 'Lost?'), {message: 'uncertain'});
+	await t.throwsAsync(engine.sendText(anna, 'Lost?', {sendingId: '1'}), {
+		message: 'uncertain',
+	});
 	const key = {id: ids[0]!, remoteJid: anna, fromMe: true};
 	// Who could not open it asks for it once more
 	const again = await socket.options.getMessage(key);
@@ -219,7 +228,9 @@ test.serial(
 				};
 			});
 		skipWaits(t);
-		await t.throwsAsync(engine.sendText(anna, 'Slow'), {message: 'uncertain'});
+		await t.throwsAsync(engine.sendText(anna, 'Slow', {sendingId: '1'}), {
+			message: 'uncertain',
+		});
 		t.is(getLive('message').length, 1);
 		leave!();
 		await settle();
@@ -300,7 +311,7 @@ test('reactions and messages taken back name the right message', async t => {
 	});
 	t.is(getLive('reaction')[0]!.emoji, '👍');
 
-	const id = await engine.sendText(group, 'Wrong chat');
+	const id = await engine.sendText(group, 'Wrong chat', {sendingId: '1'});
 	await engine.unsend(group, id);
 	const {message, options} = getSocket().sent[2]!;
 	t.is(options.additionalAttributes?.['edit'], '7');
@@ -504,7 +515,8 @@ test('the first time: the code, the yes of the phone, then its chats', async t =
 		Record<string, unknown>
 	>;
 	t.like(chats[0], {id: anna, last: {id: 'B'}});
-	t.true(Number(chats[0]!['lastIncoming']) > Number(chats[0]!['readUntil']));
+	// One, after the one that was already read
+	t.deepEqual(chats[0]!['unread'], [1, (start + 2) * 1000 - 1]);
 	t.false(JSON.stringify(chats).includes('Not kept'));
 	t.true(socket.calls.includes('destroy'));
 });

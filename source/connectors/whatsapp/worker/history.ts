@@ -24,6 +24,12 @@ type OlderMessages = {
 	readonly messages: readonly WAMessage[];
 };
 
+/** What is left to know of an answer, once its messages are in the chat */
+type Answer = {
+	readonly oldest: Anchor | undefined;
+	readonly isEnd: boolean;
+};
+
 /** It never gives more than these at a time */
 const MESSAGES_PER_REQUEST = 50;
 const MAX_REQUESTS_PER_PAGE = 10;
@@ -67,9 +73,7 @@ export class History {
 	private readonly phone: Phone;
 	/** Tells that a chat has more to show than what was given */
 	private readonly tellIncomplete: (chatId: string) => void;
-	private readonly answers = new Map<string, OlderMessages>();
-	/** Where the phone got to, also with messages that are not shown */
-	private readonly reached = new Map<string, Anchor>();
+	private readonly answers = new Map<string, Answer>();
 	/** The chats whose last message was already asked for */
 	private readonly asked = new Set<string>();
 	/** Those that were given without waiting any longer */
@@ -95,7 +99,7 @@ export class History {
 	public async loadLast(chats: readonly Chat[]): Promise<Chat[]> {
 		const missing = chats.filter(
 			({id, last, messages}) =>
-				last && messages.length === 0 && !this.asked.has(id),
+				last && !last.isGone && messages.length === 0 && !this.asked.has(id),
 		);
 		if (missing.length === 0 || !this.phone.isConnected()) return [];
 
@@ -137,17 +141,25 @@ export class History {
 		const messages = older.slice(-limit);
 		const hasMore = older.length > messages.length || !chat.isWhole;
 		const [first] = messages;
-		return {
-			messages,
-			cursor: hasMore && first ? makeCursor(first) : undefined,
-		};
+		// Not even there yet, if a lot was let go: it goes on the next time
+		const next = first ? makeCursor(first) : cursor;
+		return {messages, cursor: hasMore ? next : undefined};
 	}
 
 	/** Some older messages came: those asked for, or too late for that. */
-	public receiveOlder(answer: OlderMessages): void {
+	public receiveOlder({id, chats, messages}: OlderMessages): void {
 		this.silentUntil = 0;
-		if (answer.id) remember(this.answers, answer.id, answer, 100);
-		this.add(answer.messages);
+		if (id) {
+			const [oldest] = messages
+				.map(message => toAnchor(message))
+				.sort((a, b) => a.time - b.time);
+			const isEnd = chats.some(({endOfHistoryTransferType}) =>
+				nothingElse.has(endOfHistoryTransferType),
+			);
+			remember(this.answers, id, {oldest, isEnd}, 100);
+		}
+
+		this.add(messages);
 	}
 
 	/** Messages that were known only by their id. */
@@ -164,18 +176,22 @@ export class History {
 
 	private getBefore({messages}: Chat, cursor?: string): StoredMessage[] {
 		if (cursor === undefined) return messages;
-		const [time, id] = cursor.split(SEPARATOR, 2);
+		// The id can have anything in it, also what separates them
+		const end = cursor.indexOf(SEPARATOR);
+		const time = Number(cursor.slice(0, end));
+		const id = cursor.slice(end + 1);
 		const index = messages.findIndex(message => message.id === id);
-		// It can have been deleted, or be from before the process started again
+		// It can have been deleted, or be from before the process started again:
+		// better one that is already shown than one that is skipped
 		return index === -1
-			? messages.filter(message => message.time < Number(time))
+			? messages.filter(message => message.time <= time)
 			: messages.slice(0, index);
 	}
 
 	private getOldest(chat: Chat): Anchor | undefined {
 		const [first] = chat.messages;
 		const known = first ? toAnchor(first.raw) : chat.last;
-		const reached = this.reached.get(chat.id);
+		const {reached} = chat;
 		return reached && known && reached.time <= known.time ? reached : known;
 	}
 
@@ -187,13 +203,13 @@ export class History {
 		const before = this.getOldest(chat);
 		if (!before) {
 			// Nothing was ever written there
-			chat.isWhole = true;
+			this.store.setWhole(chat);
 			return undefined;
 		}
 
 		if (!this.phone.isConnected()) return 'not-connected';
 		// It gives what comes before a message, not that message
-		const isUnknown = chat.messages.length === 0;
+		const isUnknown = this.store.isMissing(chat);
 		try {
 			if (isUnknown) await this.askLast([chat]);
 			const id = await inTime(
@@ -220,7 +236,10 @@ export class History {
 			// They were asked together, but the last one may be no longer there
 			const hasLast =
 				!isUnknown ||
-				(await this.waitFor(() => this.hasLast(chat, before), LAST_TIMEOUT_MS));
+				(await this.waitFor(
+					() => !this.store.isMissing(chat),
+					LAST_TIMEOUT_MS,
+				));
 			if (!hasLast) this.late.add(chat.id);
 			return undefined;
 		} catch {
@@ -230,22 +249,13 @@ export class History {
 		}
 	}
 
-	private noteEnd(chat: Chat, before: Anchor, answer?: OlderMessages): void {
+	private noteEnd(chat: Chat, before: Anchor, answer?: Answer): void {
 		if (!answer) return;
-		const oldest = answer.messages
-			.map(message => toAnchor(message))
-			.sort((a, b) => a.time - b.time)[0];
+		const {oldest, isEnd} = answer;
 		const isFurther =
 			oldest && oldest.id !== before.id && oldest.time <= before.time;
-		if (isFurther) this.reached.set(chat.id, oldest);
-		const isEnd = answer.chats.some(({endOfHistoryTransferType}) =>
-			nothingElse.has(endOfHistoryTransferType),
-		);
-		if (!isFurther || isEnd) chat.isWhole = true;
-	}
-
-	private hasLast({messages}: Chat, last: Anchor): boolean {
-		return messages.some(({id}) => id === last.id);
+		if (isFurther) chat.reached = oldest;
+		if (!isFurther || isEnd) this.store.setWhole(chat);
 	}
 
 	/** @returns whether the question left */

@@ -1,6 +1,6 @@
 import process from 'node:process';
 import type {AccountChange, AppMessage, WorkerMessage} from '../protocol.js';
-import {Engine} from './engine.js';
+import type {Engine} from './engine.js';
 import {guardNetwork} from './network.js';
 import {Problem} from './problem.js';
 
@@ -8,6 +8,9 @@ import {Problem} from './problem.js';
  * Where the process that talks to WhatsApp starts. It can only read its own code
  * and reach the servers of WhatsApp: everything else goes through the messages
  * it exchanges with the app.
+ *
+ * Nothing here can import the library, not even through another file: it would
+ * start before the checks.
  */
 
 guardNetwork();
@@ -20,6 +23,8 @@ process.on('disconnect', () => {
 process.on('uncaughtException', () => {
 	process.exit(1);
 });
+// Only now: from the start, the library finds the network already guarded
+const {Engine: LoadedEngine} = await import('./engine.js');
 // The library leaves behind some requests that fail when the connection drops
 process.on('unhandledRejection', () => undefined);
 
@@ -83,7 +88,7 @@ async function download(id: number, ref: string): Promise<void> {
 process.on('message', (message: AppMessage) => {
 	switch (message.type) {
 		case 'start': {
-			engine = new Engine({
+			engine = new LoadedEngine({
 				account: message.account,
 				save,
 				tell(news) {

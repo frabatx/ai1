@@ -36,8 +36,10 @@ import {Keys} from './keys.js';
 import {getLatestVersion, openSocket, type Socket} from './library.js';
 import {downloadMedia, makeMediaMessage} from './media.js';
 import {getDownloadable, getStill} from './message-parser.js';
+import {Outbox, type Sending} from './outbox.js';
 import {People} from './people.js';
 import {getStatusCode, inTime, Problem} from './problem.js';
+import {getQuotable, unwrap} from './unwrap.js';
 
 /** What it says without being asked */
 export type EngineNews = Extract<
@@ -112,6 +114,17 @@ function toSendProblem(error: unknown): Problem {
 	return new Problem(isRefused ? 'refused' : 'uncertain', {cause: error});
 }
 
+/**
+ * The id a message leaves with: the same every time it is tried again, so that
+ * who has already received it sees it once. It has nothing of the chat, which can
+ * turn out to be the same as another one in the meantime.
+ */
+function makeMessageId(sendingId: string): string {
+	const hash = createHash('sha256').update(sendingId).digest('hex');
+	// As the library makes them
+	return `3EB0${hash.slice(0, 18).toUpperCase()}`;
+}
+
 const wait = async (ms: number) =>
 	new Promise<void>(resolve => {
 		setTimeout(resolve, ms).unref();
@@ -136,8 +149,7 @@ export class Engine implements WorkerMethods {
 	private hasAskedVersion = false;
 	/** The chats already given, for the next page of each list */
 	private readonly given = new Map<string, Set<string>>();
-	/** Sent without knowing how it ended: they may turn out to have arrived */
-	private readonly unsure = new Map<string, WAMessage>();
+	private readonly outbox: Outbox;
 	/** Until what the phone knows of the chats has been read all over again */
 	private isCatchingUp = true;
 	private hasNames: Promise<void> | undefined;
@@ -151,11 +163,20 @@ export class Engine implements WorkerMethods {
 		this.options = options;
 		const {account, save, tell} = options;
 		this.isNew = account === undefined;
-		this.keys = new Keys(account, save);
-		this.people = new People(merge => {
-			this.store.merge(merge);
+		this.keys = new Keys(account, save, (hidden, phone) => {
+			this.people.link(hidden, phone);
 		});
-		this.store = new ChatStore(this.people, tell);
+		this.people = new People({
+			onMerge: merge => {
+				this.store.merge(merge);
+			},
+			onChange: id => {
+				this.store.noteReach(id);
+			},
+		});
+		this.store = new ChatStore(this.people, tell, () => {
+			this.planSave();
+		});
 		this.history = new History(
 			this.store,
 			{
@@ -168,8 +189,14 @@ export class Engine implements WorkerMethods {
 				tell({type: 'live', name: 'incomplete', value: chatId});
 			},
 		);
-		this.learnOwn();
+		this.outbox = new Outbox((first, second) => {
+			const chat = this.store.lookUp(first.id);
+			return chat !== undefined && chat === this.store.lookUp(second.id);
+		});
 		this.store.restore(account?.chats ?? '');
+		// What the library found out last may not be with the chats
+		this.keys.tellLinks();
+		this.learnOwn();
 		this.socket = this.makeSocket();
 	}
 
@@ -195,7 +222,8 @@ export class Engine implements WorkerMethods {
 			.filter(({id}) => given?.has(id) !== true);
 		const page = left.slice(0, limit);
 		for (const {id} of await this.history.loadLast(page)) {
-			if (this.deleted.delete(id)) this.store.removeChat(id);
+			const chat = this.deleted.delete(id) && this.store.lookUp(id);
+			if (chat) this.store.removeChat(chat);
 		}
 
 		const threads = page
@@ -230,21 +258,24 @@ export class Engine implements WorkerMethods {
 		const chat = this.getChat(threadId);
 		const message = this.getStored(chat, messageId);
 		const unread = this.store.getUnread(chat, message);
-		if (unread.length === 0 && !chat.isMarkedUnread) return;
-
-		this.checkConnection();
 		if (unread.length > 0) {
-			await this.socket.readMessages(unread.map(({raw}) => raw.key));
+			this.checkConnection();
+			await this.socket.readMessages(this.toReceiptKeys(chat, unread));
 		}
 
-		if (chat.isMarkedUnread) await this.markRead(chat, true);
-		this.store.setRead(chat, message.time);
+		// At once: the others know it, also if what comes next goes wrong
+		this.store.setRead(chat, message);
+		if (!chat.isMarkedUnread) return;
+		this.checkConnection();
+		await this.markRead(chat, true, message.raw.key, message.time);
+		this.store.setMarkedUnread(chat, false);
 	}
 
 	public async markAsUnread(threadId: string): Promise<void> {
 		const chat = this.getChat(threadId);
 		this.checkConnection();
-		await this.markRead(chat, false);
+		const {last} = chat;
+		if (last) await this.markRead(chat, false, last, last.time);
 		this.store.setMarkedUnread(chat, true);
 	}
 
@@ -252,6 +283,8 @@ export class Engine implements WorkerMethods {
 		threadId: string,
 		options: {limit: number; cursor?: string},
 	): Promise<MessagePage> {
+		// From now on it is the one in use, and keeps what comes
+		this.getChat(threadId);
 		const {messages, cursor} = await this.history.getPage(threadId, options);
 		const chat = this.getChat(threadId);
 		return {
@@ -270,12 +303,21 @@ export class Engine implements WorkerMethods {
 		threadId: string,
 		messageId: string,
 	): Promise<void> {
-		const stored = this.getStored(this.getChat(threadId), messageId);
-		if (stored.isOpened) return;
+		const chat = this.getChat(threadId);
+		const stored = this.getStored(chat, messageId);
+		if (stored.isOpened) {
+			// A voice can be heard again, and who sent it already knows
+			if (stored.content.itemType !== 'view_once') return;
+			throw new Problem('gone');
+		}
+
 		this.checkConnection();
 		// For WhatsApp it is the same for what is seen once and for a voice
-		await this.socket.sendReceipts([stored.raw.key], 'played');
-		this.store.setOpened(stored);
+		await this.socket.sendReceipts(
+			this.toReceiptKeys(chat, [stored]),
+			'played',
+		);
+		this.store.setOpened(chat, stored);
 	}
 
 	/** The pieces of a photo, a video or a file, as they come. */
@@ -283,8 +325,14 @@ export class Engine implements WorkerMethods {
 		const [chatId, id, part] = readRef(ref) ?? [];
 		if (!chatId || !id) throw new Problem('gone');
 
-		const {raw} = this.store.findMessage(this.getChat(chatId), id) ?? {};
-		if (!raw) throw new Problem('gone');
+		const stored = this.store.findMessage(this.getChat(chatId), id);
+		if (!stored) throw new Problem('gone');
+		const {raw, content} = stored;
+		const canOpen = content.itemType === 'view_once' && content.media;
+		if (unwrap(raw).isViewOnce && (part === 'still' || !canOpen)) {
+			throw new Problem('gone');
+		}
+
 		const still = part === 'still' ? getStill(raw) : undefined;
 		if (still) {
 			yield still;
@@ -307,12 +355,15 @@ export class Engine implements WorkerMethods {
 	public async sendText(
 		threadId: string,
 		text: string,
-		replyToId?: string,
+		{sendingId, replyToId}: {sendingId: string; replyToId?: string},
 	): Promise<string> {
 		const chat = this.getChat(threadId);
+		const id = makeMessageId(sendingId);
+		if (this.store.findMessage(chat, id)) return this.store.toShownId(chat, id);
+
 		const quoted =
 			replyToId === undefined ? undefined : this.getStored(chat, replyToId);
-		return this.send(chat, generateMessageIDV2(), {text}, quoted);
+		return this.send(chat, id, {text}, quoted);
 	}
 
 	public async sendMedia(
@@ -321,11 +372,7 @@ export class Engine implements WorkerMethods {
 		view: MediaView,
 	): Promise<string> {
 		const chat = this.getChat(threadId);
-		// The same if it is tried again: who has already received it sees it once
-		const hash = createHash('sha256')
-			.update(`${media.sendingId}|${chat.id}`)
-			.digest('hex');
-		const id = `3EB0${hash.slice(0, 18).toUpperCase()}`;
+		const id = makeMessageId(media.sendingId);
 		if (this.store.findMessage(chat, id)) return this.store.toShownId(chat, id);
 
 		this.checkConnection();
@@ -388,13 +435,16 @@ export class Engine implements WorkerMethods {
 		await Promise.race([this.socket.destroy(), wait(CLOSE_TIMEOUT_MS)]);
 	}
 
+	/** The chat where the user is doing something. */
 	private getChat(threadId: string): Chat {
-		const chat = this.store.lookUp(threadId);
-		if (chat) return chat;
 		const isPerson = isPhoneJid(threadId) || isHiddenJid(threadId);
-		if (!isPerson) throw new Problem('gone');
-		// Someone nobody has written to yet
-		return this.store.openPerson(threadId);
+		const chat =
+			this.store.lookUp(threadId) ??
+			// Someone nobody has written to yet
+			(isPerson ? this.store.openPerson(threadId) : undefined);
+		if (!chat) throw new Problem('gone');
+		this.store.noteUse(chat);
+		return chat;
 	}
 
 	private getStored(chat: Chat, messageId: string): StoredMessage {
@@ -407,17 +457,39 @@ export class Engine implements WorkerMethods {
 		if (!this.isConnected) throw new Problem('not-connected');
 	}
 
+	/** @throws rather than writing to someone else */
+	private getRecipient(chat: Chat): string {
+		const recipient = this.store.getRecipient(chat);
+		if (recipient === undefined) throw new Problem('unclear');
+		return recipient;
+	}
+
 	/** How to name a message to the others in a chat. */
 	private toKey(chat: Chat, {raw: {key}}: StoredMessage): WAMessageKey {
 		const {id, fromMe, participant} = key;
 		// The same chat, also if it was called in another way
-		return {remoteJid: this.store.getAddress(chat), id, fromMe, participant};
+		return {remoteJid: this.getRecipient(chat), id, fromMe, participant};
 	}
 
-	private async markRead(chat: Chat, isRead: boolean): Promise<void> {
-		const {last} = chat;
-		if (!last) return;
-		const {id, fromMe, participant, time} = last;
+	/** The receipts go where each message came from, if it is still theirs. */
+	private toReceiptKeys(
+		chat: Chat,
+		messages: readonly StoredMessage[],
+	): WAMessageKey[] {
+		return messages.map(({raw: {key}}) =>
+			this.store.isStillOf(chat, key.remoteJid)
+				? key
+				: {...key, remoteJid: this.getRecipient(chat)},
+		);
+	}
+
+	/** @param key - of the last message this is about */
+	private async markRead(
+		chat: Chat,
+		isRead: boolean,
+		{id, fromMe, participant}: WAMessageKey,
+		time: number,
+	): Promise<void> {
 		const remoteJid = this.store.getAddress(chat);
 		await this.socket.chatModify(
 			{
@@ -448,7 +520,7 @@ export class Engine implements WorkerMethods {
 		content: proto.IMessage | {readonly text: string},
 		quoted?: StoredMessage,
 	): Promise<string> {
-		const address = this.store.getAddress(chat);
+		const address = this.getRecipient(chat);
 		const {me} = this.keys.state.creds;
 		// Who is called by the hidden number has to find mine too in an answer
 		const isHidden =
@@ -462,34 +534,45 @@ export class Engine implements WorkerMethods {
 				// Never before what it answers to, whatever this clock says
 				timestamp: new Date(Math.max(Date.now(), chat.last?.time ?? 0)),
 				ephemeralExpiration: chat.timer?.[0],
-				quoted: quoted && {...quoted.raw, key: this.toKey(chat, quoted)},
+				quoted: quoted && {
+					...quoted.raw,
+					key: this.toKey(chat, quoted),
+					message: getQuotable(quoted.raw),
+				},
 			},
 		);
-		const sending = this.relay(chat, id, message.message!);
+		const sending = this.outbox.add(chat, message);
+		const wasUncertain = sending.isUncertain;
+		sending.isUncertain = false;
+		const leaving = this.relay(chat, id, message.message!);
+		// Also after nobody waits for it anymore: it may just be slow
+		leaving.then(
+			() => {
+				this.confirm(sending);
+			},
+			() => undefined,
+		);
 		try {
-			await inTime(sending, SEND_TIMEOUT_MS, 'uncertain');
+			await inTime(
+				Promise.race([leaving, sending.confirmed]),
+				SEND_TIMEOUT_MS,
+				'uncertain',
+			);
 		} catch (error) {
-			if (error instanceof Problem && error.code === 'uncertain') {
-				this.unsure.set(id, message);
-				// It may just be slow
-				sending.then(
-					() => {
-						this.confirmSent(message.key);
-					},
-					() => undefined,
-				);
-			}
-
+			sending.isUncertain =
+				wasUncertain ||
+				(error instanceof Problem && error.code === 'uncertain');
+			if (!sending.isUncertain) this.outbox.delete(sending);
 			throw error;
 		}
 
+		this.outbox.delete(sending);
 		this.addOwn(message);
 		return this.store.toShownId(chat, id);
 	}
 
 	private addOwn(message: WAMessage): void {
 		this.store.tell(this.store.addMessages([message], 'own'));
-		this.planSave();
 	}
 
 	/** Over once the servers of WhatsApp have it. */
@@ -499,6 +582,7 @@ export class Engine implements WorkerMethods {
 		message: proto.IMessage,
 		additionalAttributes?: Record<string, string>,
 	): Promise<void> {
+		const recipient = this.getRecipient(chat);
 		this.checkConnection();
 		const options = {
 			messageId,
@@ -507,8 +591,7 @@ export class Engine implements WorkerMethods {
 			awaitServerAck: true,
 		};
 		try {
-			const address = this.store.getAddress(chat);
-			await this.socket.relayMessage(address, message, options);
+			await this.socket.relayMessage(recipient, message, options);
 		} catch (error) {
 			throw toSendProblem(error);
 		}
@@ -541,11 +624,13 @@ export class Engine implements WorkerMethods {
 	/** For who could not open a message, and asks for it once more. */
 	private findSent(key: WAMessageKey): proto.IMessage | undefined {
 		const id = key.id ?? '';
-		const chat = this.store.lookUp(key.remoteJid ?? '');
-		const stored = chat && this.store.findMessage(chat, id);
-		const raw = stored?.raw ?? this.unsure.get(id);
-		const isSame = raw && raw.key.fromMe === (key.fromMe === true);
-		return isSame ? (raw.message ?? undefined) : undefined;
+		const chat = this.store.findByJid(key.remoteJid);
+		if (!chat) return undefined;
+		const raw =
+			this.store.findMessage(chat, id)?.raw ??
+			this.outbox.get(chat, id)?.message;
+		const isSame = raw?.key.fromMe === (key.fromMe === true);
+		return isSame ? (raw?.message ?? undefined) : undefined;
 	}
 
 	/** @returns after how long, or `false` for never again */
@@ -667,7 +752,6 @@ export class Engine implements WorkerMethods {
 		events.on('messages.upsert', ({messages, type, requestId}) => {
 			if (requestId) this.history.receiveAgain(messages);
 			else this.addNew(messages, type === 'append');
-			this.planSave();
 		});
 		events.on('messages.update', updates => {
 			for (const {key, update} of updates) {
@@ -675,8 +759,6 @@ export class Engine implements WorkerMethods {
 				if (isThere) this.confirmSent(key);
 				this.store.updateMessage(key, update);
 			}
-
-			this.planSave();
 		});
 		events.on('messages.reaction', reactions => {
 			for (const {key, reaction} of reactions) this.store.react(key, reaction);
@@ -702,19 +784,16 @@ export class Engine implements WorkerMethods {
 				const isRead = chat.unreadCount === 0 && !this.isCatchingUp;
 				if (isRead && chat.id) this.store.readAll(chat.id);
 			}
-
-			this.planSave();
 		};
 
 		events.on('chats.upsert', update);
 		events.on('chats.update', update);
 		events.on('chats.delete', ids => {
 			for (const id of ids) {
+				const chat = this.store.findByJid(id);
 				if (this.isCatchingUp) this.deleted.add(this.people.getId(id));
-				else this.store.removeChat(id);
+				else if (chat) this.store.removeChat(chat);
 			}
-
-			this.planSave();
 		});
 		events.on('contacts.upsert', contacts => {
 			this.learn(contacts);
@@ -766,27 +845,25 @@ export class Engine implements WorkerMethods {
 		}
 
 		this.store.addMessages(messages, 'history');
-		const byChat = new Map<string, WAMessage[]>();
-		for (const message of messages) {
-			const jid = message.key.remoteJid ?? '';
-			byChat.set(jid, [...(byChat.get(jid) ?? []), message]);
-		}
-
-		for (const chat of chats) {
-			this.store.addHistoryOf(chat, byChat.get(chat.id ?? '') ?? []);
-		}
-
-		this.planSave();
+		for (const chat of chats) this.store.addHistoryOf(chat);
 		if (chats.length > 0) this.planSettled(LAST_CHATS_TIMEOUT_MS);
 	}
 
-	/** Something sent without knowing how it ended has arrived after all. */
-	private confirmSent({id}: WAMessageKey): void {
-		const message = this.unsure.get(id ?? '');
-		if (!message) return;
-		this.unsure.delete(id ?? '');
+	/** Something is there, says who has it: it can be known before the answer. */
+	private confirmSent({id, remoteJid, fromMe}: WAMessageKey): void {
+		const chat = fromMe ? this.store.findByJid(remoteJid) : undefined;
+		const sending = chat && this.outbox.get(chat, id ?? '');
+		if (sending) this.confirm(sending);
+	}
+
+	private confirm(sending: Sending): void {
+		// Who is still waiting for it goes on from here
+		sending.setConfirmed();
+		if (!sending.isUncertain) return;
+		sending.isUncertain = false;
+		this.outbox.delete(sending);
 		// The screen does not have it: it comes as from the phone
-		this.store.addMessages([message], 'live');
+		this.store.addMessages([sending.message], 'live');
 	}
 
 	// What is kept on the disk
@@ -806,7 +883,7 @@ export class Engine implements WorkerMethods {
 			await this.options.save({chats});
 		} catch {
 			// With the next change
-			this.store.markDirty();
+			this.store.giveBack();
 		}
 	}
 

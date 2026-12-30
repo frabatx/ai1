@@ -196,6 +196,7 @@ export class FakeSocket {
 /** An account already linked, that knows these chats */
 export async function makeAccount(
 	chats: readonly unknown[] = [],
+	savedKeys: SavedAccount['keys'] = [],
 ): Promise<SavedAccount> {
 	const saved: AccountChange[] = [];
 	const keys = new Keys(undefined, async change => {
@@ -208,7 +209,7 @@ export async function makeAccount(
 	return {
 		credentials: saved[0]!.credentials!,
 		chats: JSON.stringify(chats),
-		keys: [],
+		keys: savedKeys,
 	};
 }
 
@@ -220,16 +221,16 @@ export const makeSavedChat = (
 	rest: Record<string, unknown> = {},
 ) => ({
 	id,
+	jids: [id],
 	address: id,
 	last: {id: lastId, fromMe: false, time: (start + seconds) * 1000},
-	lastIncoming: (start + seconds) * 1000,
-	readUntil: (start + seconds) * 1000,
 	...rest,
 });
 
 type TestOptions = Partial<EngineOptions> & {
 	readonly isNew?: boolean;
 	readonly chats?: readonly unknown[];
+	readonly keys?: SavedAccount['keys'];
 	/** Whether it is connected at once */
 	readonly isOpen?: boolean;
 };
@@ -237,6 +238,7 @@ type TestOptions = Partial<EngineOptions> & {
 export async function openEngine({
 	isNew = false,
 	chats,
+	keys,
 	isOpen = true,
 	...options
 }: TestOptions = {}) {
@@ -244,7 +246,7 @@ export async function openEngine({
 	const saved: AccountChange[] = [];
 	const sockets: FakeSocket[] = [];
 	const engine = new Engine({
-		account: isNew ? undefined : await makeAccount(chats),
+		account: isNew ? undefined : await makeAccount(chats, keys),
 		async save(change) {
 			saved.push(change);
 		},

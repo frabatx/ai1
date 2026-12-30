@@ -1,6 +1,5 @@
 import {Buffer} from 'node:buffer';
 import {
-	normalizeMessageContent,
 	toNumber,
 	WAMessageStubType as Stub,
 	type proto,
@@ -10,6 +9,7 @@ import type {MediaFile, Message} from '../../../chat/types.js';
 import {limits} from '../protocol.js';
 import {normalizeJid} from './jid.js';
 import type {Maybe} from './maybe.js';
+import {unwrap} from './unwrap.js';
 
 type BaseKey =
 	| 'id'
@@ -43,6 +43,7 @@ export type DownloadableNode =
 	| proto.Message.IDocumentMessage
 	| proto.Message.IStickerMessage;
 
+const onceOnPhone = 'View once: it can only be opened on your phone';
 const onlyOnPhone = 'This can only be seen on your phone';
 
 const clip = (text: Maybe<string>, max = limits.text): string =>
@@ -329,17 +330,21 @@ function parseServiceMessage(
 	{getName}: ParserContext,
 ): Content | undefined {
 	const parameters: readonly string[] = messageStubParameters ?? [];
+	const isUnopened = type === Stub.CIPHERTEXT;
+	// WhatsApp gave it only to the phone: the library may leave nothing else
+	if (
+		key.isViewOnce === true ||
+		(isUnopened && parameters[1]?.startsWith('view_once') === true)
+	) {
+		return placeholder(onceOnPhone);
+	}
+
 	const who = getName(key.participant ?? key.remoteJid);
 	const others = parameters
 		.map(parameter => getName(readParticipant(parameter)))
 		.join(', ');
 	switch (type) {
 		case Stub.CIPHERTEXT: {
-			const isOnce = parameters[1]?.startsWith('view_once') === true;
-			if (key.isViewOnce === true || isOnce) {
-				return placeholder('View once: it can only be opened on your phone');
-			}
-
 			return placeholder(
 				parameters[1] === 'sender_drop' || parameters[1] === 'hosted'
 					? onlyOnPhone
@@ -419,15 +424,6 @@ function parseServiceMessage(
 	}
 }
 
-const isMarkedViewOnce = ({message}: WAMessage): boolean => {
-	const wrapped = message?.ephemeralMessage?.message ?? message;
-	return Boolean(
-		wrapped?.viewOnceMessage ??
-		wrapped?.viewOnceMessageV2 ??
-		wrapped?.viewOnceMessageV2Extension,
-	);
-};
-
 /** The part of a message with something to download. */
 export function getDownloadable(message: WAMessage):
 	| {
@@ -435,7 +431,7 @@ export function getDownloadable(message: WAMessage):
 			readonly node: DownloadableNode;
 	  }
 	| undefined {
-	const content = normalizeMessageContent(message.message);
+	const {content} = unwrap(message);
 	if (!content) return undefined;
 
 	const {imageMessage, videoMessage, ptvMessage} = content;
@@ -465,7 +461,7 @@ export function getStill(message: WAMessage): Uint8Array | undefined {
 export function getContextInfo(
 	message: WAMessage,
 ): proto.IContextInfo | undefined {
-	const content = normalizeMessageContent(message.message) ?? {};
+	const {content = {}} = unwrap(message);
 	for (const value of Object.values(content) as unknown[]) {
 		if (typeof value !== 'object' || value === null) continue;
 		const {contextInfo} = value as {contextInfo?: Maybe<proto.IContextInfo>};
@@ -485,9 +481,23 @@ export function parseContent(
 	message: WAMessage,
 	context: ParserContext,
 ): Content | undefined {
-	const content = normalizeMessageContent(message.message);
+	const {content, isViewOnce, isGroupStatus} = unwrap(message);
+	if (
+		isGroupStatus ||
+		message.isGroupStatus === true ||
+		message.statusKind === 'group'
+	) {
+		return undefined;
+	}
+
 	if (!content || message.messageStubType === Stub.CIPHERTEXT) {
 		return parseServiceMessage(message, context);
+	}
+
+	const downloadable = getDownloadable(message);
+	const {type: fileType = ''} = downloadable ?? {};
+	if (isViewOnce && !['image', 'video', 'audio'].includes(fileType)) {
+		return placeholder(onceOnPhone);
 	}
 
 	const {conversation, extendedTextMessage} = content;
@@ -499,23 +509,24 @@ export function parseContent(
 		return parseLocation(liveLocationMessage, 'Live location');
 	}
 
-	const downloadable = getDownloadable(message);
 	if (!downloadable) return parseOther(content, context);
 
 	const {type, node} = downloadable;
-	const isViewOnce =
-		('viewOnce' in node && node.viewOnce === true) || isMarkedViewOnce(message);
 	switch (type) {
 		case 'image':
 		case 'video': {
 			const kind = type === 'image' ? 'photo' : 'video';
 			const parsed = parsePhotoOrVideo(kind, node, context);
 			if (!isViewOnce || parsed.itemType !== 'media') return parsed;
+			// One of mine is not for me to open, and a small copy says too much
+			const canOpen = node.mediaKey?.length && message.key.fromMe !== true;
+			const {photos} = parsed.media;
+			const media = {...parsed.media, photos: kind === 'photo' ? photos : []};
 			return {
 				itemType: 'view_once',
 				viewMode: 'once',
 				mediaKind: kind,
-				media: node.mediaKey?.length ? parsed.media : undefined,
+				media: canOpen ? media : undefined,
 				openCount: 0,
 			};
 		}

@@ -1,0 +1,68 @@
+/* eslint-disable @typescript-eslint/no-unsafe-argument */
+/* eslint-disable @typescript-eslint/no-unsafe-call */
+/* eslint-disable @typescript-eslint/no-unsafe-return */
+
+import test from 'ava';
+import type {AuthenticationCreds} from 'baileys';
+import type {SavedAccount} from '../source/connectors/whatsapp/protocol.js';
+import {makeAccount, openEngine, settle} from './_whatsapp.js';
+
+const own = {id: '15550100000:7@s.whatsapp.net', lid: '900000000000:7@lid'};
+const secrets = {
+	name: 'Made Up Owner',
+	notify: 'Owner on the phone',
+	username: 'made.up.owner',
+	verifiedName: 'Owner and sons',
+	status: 'At the seaside',
+	imgUrl: 'https://pps.whatsapp.net/made-up',
+};
+
+/** Whether the file would say who it is, other than with their number */
+const findSecrets = ({credentials}: Pick<SavedAccount, 'credentials'>) =>
+	Object.values(secrets).filter(secret => credentials.includes(secret));
+
+test('who the user is, is not kept: only what WhatsApp needs to let them in', async t => {
+	const first = await openEngine();
+	const getCreds = (opened: typeof first) =>
+		opened.getSocket().options.auth.creds;
+	const tellName = async (opened: typeof first) => {
+		// As the library does: it changes its own, and then it says so
+		Object.assign(getCreds(opened), {
+			me: {...own, ...secrets},
+			platform: 'made-up-phone',
+		});
+		opened.getSocket().emit('creds.update', {});
+		await settle();
+		return opened.saved.findLast(({credentials}) => credentials)!.credentials!;
+	};
+
+	const credentials = await tellName(first);
+	t.deepEqual(findSecrets({credentials}), []);
+	t.false(credentials.includes('made-up-phone'));
+
+	// The same once it is opened again, with all that is needed to get in
+	const account = {...(await makeAccount()), credentials};
+	const again = await openEngine({account});
+	const read = getCreds(again);
+	t.deepEqual<unknown, unknown>(read.me, own);
+	const before: Partial<AuthenticationCreds> = {...getCreds(first)};
+	delete before.me;
+	delete before.platform;
+	t.deepEqual<unknown, unknown>(
+		{...read, me: undefined},
+		{
+			...before,
+			me: undefined,
+		},
+	);
+	t.deepEqual(findSecrets({credentials: await tellName(again)}), []);
+});
+
+test('before the phone says yes there is nobody yet', async t => {
+	const {getSocket, saved} = await openEngine({isNew: true, isOpen: false});
+	getSocket().emit('creds.update', {});
+	await settle();
+	const {credentials = ''} = saved[0]!;
+	const {me} = JSON.parse(credentials) as AuthenticationCreds;
+	t.is(me, undefined);
+});

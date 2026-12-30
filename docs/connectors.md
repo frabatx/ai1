@@ -30,7 +30,7 @@ Two services can call different things with the same id. The `Hub` puts the name
 - `sendMedia` sends up to `maxMediaTogether` photos and videos, and the screen makes more messages of the others. More than 1 only if they all arrive or none does: whoever tries again must not send some of them twice. For that they also keep the same `sendingId`.
 - An error has a message for people, in plain words: the screen shows it as it is. `utils/error-text.ts` says whether the network is the reason, and then the screen tries again on its own.
 - If something may have been sent without anyone saying so, throw `UncertainSendError` (`chat/send-problem.ts`): the screen says to check the chat before trying again.
-- Work that the user did not ask for comes through `runInBackground`, where the connector can limit it. While nothing happens there must be no requests.
+- Work that the user did not ask for comes through `runInBackground`, where the connector can limit it. While nothing happens there must be no requests. The only exception is the signal without contents that keeps a live connection open, about every 30 seconds: without it nobody would notice that it dropped.
 - `markAsSeen` and `markAsOpened` are the only ways to tell the others that something was read. A connector never does it on its own.
 - Where who sends a voice message can see whether it was heard, those still to hear have `isUnheard`: `markAsOpened` is called for them when the sound starts. Where nobody can see it there is no `isUnheard`, and nothing is told.
 - Media is given as a `MediaFile` and downloaded in memory by `download`, only when it is needed.

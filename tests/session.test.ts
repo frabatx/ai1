@@ -206,14 +206,15 @@ test('who crashed while working on a file does not stop the others', async t => 
 	t.is(order.length, 6);
 	// Never two together
 	for (const at of [0, 2, 4]) t.is(order[at], order[at + 1]);
-	await t.throwsAsync(fs.access(`${filePath}.lock`), {code: 'ENOENT'});
+	await t.throwsAsync(fs.lstat(`${filePath}.lock`), {code: 'ENOENT'});
 
-	// Taken for crashed while it was only slow: it does not free the others
+	// Someone else has it by now: it is not given back in their place
 	await withLock(filePath, async () => {
-		await fs.rmdir(`${filePath}.lock`);
-		await fs.mkdir(`${filePath}.lock`);
+		await fs.unlink(`${filePath}.lock`);
+		await fs.symlink('of another one', `${filePath}.lock`);
 	});
-	await t.notThrowsAsync(fs.rmdir(`${filePath}.lock`));
+	t.is(await fs.readlink(`${filePath}.lock`), 'of another one');
+	await fs.unlink(`${filePath}.lock`);
 });
 
 test('a pause of the requests outlives the app', async t => {
