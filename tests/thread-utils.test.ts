@@ -100,10 +100,38 @@ test('what was opened here stays opened after loading the chat again', t => {
 	// What was sent to stay is not what was asked for: it has to be told
 	const kept = {...at('v', 1), itemType: 'media', media} as const;
 	t.is(receiveMessage([empty], kept)[0]!.itemType, 'media');
+	// An opened photo cannot become one that can be saved
+	t.is(receiveMessage([over], kept)[0], over);
+	t.is(mergeMessages([over], [kept])[0], over);
+	const sent = {...over, isOutgoing: true};
+	t.is(
+		receiveMessage([sent], {...kept, isOutgoing: true})[0]!.itemType,
+		'media',
+	);
 	// Of the rest nothing new is told: this could be from before a correction
 	const text = at('text', 1);
 	const known: Message[] = [{...text, itemType: 'text', text: 'corrected'}];
 	t.is(receiveMessage(known, text), known);
+});
+
+test('an opened photo stays closed across a gap in the chat', t => {
+	const photo = {
+		...at('photo', 9),
+		itemType: 'view_once',
+		viewMode: 'once',
+		mediaKind: 'photo',
+		openCount: 0,
+		media: {id: 'photo', kind: 'photo', photos: [{ref: 'one'}], videos: []},
+	} as const;
+	const opened = {...photo, openCount: 1, isOver: true, media: undefined};
+	const {messages, hasGap} = catchUpMessages(
+		[at('first', 1), opened],
+		[at('after', 8), photo],
+		{before: new Set(), loose: new Set([photo.id]), isWhole: false},
+	);
+	t.true(hasGap);
+	t.deepEqual(toIds(messages), ['after', 'photo']);
+	t.like(messages[1], {openCount: 1, isOver: true, media: undefined});
 });
 
 test('catching up adds what was missed and removes what was unsent', t => {

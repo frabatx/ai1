@@ -193,17 +193,23 @@ export function useAttachments({
 			});
 		},
 		async drop(text) {
-			const files = await findDroppedFiles(text);
-			if (!files) return false;
-			if (!thread || preparationRef.current) return true;
-			await prepare(async isWanted => {
+			if (!thread || preparationRef.current) {
+				return (await findDroppedFiles(text)) !== undefined;
+			}
+
+			// A previous message can come back even while we check the paths
+			const taken = await prepare(async isWanted => {
+				const files = await findDroppedFiles(text);
+				if (!files) return false;
+				if (!isWanted()) return true;
 				await attach(
 					thread,
 					files.map(filePath => async () => readMedia(filePath)),
 					isWanted,
 				);
+				return true;
 			});
-			return true;
+			return taken ?? true;
 		},
 		changeView() {
 			const latest = getFree();

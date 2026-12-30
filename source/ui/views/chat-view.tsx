@@ -104,7 +104,7 @@ const emptyChatTexts = {
 };
 
 const describeReturned = (count: number) =>
-	`${count} message${count === 1 ? ' was' : 's were'} not sent: with nothing written here, Enter brings ${count === 1 ? 'it' : 'the first'} back`;
+	`${count} message${count === 1 ? '' : 's'} waiting · Enter on an empty line brings ${count === 1 ? 'it' : 'the first'} back`;
 
 type ChatViewProps = {
 	readonly readClipboard?: typeof readSystemClipboard;
@@ -329,6 +329,7 @@ export default function ChatView({
 		// What is loading now was asked for before
 		isLoading: () =>
 			list.isRefreshing() ||
+			chat.isRefreshing() ||
 			(chat.getId() !== undefined && chat.getStatus() === 'loading'),
 		refreshMessages: chat.refresh,
 		async refreshThreads(threadIds) {
@@ -544,7 +545,7 @@ export default function ChatView({
 
 		const isCommand = isChatCommand(typed);
 		// What is still being prepared would not leave with the rest
-		if (attachments.isPreparing() && !isCommand) {
+		if (attachments.isPreparing() && (!isCommand || /^:reply\s/.test(typed))) {
 			drafts.renew(thread.id);
 			showError('Wait: something is still being prepared');
 			return;
@@ -947,11 +948,17 @@ export default function ChatView({
 		}
 
 		const returnedCount = drafts.countReturned(thread.id);
+		const {isTextUncertain} = drafts.get(thread.id);
 		return (
 			<>
 				{returnedCount > 0 && (
 					<Text color="yellow" wrap="truncate">
 						{describeReturned(returnedCount)}
+					</Text>
+				)}
+				{isTextUncertain && (
+					<Text color="yellow" wrap="truncate">
+						Text may have been sent: check the chat
 					</Text>
 				)}
 				{replyTo && (
@@ -976,6 +983,7 @@ export default function ChatView({
 					placeholder={getPlaceholder(thread)}
 					onChange={text => {
 						drafts.write(thread.id, text);
+						if (isTextUncertain) showChanges();
 					}}
 					onSend={text => {
 						void handleSubmit(text);

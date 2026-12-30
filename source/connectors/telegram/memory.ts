@@ -1,6 +1,7 @@
 import type {tl} from '@mtcute/core';
 import type {ConnectorEvents} from '../../chat/connector.js';
 import type {Message} from '../../chat/types.js';
+import {getUpdated} from '../../chat/thread-utils.js';
 import {remember} from '../../utils/remember.js';
 import {Chats} from './chats.js';
 import {Journal} from './journal.js';
@@ -256,7 +257,8 @@ export class Memory {
 		const known = this.messages.get(threadId) ?? new Map<string, Known>();
 		this.messages.set(threadId, known);
 		const before = known.get(id)?.message;
-		const current = before && wasOpened(before) ? toOpened(message) : message;
+		const updated = before ? getUpdated(before, message) : message;
+		const current = before && wasOpened(before) ? toOpened(updated) : updated;
 		remember(known, id, {message: current, askedAt});
 		return current;
 	}

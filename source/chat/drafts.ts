@@ -32,6 +32,8 @@ export type Draft = {
 	 * it was already sent once, or it is what is left of one with photos
 	 */
 	readonly isPlain?: boolean;
+	/** The service may already have the text, even if a later try failed */
+	readonly isTextUncertain?: boolean;
 	/** Set on a text that comes back: sent again, it is still the same one */
 	readonly sendingId?: string;
 };
@@ -91,7 +93,12 @@ export class Drafts {
 	public answer(threadId: string, replyTo: Message | undefined): void {
 		const draft = this.get(threadId);
 		if (draft.replyTo?.id === replyTo?.id) return;
-		this.set(threadId, {...draft, replyTo, sendingId: undefined});
+		this.set(threadId, {
+			...draft,
+			replyTo,
+			sendingId: undefined,
+			isTextUncertain: false,
+		});
 	}
 
 	public attach(threadId: string, attachments: Attachments | undefined): void {
@@ -154,7 +161,10 @@ export class Drafts {
 	/** A chat found by searching has another id once it is known. */
 	public move(fromId: string, toId: string): void {
 		const draft = this.take(fromId);
-		if (isEmpty(this.get(toId))) this.set(toId, draft);
+		if (isEmpty(draft)) return;
+		// Keep typing in the same draft. The one already there waits its turn.
+		this.addReturned(toId, this.take(toId));
+		this.set(toId, draft);
 	}
 
 	/** The chat was left: only what is for someone stays. */

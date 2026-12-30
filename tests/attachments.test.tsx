@@ -255,8 +255,9 @@ test.serial(
 		// It stays written next to the photo, also after another problem
 		connector.sendProblem = new Error('No network');
 		await press(ENTER);
-		await waitFor('Photo not sent to alice: No network');
+		await waitFor('No network');
 		await waitFor('40×30 · may have been sent: check the chat');
+		t.false(getFrame().includes('not sent to'));
 
 		connector.sendProblem = undefined;
 		await press(ENTER);
@@ -301,7 +302,7 @@ test.serial('only what was not sent comes back', async t => {
 	t.is(getFrame().split('Sending').length, 1);
 
 	// The two are not the same message, nor for the same time: one at a time
-	await waitFor('1 message was not sent');
+	await waitFor('1 message waiting');
 	t.regex(getFrame(), /Photo 60×30[^]*● View once[^]*> and this/);
 	connector.sendMedia = sendMedia;
 	await press(ENTER);
@@ -309,7 +310,7 @@ test.serial('only what was not sent comes back', async t => {
 	await press(ENTER);
 	await waitFor('Photo 50×30');
 	t.regex(getFrame(), /● Keep in chat[^]*> look/);
-	t.false(getFrame().includes('was not sent'));
+	t.false(getFrame().includes('message waiting'));
 	await press(ENTER);
 	await connector.waitForCall('send', 2);
 	t.deepEqual(getSent(connector), [
@@ -350,14 +351,14 @@ test.serial(
 		await press(PASTE);
 		await waitFor(`Not attached: ${refusal}`);
 		await press(`#${photo!} too`, ENTER);
-		await waitFor(`Photo not sent to alice: ${refusal}`);
+		await waitFor(`Retry failed in alice: ${refusal}`);
 		await waitFor(/Photo 40×30[^]*> #/);
 		t.is(ids.length, 1);
 
 		// Refused now, it can still be there from the first time
 		connector.sendProblem = new Error('Refused');
 		await press('\u0015', ENTER);
-		await waitFor('Photo not sent to alice: Refused');
+		await waitFor('Retry failed in alice: Refused');
 		await waitFor('may have been sent: check the chat');
 		t.deepEqual(ids[1], ids[0]);
 
@@ -892,7 +893,7 @@ test.serial(
 		await press(PASTE);
 		refuse();
 		await waitFor('Photo not sent to alice: Refused');
-		await waitFor('1 message was not sent');
+		await waitFor('1 message waiting');
 		t.false(getFrame().includes('> secret'));
 		give();
 		await waitFor('Photo 50×30');
@@ -908,6 +909,61 @@ test.serial(
 			'photo alice 50x30 keep',
 			'photo alice 40x30 once',
 			'send alice secret',
+		]);
+	},
+);
+
+test.serial(
+	'a dropped file stays apart from a text that fails during the path check',
+	async t => {
+		const [photo] = await makeFiles(t, {'dropped.png': await picture()});
+		const {connector, waitFor, press, getFrame} = await openWith(t, {});
+		const {gate, open: refuse} = makeGate();
+		connector.sendText = async () => {
+			await gate;
+			throw new Error('Refused');
+		};
+
+		const checking = makeGate();
+		const ready = makeGate();
+		const {stat} = fs;
+		t.teardown(() => {
+			fs.stat = stat;
+		});
+		Object.assign(fs, {
+			async stat(file: string, ...options: unknown[]) {
+				if (file === photo) {
+					checking.open();
+					await ready.gate;
+				}
+
+				return Reflect.apply(stat, fs, [file, ...options]);
+			},
+		});
+
+		await press('earlier', ENTER);
+		await waitFor(/earlier +Sending/);
+		await press(paste(photo!));
+		await checking.gate;
+		refuse();
+		await waitFor('Not sent to alice: Refused');
+		t.false(getFrame().includes('> earlier'));
+		Object.assign(connector, {sendText: FakeConnector.prototype.sendText});
+		// An answer must wait for the file too
+		await press(TAB, ':');
+		await waitFor('> :');
+		await press('reply later', ENTER);
+		t.deepEqual(getSent(connector), []);
+		ready.open();
+		await waitFor('Photo 40×30');
+		await waitFor('> :reply later');
+		await press(ENTER);
+		await connector.waitForCall('reply');
+		await press(ENTER);
+		await waitFor('> earlier');
+		t.deepEqual(getSent(connector), [
+			'photo alice 40x30 keep',
+			'reply alice later alice:hello from alice',
 		]);
 	},
 );

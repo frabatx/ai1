@@ -598,6 +598,40 @@ test.serial(
 	},
 );
 
+test.serial(
+	'finding someone with a draft keeps what was typed while waiting',
+	async t => {
+		const connector = makeConnector();
+		connector.found = [makeThread('person_alice', {personId: 'alice'})];
+		const {gate, open: answer} = makeGate();
+		const {openPerson} = connector;
+		connector.openPerson = async id => {
+			await gate;
+			return openPerson.call(connector, id);
+		};
+
+		const {waitFor, press, getFrame} = await open(t, connector);
+		await waitFor('hello from alice');
+		await press(ENTER);
+		await waitFor('Today');
+		await press('earlier', ESCAPE, '@', 'a', 'l');
+		await waitFor('1 found');
+		await press(ENTER);
+		await waitFor('Loading messages');
+		await press('later');
+		await waitFor('> later');
+		answer();
+		await waitFor('Today');
+		t.regex(getFrame(), /> later/);
+		await press(ENTER);
+		await connector.waitForCall('send alice later');
+		await press(ENTER);
+		await waitFor('> earlier');
+		await press(ENTER);
+		await connector.waitForCall('send alice earlier');
+	},
+);
+
 test.serial('two texts that come back are still two', async t => {
 	const connector = makeConnector();
 	const {gate, open: refuse} = makeGate();
@@ -624,7 +658,8 @@ test.serial('two texts that come back are still two', async t => {
 	await press('first', ENTER, 'second', ENTER, 'third');
 	await waitFor(/second +Sending/);
 	refuse();
-	await waitFor('2 messages were not sent');
+	await waitFor('2 messages');
+	t.false(getFrame().includes('were not sent'));
 	t.regex(getFrame(), /> third/);
 
 	connector.sendText = async (threadId, text, options) => {
@@ -635,12 +670,14 @@ test.serial('two texts that come back are still two', async t => {
 	await press(ENTER);
 	await connector.waitForCall('send alice third');
 	await press(ENTER);
-	await waitFor(/1 message was not sent[^]*↪ alice: hello[^]*> first/);
+	await waitFor(/1 message waiting[^]*↪ alice: hello[^]*> first/);
+	t.regex(getFrame(), /Text may have been sent: check the chat/);
 	await press(ENTER);
 	await connector.waitForCall('reply alice first');
 	await press(ENTER);
 	// The only answer is the one in the chat
 	await waitFor('> second');
+	t.regex(getFrame(), /Text may have been sent: check the chat/);
 	t.regex(getFrame(), /^(?![^]*not sent)(?![^]*↪ alice: hello[^]*↪)/);
 	await press(ENTER);
 	await connector.waitForCall('send alice second');
@@ -702,7 +739,7 @@ test.serial(
 		await press('react 👍', ENTER, 'meanwhile');
 		refuse();
 		await waitFor('Error in command :react: Refused');
-		t.regex(getFrame(), /1 message was not sent[^]*> meanwhile/);
+		t.regex(getFrame(), /1 message waiting[^]*> meanwhile/);
 		await press(ENTER, ENTER);
 		await waitFor('> :react 👍');
 	},
@@ -884,6 +921,28 @@ test.serial('a reaction takes one row, whatever is in it', async t => {
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor(/hello from alice +🟢 more/);
+});
+
+test.serial('opening a chat already asks for what was missing', async t => {
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	await press(ESCAPE);
+	await waitFor('hello from bob');
+
+	const {gate, open: answer} = makeGate();
+	connector.delays['alice'] = gate;
+	connector.messageRequests = 0;
+	connector.messages['alice']!.push(makeMessage('alice', 'later'));
+	connector.emit('incomplete', 'alice');
+	await press(ENTER);
+	await waitFor('Today');
+	await delay(6000);
+	answer();
+	await waitFor('later');
+	t.is(connector.messageRequests, 1);
 });
 
 test.serial('what is missing is asked for once at a time', async t => {

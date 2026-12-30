@@ -99,6 +99,7 @@ Things to know:
 - An answer can be written before something happens, and come after it. `journal.ts` keeps what happened in the last minutes, and it is done again on what the answer brings. Two answers can also come in the opposite order: of the same message, chat or person the one asked last counts. So who asks for something has to say when they asked (`askedAt`).
 - What was opened stays opened, and a chat is read only when Telegram was told or when it says so: writing in a chat does not read it. How many messages are to read comes from Telegram, and those known here can be fewer: the number goes to zero only when the last message of the chat is read, or when no other can be left. When in doubt the chat stays to read.
 - The photos and videos of an album are uploaded one by one, then a single request puts them all in the chat.
+- A late read receipt cannot move the last message seen backwards. When a whole page is taken back, the oldest messages still in memory cannot tell where the chat ends. If asking for one message shows it was taken back, its preview goes away too.
 - The permission to download a file lasts a few hours. When it is over, its message is asked for again.
 - Telegram counts everything that happens (`pts`), for nothing to be missed. What the app does counts too, so its answers have to be given back to the library: see `noteCount` and `askToSendText`.
 - When it stops waiting the library says `400 TIMEOUT`, as if Telegram had refused. It means that nobody knows: see `explain`.

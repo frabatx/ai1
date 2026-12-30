@@ -199,8 +199,16 @@ export const isHidden = (message: Message): boolean =>
  * stays opened: it can take a while to be known everywhere.
  */
 export function getUpdated(known: Message, changed: Message): Message {
-	if (known.itemType !== 'view_once' || changed.itemType !== 'view_once') {
-		return changed;
+	if (known.itemType !== 'view_once') return changed;
+	if (changed.itemType !== 'view_once') {
+		// A first notice without the photo can be wrong about how it was sent.
+		// Once received or opened it must never become a photo to save.
+		return !known.isOutgoing &&
+			(known.media !== undefined ||
+				known.isOver === true ||
+				known.openCount > 0)
+			? known
+			: changed;
 	}
 
 	const isOver = known.isOver === true || changed.isOver === true;
@@ -273,10 +281,12 @@ export function catchUpMessages(
 		const {id, delivery} = message;
 		if (delivery) return true;
 		const time = getMicroseconds(message);
+		// Even across a gap, keep what is known of photos in the new page
+		if (latestIds.has(id)) return true;
 		if (hasGap) return loose.has(id) && time > last;
 		// What is newer than the page may have come after it
 		const isExpected = before.has(id) || time < last;
-		return latestIds.has(id) || time <= first || !isExpected;
+		return time <= first || !isExpected;
 	});
 	return {messages: mergeMessages(kept, latestPage), hasGap};
 }
