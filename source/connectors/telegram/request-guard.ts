@@ -10,6 +10,9 @@ export class RequestLimitError extends Error {
 	override name = 'RequestLimitError';
 }
 
+type Context = Parameters<RpcCallMiddleware>[0];
+type Next = Parameters<RpcCallMiddleware>[1];
+
 type RequestGuardOptions = {
 	/** Read at every request; 0 means no limit */
 	readonly getBackgroundLimit: () => number;
@@ -41,6 +44,13 @@ export const getFloodWait = (text: string): number | undefined => {
 	return seconds === undefined ? undefined : Number(seconds);
 };
 
+/** Which file a piece is of, whether it comes or goes */
+const getFileKey = (request: Context['request']): string =>
+	JSON.stringify([
+		'location' in request && request.location,
+		'fileId' in request && request.fileId,
+	]);
+
 /**
  * Every request to Telegram goes through here. The ones the app sends on its own
  * stay under an hourly limit, and stop while Telegram has asked to wait. The
@@ -50,8 +60,12 @@ export class RequestGuard {
 	private recent: Array<{at: number; isBackground: boolean}> = [];
 	private total = 0;
 	private pausedUntil = 0;
-	/** When a piece of a file last came or went */
-	private lastPieceAt = 0;
+	/** By file, while some of its pieces are awaited */
+	private readonly transfers = new Map<
+		string,
+		{awaited: number; lastPieceAt: number}
+	>();
+
 	private readonly background = new AsyncLocalStorage<true>();
 	private readonly options: RequestGuardOptions;
 	private readonly now: () => number;
@@ -80,17 +94,10 @@ export class RequestGuard {
 	/** Where the library sends its requests, whoever asks for them */
 	public readonly middleware: RpcCallMiddleware = async (context, next) => {
 		const {request, params} = context;
-		const askedAt = Date.now();
-		// A video is hundreds of these: they say nothing of how much is asked. With
-		// a slow network each can take long, as long as some go through
-		if (request._.startsWith('upload.')) {
-			const answer = await this.ask(context, next, () =>
-				Math.max(askedAt, this.lastPieceAt),
-			);
-			this.lastPieceAt = Date.now();
-			return answer;
-		}
+		// A video is hundreds of these: they say nothing of how much is asked
+		if (request._.startsWith('upload.')) return this.askForPiece(context, next);
 
+		const askedAt = Date.now();
 		// What was missed while there was no connection: it cannot be given up, or
 		// messages would be lost
 		const isCatchingUp = request._.startsWith('updates.');
@@ -113,14 +120,41 @@ export class RequestGuard {
 	};
 
 	/**
+	 * Asks for a piece of a file, or sends it. With a slow network each can take
+	 * long, as long as some others of the same file go through.
+	 */
+	private async askForPiece(context: Context, next: Next): Promise<unknown> {
+		const key = getFileKey(context.request);
+		const transfer = this.transfers.get(key) ?? {awaited: 0, lastPieceAt: 0};
+		this.transfers.set(key, transfer);
+		transfer.awaited++;
+		const askedAt = Date.now();
+		try {
+			const answer = await this.ask(context, next, () =>
+				Math.max(askedAt, transfer.lastPieceAt),
+			);
+			if (isTlRpcError(answer)) {
+				this.noteRefusal(answer.errorCode, answer.errorMessage);
+			} else {
+				transfer.lastPieceAt = Date.now();
+			}
+
+			return answer;
+		} finally {
+			transfer.awaited--;
+			if (transfer.awaited === 0) this.transfers.delete(key);
+		}
+	}
+
+	/**
 	 * Asks for something that ends in any case, also if the network lets nothing
 	 * through and the library goes on trying.
 	 *
 	 * @param getLastSign - When it was last clear that it was going on
 	 */
 	private async ask(
-		context: Parameters<RpcCallMiddleware>[0],
-		next: Parameters<RpcCallMiddleware>[1],
+		context: Context,
+		next: Next,
 		getLastSign: () => number,
 	): Promise<unknown> {
 		const {answerTimeout = ANSWER_TIMEOUT_MS} = this.options;
@@ -172,7 +206,8 @@ export class RequestGuard {
 
 	private noteRefusal(code: number, text: string): void {
 		const seconds = getFloodWait(text);
-		if (seconds !== undefined) {
+		// Files come slowly to who does not pay: the rest does not have to wait
+		if (seconds !== undefined && !text.startsWith('FLOOD_PREMIUM_')) {
 			this.pausedUntil = Math.max(
 				this.pausedUntil,
 				this.now() + seconds * 1000,

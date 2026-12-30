@@ -324,6 +324,46 @@ test('a file can take long, as long as it goes on', async t => {
 	await t.throwsAsync(askForPiece(5000), {instanceOf: MtTimeoutError});
 });
 
+test('a file that stopped does not wait for the others', async t => {
+	const guard = new RequestGuard({
+		getBackgroundLimit: () => 0,
+		onLoginRequired: () => undefined,
+		answerTimeout: 200,
+	});
+	const askForPiece = async (request: Record<string, unknown>, time: number) =>
+		guard.middleware(
+			{request} as Context,
+			async ({params}) =>
+				new Promise((resolve, reject) => {
+					const timer = setTimeout(resolve, time, 'piece');
+					params?.abortSignal?.addEventListener('abort', () => {
+						clearTimeout(timer);
+						reject(params.abortSignal!.reason as Error);
+					});
+				}),
+		);
+	const makeRequest = (id: number, offset: number) => ({
+		_: 'upload.getFile',
+		location: {_: 'inputDocumentFileLocation', id, thumbSize: ''},
+		offset,
+	});
+	const stopped = t.throwsAsync(askForPiece(makeRequest(1, 0), 450), {
+		instanceOf: MtTimeoutError,
+	});
+	// Another file goes on, and one that is sent with the same number
+	const slow = askForPiece(makeRequest(2, 0), 450);
+	for (let piece = 1; piece < 12; piece++) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await Promise.all([
+			askForPiece(makeRequest(2, piece), 40),
+			askForPiece({_: 'upload.saveFilePart', fileId: 1, filePart: piece}, 40),
+		]);
+	}
+
+	await stopped;
+	t.is(await slow, 'piece');
+});
+
 test('among other services each answer goes to its own chat', async t => {
 	const {client, server} = await openAlice(t);
 	const hub = new Hub([{info: telegram, connector: client}]);
@@ -402,6 +442,35 @@ test('a password to write does not mean that the key is over', async t => {
 	state.answer = refuse(406, 'AUTH_KEY_DUPLICATED');
 	await ask('messages.getHistory');
 	t.is(state.loginsRequired, 1);
+});
+
+test('a key that is over is known also while a file comes or goes', async t => {
+	const {state, guard, ask} = makeGuard(0);
+	const kinds = ['upload.getFile', 'upload.saveBigFilePart'];
+	state.answer = refuse(400, 'FILE_REFERENCE_EXPIRED');
+	for (const kind of kinds) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await ask(kind);
+	}
+
+	t.is(state.loginsRequired, 0);
+	state.answer = refuse(401, 'SESSION_REVOKED');
+	for (const kind of kinds) {
+		// eslint-disable-next-line no-await-in-loop -- as above
+		await ask(kind);
+	}
+
+	t.is(state.loginsRequired, 2);
+
+	// Files come slowly to who does not pay: the rest does not have to wait
+	state.answer = refuse(420, 'FLOOD_PREMIUM_WAIT_20');
+	await ask('upload.getFile');
+	t.is(guard.getUsage().pausedUntil, undefined);
+	state.answer = refuse(420, 'FLOOD_WAIT_20');
+	await ask('upload.getFile');
+	t.truthy(guard.getUsage().pausedUntil);
+	// They still do not count
+	t.is(guard.getUsage().total, 0);
 });
 
 const readFolder = (folder: string): string[] =>
