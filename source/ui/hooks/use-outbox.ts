@@ -275,17 +275,23 @@ export function useOutbox({
 					isUncertain(error) ||
 					(attachments?.isUncertain === true && sentCount === 0),
 			};
+			const isTextUncertain =
+				letter.isTextUncertain === true ||
+				(left.length === 0 && isUncertain(error));
 			onReturned(threadId, {
 				// Written again, it must not be taken for a command
 				text: text.startsWith(':') ? `:${text}` : text,
 				replyTo: text ? letter.replyTo : undefined,
 				isPlain,
+				isTextUncertain,
 				sendingId,
 				attachments: left.length > 0 ? returned : undefined,
 			});
-			onError(
-				describeSendProblem(describeFailure(media, sentCount, title), error),
-			);
+			const problem =
+				isTextUncertain || returned.isUncertain
+					? `Retry failed in ${title}`
+					: describeFailure(media, sentCount, title);
+			onError(describeSendProblem(problem, error));
 		}
 	};
 

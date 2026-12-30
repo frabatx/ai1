@@ -658,7 +658,8 @@ test.serial('two texts that come back are still two', async t => {
 	await press('first', ENTER, 'second', ENTER, 'third');
 	await waitFor(/second +Sending/);
 	refuse();
-	await waitFor('2 messages were not sent');
+	await waitFor('2 messages');
+	t.false(getFrame().includes('were not sent'));
 	t.regex(getFrame(), /> third/);
 
 	connector.sendText = async (threadId, text, options) => {
@@ -669,12 +670,14 @@ test.serial('two texts that come back are still two', async t => {
 	await press(ENTER);
 	await connector.waitForCall('send alice third');
 	await press(ENTER);
-	await waitFor(/1 message was not sent[^]*↪ alice: hello[^]*> first/);
+	await waitFor(/1 message waiting[^]*↪ alice: hello[^]*> first/);
+	t.regex(getFrame(), /Text may have been sent: check the chat/);
 	await press(ENTER);
 	await connector.waitForCall('reply alice first');
 	await press(ENTER);
 	// The only answer is the one in the chat
 	await waitFor('> second');
+	t.regex(getFrame(), /Text may have been sent: check the chat/);
 	t.regex(getFrame(), /^(?![^]*not sent)(?![^]*↪ alice: hello[^]*↪)/);
 	await press(ENTER);
 	await connector.waitForCall('send alice second');
@@ -736,7 +739,7 @@ test.serial(
 		await press('react 👍', ENTER, 'meanwhile');
 		refuse();
 		await waitFor('Error in command :react: Refused');
-		t.regex(getFrame(), /1 message was not sent[^]*> meanwhile/);
+		t.regex(getFrame(), /1 message waiting[^]*> meanwhile/);
 		await press(ENTER, ENTER);
 		await waitFor('> :react 👍');
 	},

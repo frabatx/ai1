@@ -98,6 +98,8 @@ The list, the pages of messages and the live connection tell the same things at 
 - A message is shown at once as `Sending`. If it can't be sent it goes back to the composer of its own chat, even if another one is open.
 - What comes back is still one message, with its photos and what it answers, and `Drafts` (`chat/drafts.ts`) never mixes it with others. If something else is being written, or gets ready, it waits: a row above the composer says how many there are, and `Enter` with nothing written brings back the first.
 - Sent again as it is, a text keeps its `sendingId`, so a service that can tell takes it only once. As soon as a key changes it, or what it answers, it is another message, even if the words end up the same. It is also only words from then on: the path of a photo in it no longer counts.
+- If the service may have received a text or a photo, the warning stays with it when it comes back. Check the chat before trying again.
+- When a chat found by searching for someone already has a draft, it waits its turn while the user finishes what they started typing during the search.
 - Commands that could not be done also go back to the composer.
 
 ### Without a connection
