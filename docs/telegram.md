@@ -43,7 +43,7 @@ A link hidden behind other words is written next to them: `here (https://example
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Secret chats                                                  | They live only on the phone that started them                                                       |
 | Stickers show only their emoji                                | They are in a format that the app cannot draw yet, and many of them move                            |
-| Voice messages to hear once                                   | They are gone as soon as they are heard: the app only says that there is one                        |
+| Voice messages and files to open once                         | They are gone as soon as they are opened: the app only says that there is one                       |
 | Calls, stories, polls to answer, games, payments, bot buttons | The app says what they are. Open them from the phone                                                |
 | Topics of the big groups                                      | All of them are together, as one chat                                                               |
 | Drafts                                                        | Those written here stay here, those of the phone stay there                                         |
@@ -62,8 +62,9 @@ Everything else is only in memory: messages, names, phone numbers and contacts a
 - What arrives comes through one connection that stays open: an idle app asks for nothing. Every half a minute it checks that the connection is still there, which is not a request.
 - What you do always goes through. What the app does on its own stays under `telegram.backgroundLimit` in an hour. The only thing that cannot be put off is asking for what was missed during an interruption, or messages would be lost.
 - When Telegram asks to wait, waits up to ten seconds go by in silence. For longer ones the app says how long, does not ask for the same thing before then, and stops what it does on its own.
-- Every request ends within half a minute, also if the network lets nothing through. Photos and files can take longer, as long as they go on.
-- When a message gets no answer, nobody knows whether it arrived: the app says so, and sending it again cannot make two of them.
+- What you ask for ends within half a minute, also if the network lets nothing through. Photos and files can take longer, as long as each of them goes on. Asking for what was missed during an interruption has no limit: it goes on until there is an answer.
+- When a message gets no answer, nobody knows whether it arrived: the app says so, and the message goes back to where you write. Sent again as it is, it leaves with the same number, and Telegram takes each number only once. If you change it, or write the same words again, it is another message.
+- Sometimes Telegram says that it already has a message, or refuses it the second time, and never says what happened the first one. Then the app does not guess: it asks you to check the chat.
 - With a slow network the app opens anyway after 8 seconds, and the chats of Telegram come when they can.
 - If the connection drops it opens again after 2 seconds, then waits twice as long each time up to 2 minutes, and never gives up.
 - When Telegram no longer knows the key, everything stops until you log in again.
@@ -72,7 +73,7 @@ Everything else is only in memory: messages, names, phone numbers and contacts a
 
 - It connects only to the addresses of Telegram that are written in the library. Telegram is not asked for others, and those it suggests while talking are not used. If all of them changed, the app would need an update.
 - It uses no proxy, and photos and files come through the same connection: never from an address on the web.
-- What was written in a message, in a name or in the name of a file is cleaned before it is shown. The name of a file can never say in which folder to save it.
+- What was written in a message, in a name, in a reaction or in the name of a file is cleaned before it is shown. The name of a file can never say in which folder to save it.
 - Nothing is told to the others on its own. A chat is marked as read only while you read it. Who sent something to view once, or a voice message, knows it only when you open it or listen to it, as with the app of Telegram.
 
 ## For who writes code
@@ -84,7 +85,7 @@ Everything else is only in memory: messages, names, phone numbers and contacts a
 | `library.ts`, `platform.ts`                              | How mtcute is set up: only memory, only known servers             |
 | `connection.ts`, `missed-updates.ts`                     | The connection, how it comes back, and what was missed            |
 | `request-guard.ts`, `requests.ts`                        | Counts and limits the requests, and what they have in common      |
-| `memory.ts`, `chats.ts`, `people.ts`                     | What is known until the app closes                                |
+| `memory.ts`, `chats.ts`, `people.ts`, `journal.ts`       | What is known until the app closes                                |
 | `chat-lists.ts`, `folders.ts`, `history.ts`, `search.ts` | What the user asks for                                            |
 | `live-updates.ts`                                        | What happens on its own                                           |
 | `sender.ts`, `downloads.ts`                              | Texts, photos and videos on their way out, files on their way in  |
@@ -94,7 +95,9 @@ Things to know:
 
 - The packages are `@mtcute/core` and `@mtcute/wasm`, without `@mtcute/node`: that one would install a database that downloads a program. `platform.ts` has the few parts of it that are needed.
 - The same number is given to messages of different chats. The ids of the app have both: `<chat>/<number>`. When messages of people and small groups are taken back Telegram gives only the numbers, and the chat is found among the messages in memory.
-- Each message leaves with a number made here (`randomId`, or `sendingId` for photos and videos), and Telegram takes each number only once. After a lost answer the same text to the same chat leaves with the same number. If Telegram says that it already has it, the message is looked for in the chat.
+- Each message leaves with the number that the screen gives it (`sendingId`, that Telegram calls `randomId`). Only `updateMessageID` says which message it became, in the answer or later on its own: a message is never recognized by what it says. Until then a message without an answer stays uncertain, also if the next attempt is refused.
+- An answer can be written before something happens, and come after it. `journal.ts` keeps what happened in the last minutes, and it is done again on what the answer brings. So who asks for messages or chats has to say when they asked (`askedAt`).
+- What was opened stays opened, and a chat is read only when Telegram was told or when it says so: writing in a chat does not read it.
 - The photos and videos of an album are uploaded one by one, then a single request puts them all in the chat.
 - The permission to download a file lasts a few hours. When it is over, its message is asked for again.
 - Telegram counts everything that happens (`pts`), for nothing to be missed. What the app does counts too, so its answers have to be given back to the library: see `noteCount` and `askToSendText`.
