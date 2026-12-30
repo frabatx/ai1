@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'ava';
-import {MtTimeoutError, type tl} from '@mtcute/core';
+import {MtTimeoutError, tl} from '@mtcute/core';
 import {isConnectionProblem, isOffline} from '../source/utils/error-text.js';
 import {
 	aMoment,
@@ -34,7 +34,7 @@ const {findKnownServer, findKnownServers} =
 	await import('../source/connectors/telegram/platform.js');
 const {RequestGuard, RequestLimitError} =
 	await import('../source/connectors/telegram/request-guard.js');
-const {explain, NoAnswerError} =
+const {describeRefusal, explain, NoAnswerError, TelegramError} =
 	await import('../source/connectors/telegram/errors.js');
 const {telegram} = await import('../source/connectors/telegram/settings.js');
 const {Hub} = await import('../source/chat/hub.js');
@@ -471,6 +471,31 @@ test('a key that is over is known also while a file comes or goes', async t => {
 	t.truthy(guard.getUsage().pausedUntil);
 	// They still do not count
 	t.is(guard.getUsage().total, 0);
+});
+
+test('the logs have only the reasons that are known here', t => {
+	const describe = (text: string) => {
+		const problem = explain(new tl.RpcError(400, text));
+		return problem instanceof TelegramError && describeRefusal(problem);
+	};
+
+	for (const [text, shown] of [
+		['CHAT_WRITE_FORBIDDEN', 'CHAT_WRITE_FORBIDDEN'],
+		['AUTH_KEY_UNREGISTERED', 'AUTH_KEY_UNREGISTERED'],
+		['FLOOD_WAIT_35', 'FLOOD_WAIT_N'],
+		['SLOWMODE_WAIT_7', 'SLOWMODE_WAIT_N'],
+		// They start or end as the others, and could say anything
+		['AUTH_KEY_ALICE_EXAMPLE', 'another reason'],
+		['USER_DEACTIVATED_ALICE', 'another reason'],
+		['API_ID_ALICE', 'another reason'],
+		['REACTION_OF_ALICE', 'another reason'],
+		['PHOTO_OF_ALICE', 'another reason'],
+		['ALICE_FORBIDDEN', 'another reason'],
+		['ALICE_WAIT_5', 'another reason'],
+		['ALLOW_PAYMENT_REQUIRED_BY_ALICE', 'another reason'],
+	] as const) {
+		t.is(describe(text), shown);
+	}
 });
 
 const readFolder = (folder: string): string[] =>
