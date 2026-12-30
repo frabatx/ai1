@@ -4,7 +4,10 @@
 
 import test from 'ava';
 import {proto, WAMessageStatus} from 'baileys';
-import {parseLiveEvent} from '../source/connectors/whatsapp/protocol.js';
+import {
+	parseAnswer,
+	parseLiveEvent,
+} from '../source/connectors/whatsapp/protocol.js';
 import {getRetryDelay} from '../source/connectors/whatsapp/retry-delay.js';
 import {
 	anna,
@@ -587,4 +590,62 @@ test('what says who wrote each message is never on the disk', async t => {
 	t.is(saved.length, before);
 	const found = await keys.get('message-secret' as never, [anna]);
 	t.truthy((found as Record<string, unknown>)[anna]);
+});
+
+test('a group message without a participant cannot break the whole list', async t => {
+	const {engine, receive, getLive} = await openEngine();
+	receive(
+		makeMessage({id: 'A'}, 'One'),
+		makeMessage({id: 'B', remoteJid: group, participant: ''}, 'Two', 1),
+	);
+	const list = await engine.getThreads('chats', page);
+	t.is(list.threads.length, 2);
+	t.true(
+		getLive('message').every(value =>
+			Boolean(parseLiveEvent('message', value)),
+		),
+	);
+	t.deepEqual(parseAnswer('getThreads', list), list);
+});
+
+test('retry now wakes an offline socket and leaves a live one alone', async t => {
+	const {engine, getSocket} = await openEngine();
+	const socket = getSocket();
+	await engine.reconnect();
+	t.is(socket.calls.filter(name => name === 'connect').length, 1);
+	socket.emit('connection.update', {connection: 'close'});
+	await engine.reconnect();
+	t.is(socket.calls.filter(name => name === 'connect').length, 2);
+	await engine.finish();
+	await engine.reconnect();
+	t.is(socket.calls.filter(name => name === 'connect').length, 2);
+});
+
+test('after sleep the old socket is closed before it reconnects, and never after logout', async t => {
+	const {engine, getSocket, news, connect} = await openEngine();
+	const socket = getSocket();
+	const later = Date.now() + 90_000;
+	await engine.checkConnectionHealth(later);
+	t.deepEqual(socket.calls.slice(-2), ['disconnect', 'connect']);
+	t.like(news.at(-1), {type: 'status', status: 'disconnected'});
+	await connect();
+	await engine.checkConnectionHealth(later + 10_000);
+	t.is(socket.calls.filter(name => name === 'disconnect').length, 1);
+	await engine.finish();
+	await engine.checkConnectionHealth(later + 100_000);
+	t.is(socket.calls.at(-1), 'destroy');
+});
+
+test('a connection stuck opening gets a new attempt without a sleep event', async t => {
+	const {engine, getSocket} = await openEngine({isOpen: false});
+	const now = Date.now();
+	const socket = getSocket();
+	socket.emit('connection.update', {connection: 'connecting'});
+	for (let elapsed = 10_000; elapsed <= 160_000; elapsed += 10_000) {
+		// eslint-disable-next-line no-await-in-loop -- one tick of the clock at a time
+		await engine.checkConnectionHealth(now + elapsed);
+	}
+
+	t.deepEqual(socket.calls, ['connect', 'disconnect', 'connect']);
+	await engine.finish();
 });

@@ -106,6 +106,10 @@ The list, the pages of messages and the live connection tell the same things at 
 
 ### Without a connection
 
+A service can have its live connection open while the list fails to load. Its label changes to `Sync delayed` and the error tells the user what to retry. Pressing `r` in the list requests reconnection before reloading. A partial list keeps earlier chats and shows a warning. A late failure from a request made before a successful refresh cannot replace that success.
+
+When a connection comes back, the open chat gets a fresh check even if loading the list fails. The user can also type `:check` in the chat. Automatic read receipts pause during this check and while a page is incomplete.
+
 The errors of the network are told in the same words, whichever library they come from (`utils/error-text.ts`). A chat or a list that could not be loaded or refreshed for this reason is tried again by `useRetry`, one attempt at a time, and so is a live connection that could not be opened. For any other reason the attempts stop, the screen says why and waits for the user. Requests that never left the computer don't count towards the hourly limit.
 
 When the live connection drops, the connector says why in plain words and the screen shows each reason once for each interruption, then `Connected again`.

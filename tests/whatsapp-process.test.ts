@@ -67,6 +67,11 @@ test.serial(
 		});
 		const [answer] = (await once(child, 'message')) as [unknown];
 		t.deepEqual(answer, {type: 'ready'});
+		// The health check stays local, even without loading an account.
+		const response = once(child, 'message');
+		child.send({type: 'ping'});
+		const [pong] = await response;
+		t.deepEqual(pong, {type: 'pong'});
 		// Without the app it ends too
 		const ended = once(child, 'exit');
 		child.disconnect();
@@ -258,7 +263,7 @@ test('an answer that is not as expected is an error, and texts are cleaned', asy
 	t.false(opened.title.includes('\n'));
 	await t.throwsAsync(
 		worker.call('getThreads', 'chats', {limit: 1, isNextPage: false}),
-		{message: 'WhatsApp did not answer'},
+		{message: /Could not read the WhatsApp response/},
 	);
 	// It has left, also if what comes back makes no sense
 	child.answers['sendText'] = {id: 'A'};
@@ -419,3 +424,102 @@ test('the pieces of a file, its end, and changing idea', async t => {
 	await stopped;
 	t.deepEqual(child.received.at(-1), {type: 'stop', id: getId()});
 });
+
+test('one bad preview leaves the other chats and the affected chat visible', async t => {
+	const {worker, child} = open();
+	const good = {
+		id: 'a@lid',
+		title: 'A',
+		users: [],
+		lastActivity: new Date(),
+		unread: false,
+		muted: false,
+	};
+	const affected = {...good, id: 'b@lid', title: 'B', unread: true};
+	child.answers = {
+		getThreads: {
+			threads: [good, {...affected, lastMessage: {id: 'bad'}}],
+			hasMore: false,
+		},
+	};
+	const list = await worker.call('getThreads', 'chats', {
+		limit: 5,
+		isNextPage: false,
+	});
+	t.deepEqual(list.threads, [good, affected]);
+	t.true(list.isIncomplete);
+});
+
+test('one bad message leaves a visible gap instead of hiding the entire page', async t => {
+	const {worker, child} = open();
+	const first = {
+		id: 'a@lid/A',
+		threadId: 'a@lid',
+		timestamp: new Date(),
+		userId: 'a@lid',
+		username: 'A',
+		isOutgoing: false,
+		itemType: 'text',
+		text: 'First',
+	};
+	const last = {...first, id: 'a@lid/C', text: 'Last'};
+	child.answers = {
+		getMessages: {
+			messages: [first, {...first, id: 'bad id'}, last],
+			cursor: 'older',
+		},
+	};
+	const page = await worker.call('getMessages', 'a@lid', {limit: 5});
+	t.deepEqual(page, {
+		messages: [first, last],
+		isIncomplete: true,
+		cursor: 'older',
+	});
+});
+
+test.serial(
+	'a timed out inbox probes the local worker before restarting it',
+	async t => {
+		skipWaits(t);
+		const {worker, child, getGoneCount} = open();
+		child.say({type: 'ready'});
+		await t.throwsAsync(
+			worker.call('getThreads', 'chats', {limit: 5, isNextPage: false}),
+		);
+		t.is(child.received.at(-1)?.type, 'ping');
+		t.false(child.isKilled);
+		child.say({type: 'pong'});
+		await new Promise(resolve => {
+			setTimeout(resolve, 50);
+		});
+		t.false(child.isKilled);
+
+		await t.throwsAsync(
+			worker.call('getThreads', 'chats', {limit: 5, isNextPage: false}),
+		);
+		await until(() => child.isKilled);
+		t.is(getGoneCount(), 1);
+	},
+);
+
+test.serial(
+	'a late answer proves the worker is alive even if the request has expired',
+	async t => {
+		skipWaits(t);
+		const {worker, child} = open();
+		child.say({type: 'ready'});
+		await t.throwsAsync(
+			worker.call('getThreads', 'chats', {limit: 5, isNextPage: false}),
+		);
+		t.is(child.received.at(-1)?.type, 'ping');
+		child.say({
+			type: 'answer',
+			id: child.getCall('getThreads')!.id,
+			value: {threads: [], hasMore: false},
+		});
+		await new Promise(resolve => {
+			setTimeout(resolve, 50);
+		});
+		t.false(child.isKilled);
+	},
+);

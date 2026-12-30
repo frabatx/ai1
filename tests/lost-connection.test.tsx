@@ -267,3 +267,105 @@ test('a connection that is made again without saying so counts as dropped', asyn
 	// Nobody was told of a problem, so nobody is told that it is over
 	t.false(getFrame().includes('Connected again'));
 });
+
+test('a live connection with a failed inbox says what is delayed and retries', async t => {
+	const connector = makeConnector();
+	connector.problem = Object.assign(new Error('Timeout'), {
+		code: 'ECONNABORTED',
+	});
+	const {waitFor, getFrame, press} = await open(t, connector);
+	await waitFor('Chat list delayed');
+	t.false(getFrame().includes('Live'));
+	t.false(getFrame().includes('No connection'));
+	connector.problem = undefined;
+	await press('r');
+	await waitFor('hello from alice');
+	await waitFor('Live');
+	t.false(getFrame().includes('delayed'));
+});
+
+test('a partial list keeps earlier chats, warns, then recovers on refresh', async t => {
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	const normal = connector.getThreads.bind(connector);
+	connector.getThreads = async () => ({
+		threads: [makeThread('dave')],
+		hasMore: false,
+		isIncomplete: true,
+	});
+	await press('r');
+	await waitFor('hello from dave');
+	await waitFor('Some chats or previews could not be loaded');
+	t.true(getFrame().includes('hello from alice'));
+	t.false(getFrame().includes('Live'));
+	connector.getThreads = normal;
+	await press('r');
+	await waitFor('Up to date');
+	t.true(getFrame().includes('Live'));
+	t.false(getFrame().includes('hello from dave'));
+});
+
+test('checking an open chat refreshes its recent messages without sending text', async t => {
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	let checked = false;
+	connector.getMessages = async (_thread, options) => {
+		checked = options.recheck === true;
+		return {
+			messages: [makeMessage('alice', 'Recovered line')],
+			cursor: undefined,
+		};
+	};
+
+	await press(':check', ENTER);
+	await waitFor('Recovered line');
+	t.true(checked);
+	t.false(connector.names().some(name => name.startsWith('send ')));
+});
+
+test('reconnecting checks the open chat even when its list cannot load', async t => {
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	connector.getThreads = async () => {
+		throw makeNetworkError();
+	};
+
+	const before = makeMessage('alice', 'Before');
+	const middle = makeMessage('alice', 'Missing middle');
+	const after = makeMessage('alice', 'After');
+	connector.getMessages = async (_id, options) => ({
+		messages: options.recheck ? [before, middle, after] : [before, after],
+		cursor: undefined,
+	});
+
+	connector.setStatus('disconnected');
+	connector.setStatus('connected');
+	await waitFor('Missing middle');
+	t.true(getFrame().includes('After'));
+});
+
+test('automatic read receipts wait while a requested check is in progress', async t => {
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	const {gate, open: answer} = makeGate();
+	connector.delays['alice'] = gate;
+	await press(':check', ENTER);
+	await waitFor('Checking recent messages');
+	const arrived = makeMessage('alice', 'New during check');
+	connector.receive(arrived);
+	await waitFor('New during check');
+	await delay(700);
+	t.false(connector.names().includes('seen alice alice:New during check'));
+	answer();
+	await connector.waitForCall('seen alice alice:New during check');
+});

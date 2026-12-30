@@ -1,5 +1,8 @@
 import zod from 'zod';
-import type {ConnectorEvents} from '../../chat/connector.js';
+import type {
+	ConnectorEvents,
+	MessagePageOptions,
+} from '../../chat/connector.js';
 import type {
 	Message,
 	MessagePage,
@@ -20,6 +23,7 @@ import {sanitizeText} from '../../utils/safe-content.js';
 const problemCodes = [
 	'not-connected',
 	'not-told',
+	'invalid-answer',
 	'uncertain',
 	'refused',
 	'restricted',
@@ -187,22 +191,60 @@ const thread = zod.object({
 const threads = zod.array(thread).max(100_000);
 const nothing = zod.undefined();
 
+// Never pass an unchecked row to the screen. A malformed preview must not
+// take the rest of the inbox with it, or be mistaken for a network outage.
+const rows = zod.array(zod.unknown()).max(100_000);
+const withoutPreview = thread.omit({lastMessage: true});
+const threadPage = zod
+	.object({threads: rows, hasMore: zod.boolean()})
+	.transform(({threads: input, hasMore}, context) => {
+		const threads: Thread[] = [];
+		let partial = false;
+		for (const row of input) {
+			const parsed = thread.safeParse(row);
+			if (parsed.success) threads.push(parsed.data);
+			else {
+				partial = true;
+				const stripped = withoutPreview.safeParse(row);
+				if (stripped.success) threads.push(stripped.data);
+			}
+		}
+
+		if (partial && threads.length === 0) {
+			context.addIssue({code: 'custom', message: 'No valid chats'});
+			return zod.NEVER;
+		}
+
+		return {threads, hasMore, ...(partial ? {isIncomplete: true} : {})};
+	});
+
 /** What can be asked to the process, with what it must answer */
 const answers = {
-	getThreads: zod.object({threads, hasMore: zod.boolean()}),
+	reconnect: nothing,
+	getThreads: threadPage,
 	searchThreads: threads,
 	searchPeople: threads,
 	openPerson: thread,
 	markAsSeen: nothing,
 	markAsUnread: nothing,
-	getMessages: zod.object({
-		isIncomplete: zod.boolean().optional(),
-		messages: zod.array(message).max(100_000),
-		cursor: zod
-			.string()
-			.max(limits.id + 50)
-			.optional(),
-	}),
+	getMessages: zod
+		.object({
+			isIncomplete: zod.boolean().optional(),
+			messages: rows,
+			cursor: zod
+				.string()
+				.max(limits.id + 50)
+				.optional(),
+		})
+		.transform(page => {
+			const messages = page.messages.flatMap(row => {
+				const parsed = message.safeParse(row);
+				return parsed.success ? [parsed.data] : [];
+			});
+			return messages.length === page.messages.length
+				? {...page, messages}
+				: {...page, messages, isIncomplete: true};
+		}),
 	getMessage: message.optional(),
 	markAsOpened: nothing,
 	sendText: id,
@@ -215,6 +257,7 @@ const answers = {
 
 /** What the process can do, one at a time or many together */
 export type WorkerMethods = {
+	readonly reconnect: () => Promise<void>;
 	readonly getThreads: (
 		folder: string,
 		options: {limit: number; isNextPage: boolean},
@@ -226,7 +269,7 @@ export type WorkerMethods = {
 	readonly markAsUnread: (threadId: string) => Promise<void>;
 	readonly getMessages: (
 		threadId: string,
-		options: {limit: number; cursor?: string},
+		options: MessagePageOptions,
 	) => Promise<MessagePage>;
 	readonly getMessage: (
 		threadId: string,
@@ -322,6 +365,7 @@ const requestId = count;
 const workerMessage = zod.discriminatedUnion('type', [
 	/** It is there and waits for `start` */
 	zod.object({type: zod.literal('ready')}),
+	zod.object({type: zod.literal('pong')}),
 	zod.object({
 		type: zod.literal('answer'),
 		id: requestId,
@@ -366,6 +410,7 @@ export type WorkerMessage = zod.infer<typeof workerMessage>;
 
 /** What the app says to the process: there is nobody else it listens to */
 export type AppMessage =
+	| {readonly type: 'ping'}
 	| {
 			readonly type: 'start';
 			/** Missing to link this computer for the first time */

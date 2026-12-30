@@ -1,5 +1,6 @@
 import {proto, toNumber, type WAMessage, type WAMessageKey} from 'baileys';
 import {remember} from '../../../utils/remember.js';
+import type {MessagePageOptions} from '../../../chat/connector.js';
 import type {ProblemCode} from '../protocol.js';
 import type {Chat, ChatStore, StoredMessage} from './chat-store.js';
 import {splitName, toName} from './message-key.js';
@@ -138,7 +139,7 @@ export class History {
 	/** @throws if there is nothing to show because the phone does not answer */
 	public async getPage(
 		chatId: string,
-		{limit, cursor}: {readonly limit: number; readonly cursor?: string},
+		{limit, cursor, recheck}: MessagePageOptions,
 	): Promise<{
 		messages: StoredMessage[];
 		cursor: string | undefined;
@@ -149,6 +150,19 @@ export class History {
 		// The phone gives what came BEFORE the anchor, never the anchor itself.
 		// Ask separately even if all the older pages are already here.
 		const firstChat = this.getChat(chatId);
+		if (!cursor && recheck && firstChat.last && !firstChat.last.isGone) {
+			// A user can spot a hole even when no event hinted at one. Walk back
+			// from the latest known message, not from the oldest cached one.
+			const first = firstChat.messages.at(-limit) ?? firstChat.messages[0];
+			firstChat.recheck = {
+				before: firstChat.last,
+				through: Math.min(
+					firstChat.recheck?.through ?? Infinity,
+					first?.time ?? 0,
+				),
+			};
+		}
+
 		const askLast =
 			!cursor && this.store.isMissing(firstChat) && this.phone.isConnected();
 		const lastName = askLast ? toName(firstChat.last!) : undefined;

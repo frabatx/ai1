@@ -5,6 +5,7 @@ const loginHint = 'quit and run "ai1 login whatsapp"';
 const problemTexts: Readonly<Record<ProblemCode, string>> = {
 	'not-connected': 'Not connected to WhatsApp: try again in a moment',
 	'not-told': 'WhatsApp did not answer',
+	'invalid-answer': 'Could not read the WhatsApp response. Try refreshing.',
 	uncertain: 'It may have been sent',
 	refused: 'WhatsApp refused it',
 	restricted:

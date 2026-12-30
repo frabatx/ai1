@@ -126,6 +126,11 @@ export class FakeSocket {
 		this.calls.push('connect');
 	}
 
+	public async disconnect(): Promise<void> {
+		this.calls.push('disconnect');
+		this.emit('connection.update', {connection: 'close'});
+	}
+
 	public async destroy(): Promise<void> {
 		this.calls.push('destroy');
 	}

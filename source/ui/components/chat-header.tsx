@@ -18,10 +18,18 @@ const statusLabels: Record<ConnectionStatus, {label: string; color: string}> = {
 	error: {label: 'Offline', color: 'red'},
 };
 
+type ShownConnection = Connection & {readonly isDelayed?: boolean};
+
 /** `Live`, or `TG Offline` for each one that is not as the others */
-function Status({connections}: {readonly connections: readonly Connection[]}) {
-	const labels = connections.map(({service, status}) => ({
-		...statusLabels[status],
+function Status({
+	connections,
+}: {
+	readonly connections: readonly ShownConnection[];
+}) {
+	const labels = connections.map(({service, status, isDelayed}) => ({
+		...(isDelayed && status === 'connected'
+			? {label: 'Sync delayed', color: 'yellow'}
+			: statusLabels[status]),
 		service,
 	}));
 	const [first] = labels;
@@ -46,7 +54,7 @@ type RowProperties = {
 	readonly children: React.ReactNode;
 	/** New messages in other chats, or where the list is */
 	readonly detail?: React.ReactNode;
-	readonly connections: readonly Connection[];
+	readonly connections: readonly ShownConnection[];
 };
 
 function Row({children, detail, connections}: RowProperties) {
@@ -158,7 +166,7 @@ const getNews = (
 
 type ChatHeaderProperties = TabBarProperties & {
 	/** Of what is on screen */
-	readonly connections: readonly Connection[];
+	readonly connections: readonly ShownConnection[];
 	readonly searchMode?: SearchMode;
 	/** The open chat; without it the list is on screen */
 	readonly thread?: Thread;

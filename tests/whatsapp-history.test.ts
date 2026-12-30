@@ -722,3 +722,79 @@ test.serial(
 		t.falsy(full.isIncomplete);
 	},
 );
+
+test.serial(
+	'a manual check asks the phone about the middle even without a disconnect',
+	async t => {
+		const {engine, receive, socket, messages} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 5});
+		// The first delivery after startup is already checked automatically.
+		const arrived = makeMessage({id: 'M3'}, 'First', 3);
+		messages.push(arrived);
+		receive(arrived);
+		await engine.getMessages(anna, {limit: 6});
+		const calls = socket.olderAsked.length;
+		const last = makeMessage({id: 'M5'}, 'After', 5);
+		messages.push(makeMessage({id: 'M4'}, 'Middle', 4), last);
+		receive(last);
+		const cached = await engine.getMessages(anna, {limit: 6});
+		t.deepEqual(getIds(cached.messages), ['M0', 'M1', 'M2', 'M3', 'M5']);
+		t.is(socket.olderAsked.length, calls);
+		const checked = await engine.getMessages(anna, {limit: 6, recheck: true});
+		t.deepEqual(getIds(checked.messages), ['M0', 'M1', 'M2', 'M3', 'M4', 'M5']);
+		t.is(socket.olderAsked.length, calls + 1);
+		t.is(socket.olderAsked.at(-1)?.key.id, 'M5');
+		t.falsy(checked.isIncomplete);
+		t.deepEqual(socket.read, []);
+	},
+);
+
+test.serial(
+	'a manual check cannot claim success when the phone is unavailable',
+	async t => {
+		skipWaits(t);
+		const {engine, socket} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 3});
+		socket.onOlderAsked = undefined;
+		const partial = await engine.getMessages(anna, {limit: 3, recheck: true});
+		t.true(partial.isIncomplete);
+		t.deepEqual(getIds(partial.messages), ['M0', 'M1', 'M2']);
+	},
+);
+
+test.serial(
+	'every subset of six messages between two deliveries is recovered once',
+	async t => {
+		// Compare against the phone, including when several consecutive ids are
+		// missing and the last delivery also arrives twice.
+		const expected = Array.from({length: 9}, (_, index) => `M${index}`);
+		const batch = expected
+			.slice(1)
+			.map((id, index) => makeMessage({id}, 'Text', index + 1));
+		const middle = batch.slice(1, -1);
+		for (const type of ['notify', 'append'] as const) {
+			for (let mask = 0; mask < 2 ** middle.length; mask++) {
+				// eslint-disable-next-line no-await-in-loop -- each scenario owns one phone
+				await check(type, mask);
+			}
+		}
+
+		async function check(type: 'notify' | 'append', mask: number) {
+			const {engine, socket, messages, connect} = await openWithPhone(1);
+			await engine.getMessages(anna, {limit: 10});
+			socket.emit('connection.update', {connection: 'close'});
+			await connect();
+			messages.push(...batch);
+			const some = middle.filter((_, index) => (mask & (1 << index)) !== 0);
+			const last = batch.at(-1)!;
+			socket.emit('messages.upsert', {
+				type,
+				messages: [batch[0]!, ...some, last, last],
+			});
+			const page = await engine.getMessages(anna, {limit: 10});
+			t.deepEqual(getIds(page.messages), expected, `${type} subset ${mask}`);
+			t.falsy(page.isIncomplete);
+			await engine.finish();
+		}
+	},
+);

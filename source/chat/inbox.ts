@@ -1,6 +1,6 @@
 import {remember} from '../utils/remember.js';
 import type {Hub} from './hub.js';
-import type {Message, MessagePage, Thread} from './types.js';
+import type {Message, MessagePage, Thread, ThreadPage} from './types.js';
 import {ReadState, SETTLE_MS} from './read-state.js';
 import {
 	appendThreads,
@@ -14,18 +14,14 @@ import {
 
 type InboxHub = Pick<Hub, 'folders' | 'getService' | 'markAsSeen'>;
 
-type FolderList = {
-	readonly threads: Thread[];
-	readonly hasMore: boolean;
+type FolderList = ThreadPage & {
 	/** The `now()` of when its first page was asked for, and the time */
 	readonly askedAt: number;
 	readonly loadedAt: number;
 };
 
 /** A page of the list, and the `now()` of when it was asked for */
-type Page = {
-	readonly threads: Thread[];
-	readonly hasMore: boolean;
+type Page = ThreadPage & {
 	readonly askedAt: number;
 };
 
@@ -80,7 +76,7 @@ export class Inbox {
 	/** Puts the first page of a folder on top of what was there. */
 	public addFirstPage(
 		folder: string,
-		{threads: loaded, hasMore, askedAt}: Page,
+		{threads: loaded, hasMore, askedAt, isIncomplete}: Page,
 	): void {
 		const list = this.lists.get(folder);
 		// A newer answer came first
@@ -93,7 +89,11 @@ export class Inbox {
 			this.hasChanged(id, askedAt),
 		);
 		this.lists.set(folder, {
-			threads: refreshThreadList(current, page, hasMore),
+			// A partial page is not evidence that the other chats went away.
+			threads: isIncomplete
+				? appendThreads(page, current)
+				: refreshThreadList(current, page, hasMore),
+			...(isIncomplete ? {isIncomplete} : {}),
 			hasMore,
 			askedAt,
 			loadedAt: Date.now(),
@@ -102,7 +102,7 @@ export class Inbox {
 
 	public addNextPage(
 		folder: string,
-		{threads: loaded, hasMore, askedAt}: Page,
+		{threads: loaded, hasMore, askedAt, isIncomplete}: Page,
 	): void {
 		const list = this.lists.get(folder);
 		// If the list started again in the meantime, so do its pages
@@ -117,6 +117,7 @@ export class Inbox {
 		);
 		this.lists.set(folder, {
 			...list,
+			...(isIncomplete ? {isIncomplete} : {}),
 			threads: appendThreads(
 				list.threads.map(thread => fresh.get(thread.id) ?? thread),
 				threads,

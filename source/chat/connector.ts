@@ -94,6 +94,12 @@ export type PageOptions = {
 	readonly limit: number;
 };
 
+export type MessagePageOptions = PageOptions & {
+	readonly cursor?: string;
+	/** Check again after reconnecting or on request, even with a full cached page. */
+	readonly recheck?: boolean;
+};
+
 export type TextOptions = {
 	/**
 	 * The same every time the same text is tried again, and another one for any
@@ -127,7 +133,7 @@ export type Connector = {
 	readonly getProblem: () => string | undefined;
 	/** Whether it could not be opened, and does not try again on its own */
 	readonly isLost: () => boolean;
-	/** Does nothing while it is trying on its own */
+	/** Asks the service to retry now if possible */
 	readonly reconnect: () => Promise<void>;
 	readonly close: () => Promise<void>;
 	/** Runs something the user did not ask for, which a service may limit */
@@ -156,7 +162,7 @@ export type Connector = {
 	/** The latest ones, or those before a `cursor` */
 	readonly getMessages: (
 		threadId: string,
-		options: PageOptions & {readonly cursor?: string},
+		options: MessagePageOptions,
 	) => Promise<MessagePage>;
 	/** A recent message as it is now, if it is still there */
 	readonly getMessage: (

@@ -7,6 +7,7 @@ import type {
 	Connector,
 	ConnectorEvents,
 	Folder,
+	MessagePageOptions,
 	PageOptions,
 	ServiceInfo,
 	ServiceReport,
@@ -214,7 +215,7 @@ export class Hub extends EventEmitter<HubEvents> {
 
 	public async getMessages(
 		threadId: string,
-		options: PageOptions & {readonly cursor?: string},
+		options: MessagePageOptions,
 	): Promise<MessagePage> {
 		const {connector, id, add} = this.find(threadId);
 		const {messages, activity, ...page} = await connector.getMessages(

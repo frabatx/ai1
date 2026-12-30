@@ -144,11 +144,11 @@ export class History {
 	}
 
 	/** Asks for its latest messages, and says whether some were not here. */
-	public async load(threadId: string): Promise<boolean> {
+	public async load(threadId: string, recheck = false): Promise<boolean> {
 		const askedAt = this.inbox.now();
 		remember(this.askedTimes, threadId, Date.now());
 		const before = getSettledIds(this.chats.get(threadId)?.messages ?? []);
-		let page = await this.ask(threadId);
+		let page = await this.ask(threadId, undefined, recheck);
 		// With nothing on screen nobody can scroll to ask for the next page
 		for (let count = 1; count < MAX_EMPTY_PAGES; count++) {
 			if (page.messages.length > 0 || !page.cursor || page.isIncomplete) break;
@@ -245,6 +245,8 @@ export class History {
 
 			// eslint-disable-next-line no-await-in-loop -- each starts from the one before
 			const page = await this.ask(threadId, cursor);
+			if (page.isIncomplete)
+				throw new Error('Some older messages could not be loaded. Try again.');
 			const latest = this.chats.get(threadId);
 			// It may have started again from the latest page meanwhile
 			if (latest?.cursor !== cursor) return;
@@ -307,12 +309,17 @@ export class History {
 		if (messages.length > MAX_MESSAGES) this.chats.delete(threadId);
 	}
 
-	private async ask(threadId: string, cursor?: string): Promise<MessagePage> {
+	private async ask(
+		threadId: string,
+		cursor?: string,
+		recheck = false,
+	): Promise<MessagePage> {
 		const request: Request = {threadId, edits: []};
 		this.requests.add(request);
 		try {
 			const page = await this.hub.getMessages(threadId, {
 				cursor,
+				...(recheck ? {recheck} : {}),
 				limit: getChatSettings().messagesAtOnce,
 			});
 			let {messages} = page;

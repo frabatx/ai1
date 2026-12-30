@@ -12,6 +12,7 @@ import type {
 	Connector,
 	ConnectorEvents,
 	Folder,
+	MessagePageOptions,
 	ServiceInfo,
 	TextOptions,
 } from '../source/chat/connector.js';
@@ -20,6 +21,7 @@ import type {
 	Message,
 	MessagePage,
 	Thread,
+	ThreadPage,
 	ViewOnceMessage,
 } from '../source/chat/types.js';
 import type {ClipboardContent} from '../source/media/clipboard.js';
@@ -287,7 +289,7 @@ export class FakeConnector
 		this.calls.push(['reconnect']);
 	}
 
-	async getThreads(folder: string) {
+	async getThreads(folder: string): Promise<ThreadPage> {
 		this.listRequests++;
 		// As it was when it was asked
 		const threads = this.threads[folder]!;
@@ -298,7 +300,7 @@ export class FakeConnector
 
 	async getMessages(
 		threadId: string,
-		{cursor}: {cursor?: string},
+		{cursor}: MessagePageOptions,
 	): Promise<MessagePage> {
 		if (cursor) {
 			this.calls.push(['older', threadId]);

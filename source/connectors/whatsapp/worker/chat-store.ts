@@ -477,16 +477,19 @@ export class ChatStore {
 
 	public toMessage(chat: Chat, stored: StoredMessage): Message {
 		const {raw, content, fromMe, senderId, time, order} = stored;
-		const reactions: Reaction[] = [...stored.reactions].map(
-			([sender, emoji]) => ({senderId: sender, emoji}),
-		);
+		const reactions: Reaction[] = [...stored.reactions]
+			.filter(([sender]) => isSafeId(sender))
+			.slice(0, 2000)
+			.map(([sender, emoji]) => ({senderId: sender, emoji}));
 		return {
 			...this.parse(chat, raw, content),
 			id: this.toShownId(chat, stored),
 			threadId: chat.id,
 			timestamp: new Date(time),
 			microseconds: order,
-			userId: senderId,
+			// A group notice can come without a participant. Give it the same
+			// display identity as an absent participant, without granting authorship.
+			userId: isSafeId(senderId) ? senderId : chat.id,
 			username: this.getName(senderId),
 			isOutgoing: fromMe,
 			reactions: reactions.length > 0 ? reactions : undefined,
@@ -723,7 +726,8 @@ export class ChatStore {
 				for (const {id, lid, phoneNumber, admin} of group.participants) {
 					this.people.learn({id, lid, phoneNumber});
 					const memberId = this.getId(id, lid);
-					chat.members.set(memberId, {isAdmin: Boolean(admin)});
+					if (isSafeId(memberId))
+						chat.members.set(memberId, {isAdmin: Boolean(admin)});
 				}
 
 				chat.hasLeft = false;
@@ -750,6 +754,7 @@ export class ChatStore {
 		chat.members ??= new Map();
 		for (const member of members) {
 			const id = this.people.getId(member.id);
+			if (!isSafeId(id)) continue;
 			const isMe = this.people.isMe(member.id);
 			if (action === 'remove') {
 				chat.members.delete(id);

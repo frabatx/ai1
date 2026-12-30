@@ -29,6 +29,7 @@ export type ChatCommandContext = {
 	/** Opens a message in the viewer; returns a message when it cannot */
 	readonly onOpenMessage?: (message: Message) => Promise<string | undefined>;
 	readonly onOpenSettings?: () => void;
+	readonly onCheck?: () => Promise<string | undefined>;
 	readonly onAccepted?: (thread: Thread) => void;
 	/** Called when a message was taken back */
 	readonly onUnsent?: (message: Message) => void;
@@ -241,6 +242,15 @@ export const chatCommands: Record<string, ChatCommand> = {
 
 			context.clearSelection();
 			return onOpenMessage(target);
+		},
+	},
+	check: {
+		description: 'Reload recent messages to check for gaps. Usage: :check',
+		isQuiet: true,
+		async handler(argument, {isReady, onCheck}) {
+			if (argument) return 'Usage: :check';
+			if (!isReady || !onCheck) return notLoadedMessage;
+			return onCheck();
 		},
 	},
 	settings: {

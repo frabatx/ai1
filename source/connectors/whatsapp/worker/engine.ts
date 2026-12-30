@@ -10,6 +10,7 @@ import {
 	type WAMessage,
 	type WAMessageKey,
 } from 'baileys';
+import type {MessagePageOptions} from '../../../chat/connector.js';
 import type {MessagePage, Thread, ThreadPage} from '../../../chat/types.js';
 import type {MediaView} from '../../../media/to-send.js';
 import {isOffline} from '../../../utils/error-text.js';
@@ -68,6 +69,10 @@ const SEND_TIMEOUT_MS = 25_000;
 const CLOSE_TIMEOUT_MS = 1000;
 /** A connection that lasts less than this has failed again */
 const STABLE_AFTER_MS = 60_000;
+const CHECK_EVERY_MS = 10_000;
+const SLEEP_GAP_MS = 30_000;
+// Longer than even the longest scheduled retry in getRetryDelay.
+const STALLED_MS = 150_000;
 const MAX_FOUND = 50;
 
 /** What WhatsApp says when it does not want this computer anymore */
@@ -147,6 +152,11 @@ export class Engine implements WorkerMethods {
 	private isConnected = false;
 	private isClosed = false;
 	private connectedAt = 0;
+	private lastCheck = Date.now();
+	private lastStatus = this.lastCheck;
+	private watch?: NodeJS.Timeout;
+	private resetting?: Promise<void>;
+	private updatingVersion = false;
 	private failures = 0;
 	private hasAskedVersion = false;
 	/** The chats already given, for the next page of each list */
@@ -207,8 +217,41 @@ export class Engine implements WorkerMethods {
 
 	/** Goes on trying on its own until `finish`. */
 	public start(): void {
+		if (!this.isNew && !this.watch) {
+			this.watch = setInterval(() => {
+				void this.checkConnectionHealth();
+			}, CHECK_EVERY_MS);
+			this.watch.unref();
+		}
+
 		// How it goes is told by the events
 		this.socket.connect().catch(() => undefined);
+	}
+
+	/** By hand: skip the delay, without interrupting an active connection. */
+	public async reconnect(): Promise<void> {
+		if (this.isClosed || this.isConnected || this.updatingVersion) return;
+		if (this.resetting) return this.resetting;
+		this.start();
+	}
+
+	/** A suspended Mac can wake with a socket that still looks open. */
+	public async checkConnectionHealth(now = Date.now()): Promise<void> {
+		const slept =
+			now - Math.max(this.lastCheck, this.lastStatus) > SLEEP_GAP_MS;
+		this.lastCheck = now;
+		if (this.isNew || this.isClosed || this.updatingVersion || this.resetting)
+			return;
+		if (!slept && (this.isConnected || now - this.lastStatus < STALLED_MS))
+			return;
+
+		this.resetting = this.resetConnection();
+		try {
+			await this.resetting;
+		} finally {
+			this.lastStatus = Math.max(this.lastStatus, now);
+			this.resetting = undefined;
+		}
 	}
 
 	// The chats
@@ -297,7 +340,7 @@ export class Engine implements WorkerMethods {
 
 	public async getMessages(
 		threadId: string,
-		options: {limit: number; cursor?: string},
+		options: MessagePageOptions,
 	): Promise<MessagePage> {
 		// From now on it is the one in use, and keeps what comes
 		this.getChat(threadId);
@@ -454,6 +497,7 @@ export class Engine implements WorkerMethods {
 	}
 
 	private async close(): Promise<void> {
+		clearInterval(this.watch);
 		this.store.close();
 		await Promise.race([this.socket.destroy(), wait(CLOSE_TIMEOUT_MS)]);
 	}
@@ -663,6 +707,26 @@ export class Engine implements WorkerMethods {
 
 	// The connection
 
+	private async resetConnection(): Promise<void> {
+		const {socket} = this;
+		// Keep the same socket object, keys, messages and event listeners.
+		// disconnect cancels the library's pending retry before connect restarts it.
+		if (this.isConnected) {
+			this.store.interrupt();
+			this.options.tell({type: 'status', status: 'connecting'});
+		}
+
+		this.isConnected = false;
+		try {
+			await socket.disconnect();
+		} catch {
+			// A connection already lost can also fail to close.
+		}
+
+		if (!this.isClosed && !this.updatingVersion && socket === this.socket)
+			this.start();
+	}
+
 	private makeSocket(
 		version?: Parameters<typeof openSocket>[0]['version'],
 	): Socket {
@@ -695,6 +759,7 @@ export class Engine implements WorkerMethods {
 		if (statusCode === RESTART) return 0;
 		if (statusCode === OUTDATED && !this.hasAskedVersion) {
 			this.hasAskedVersion = true;
+			this.updatingVersion = true;
 			void this.updateVersion();
 			return false;
 		}
@@ -709,6 +774,7 @@ export class Engine implements WorkerMethods {
 		}
 
 		this.isClosed = true;
+		clearInterval(this.watch);
 		this.options.tell({type: 'over', reason: end});
 		return false;
 	}
@@ -720,12 +786,15 @@ export class Engine implements WorkerMethods {
 		if (this.isClosed) return;
 		if (!version) {
 			this.isClosed = true;
+			clearInterval(this.watch);
 			tell({type: 'over', reason: 'outdated'});
 			return;
 		}
 
 		await this.socket.destroy();
+		if (this.isClosed) return;
 		this.socket = this.makeSocket(version);
+		this.updatingVersion = false;
 		this.start();
 	}
 
@@ -739,6 +808,7 @@ export class Engine implements WorkerMethods {
 		if (qr) tell({type: 'code', text: qr});
 		if (isNewLogin) tell({type: 'linked'});
 		if (!connection || this.isClosed) return;
+		this.lastStatus = Date.now();
 
 		if (this.isConnected && connection !== 'open') this.store.interrupt();
 		this.isConnected = connection === 'open';

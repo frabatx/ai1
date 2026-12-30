@@ -87,6 +87,12 @@ async function download(id: number, ref: string): Promise<void> {
 
 process.on('message', (message: AppMessage) => {
 	switch (message.type) {
+		case 'ping': {
+			// A local check only. No account or network is needed to answer it.
+			void send({type: 'pong'});
+			return;
+		}
+
 		case 'start': {
 			engine = new LoadedEngine({
 				account: message.account,

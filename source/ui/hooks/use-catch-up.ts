@@ -24,7 +24,7 @@ type CatchUpOptions = {
 	/** Changes every time a chat is opened */
 	readonly visit: number;
 	/** Looks for new messages in the open chat, and says if there were any */
-	readonly refreshMessages: () => Promise<boolean>;
+	readonly refreshMessages: (recheck?: boolean) => Promise<boolean>;
 	readonly refreshThreads: (serviceId: string) => Promise<void>;
 };
 
@@ -84,10 +84,16 @@ export function useCatchUp({
 			lastTimesRef.current.set(id, Date.now());
 			try {
 				await hub.runInBackground(async () => {
-					await refreshThreads(id);
+					// A broken preview must not block recovery of the open chat.
+					try {
+						await refreshThreads(id);
+					} catch {
+						// The list shows the error and handles its own retries.
+					}
+
 					// The list can take a while: the wait starts from the last request
 					lastTimesRef.current.set(id, Date.now());
-					if (openServiceIdRef.current === id) await refreshMessages();
+					if (openServiceIdRef.current === id) await refreshMessages(true);
 				});
 			} catch {
 				// Already logged by the connector; new messages arrive live again

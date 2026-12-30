@@ -10,7 +10,11 @@ import type {Hub, ServiceFolder} from '../../chat/hub.js';
 import type {Inbox} from '../../chat/inbox.js';
 import {getTabs, joinFolders, type Place} from '../../chat/tabs.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
-import {getErrorText, isConnectionProblem} from '../../utils/error-text.js';
+import {
+	getErrorText,
+	isConnectionProblem,
+	isOffline,
+} from '../../utils/error-text.js';
 import type {ThreadListPosition} from '../components/thread-list.js';
 import {useRetry} from './use-retry.js';
 
@@ -20,6 +24,10 @@ const FOLDER_CACHE_MS = 5 * 60_000;
 const MAX_AUTOMATIC_PAGES = 5;
 // Once some chats are here, the first screen waits this long for the others
 const START_GRACE_MS = 5000;
+const partialList =
+	'Some chats or previews could not be loaded. Press r to retry.';
+const delayedList =
+	'Chat list delayed. Retrying automatically, or press r now.';
 
 /** How it is going with a folder: nothing, when all is well */
 type FolderState = {
@@ -28,6 +36,8 @@ type FolderState = {
 	readonly problem?: string;
 	/** It could not be loaded because the network was down */
 	readonly isLost?: boolean;
+	/** The live connection is up but its list did not arrive. */
+	readonly isDelayed?: boolean;
 	/** Its older chats could not be loaded */
 	readonly isStuck?: boolean;
 };
@@ -85,7 +95,7 @@ export function useThreadList({
 	const [isStarting, setIsStarting] = useState(true);
 	const automaticPagesRef = useRef(0);
 	const loadingRef = useRef(new Set<string>());
-	const refreshingRef = useRef(new Set<string>());
+	const refreshingRef = useRef(new Map<string, Promise<void>>());
 
 	const positionsRef = useRef(new Map<string, ThreadListPosition>());
 	const [position, setPosition] = useState<ThreadListPosition | undefined>(
@@ -104,9 +114,18 @@ export function useThreadList({
 		[],
 	);
 
-	const describe = useCallback(
-		({service}: ServiceFolder, error: unknown) =>
-			hub.sign(service, getErrorText(error)),
+	const failure = useCallback(
+		({service}: ServiceFolder, error: unknown) => {
+			const delayed =
+				isConnectionProblem(error) &&
+				!isOffline(error) &&
+				hub.getStatus(service.id) === 'connected';
+			return {
+				problem: hub.sign(service, delayed ? delayedList : getErrorText(error)),
+				isLost: isConnectionProblem(error),
+				isDelayed: delayed,
+			};
+		},
 		[hub],
 	);
 
@@ -114,10 +133,17 @@ export function useThreadList({
 	const loadFirstPage = useCallback(
 		async (folder: string) => {
 			const askedAt = inbox.now();
-			const page = await hub.getThreads(folder, {
-				// Enough to fill the screen at once
-				limit: Math.max(getChatSettings().chatsAtOnce, rowsRef.current),
-			});
+			const page = await hub
+				.getThreads(folder, {
+					// Enough to fill the screen at once
+					limit: Math.max(getChatSettings().chatsAtOnce, rowsRef.current),
+				})
+				.catch((error: unknown) => {
+					// A refresh after reconnecting may already have succeeded.
+					if ((inbox.getList(folder)?.askedAt ?? 0) > askedAt) return undefined;
+					throw error;
+				});
+			if (!page) return;
 			inbox.addFirstPage(folder, {...page, askedAt});
 			onChange();
 			changeState(folder, () => ({}));
@@ -140,36 +166,32 @@ export function useThreadList({
 			try {
 				await loadFirstPage(id);
 			} catch (error) {
-				changeState(id, () => ({
-					problem: describe(folder, error),
-					isLost: isConnectionProblem(error),
-				}));
+				changeState(id, () => failure(folder, error));
 			} finally {
 				loadingRef.current.delete(id);
 			}
 		};
 
 		for (const folder of place.folders) void load(folder);
-	}, [place, inbox, loadFirstPage, changeState, describe]);
+	}, [place, inbox, loadFirstPage, changeState, failure]);
 
 	/** Asks for some folders again: all are asked for, also if one fails. */
 	const refresh = useCallback(
 		async (folders: readonly ServiceFolder[]) => {
 			const load = async (folder: ServiceFolder) => {
 				const {id} = folder;
-				if (refreshingRef.current.has(id)) return;
+				const pending = refreshingRef.current.get(id);
+				if (pending) return pending;
 
-				refreshingRef.current.add(id);
+				const request = loadFirstPage(id);
+				refreshingRef.current.set(id, request);
 				try {
-					await loadFirstPage(id);
+					await request;
 				} catch (error) {
-					changeState(id, (previous = {}) => {
-						// What is missing arrives on its own when the network is back
-						if (isConnectionProblem(error)) return {...previous, isLost: true};
-						return previous.isLost
-							? {problem: describe(folder, error)}
-							: previous;
-					});
+					changeState(id, previous => ({
+						...previous,
+						...failure(folder, error),
+					}));
 					throw error;
 				} finally {
 					refreshingRef.current.delete(id);
@@ -188,7 +210,7 @@ export function useThreadList({
 				problems.find(({error}) => isConnectionProblem(error)) ?? problems[0]
 			);
 		},
-		[loadFirstPage, changeState, describe],
+		[loadFirstPage, changeState, failure],
 	);
 
 	/** Asks again for what is on screen of a service: the rest can wait. */
@@ -208,6 +230,9 @@ export function useThreadList({
 	);
 
 	const lost = place.folders.filter(({id}) => states.get(id)?.isLost);
+	const incomplete = place.folders.find(
+		({id}) => inbox.getList(id)?.isIncomplete,
+	);
 	useRetry(
 		lost.length > 0,
 		async () =>
@@ -288,7 +313,9 @@ export function useThreadList({
 				isStuck: true,
 			}));
 			if (!isAutomatic) {
-				onError(`Other chats not loaded: ${describe(folder, error)}`);
+				onError(
+					`Other chats not loaded: ${hub.sign(folder.service, getErrorText(error))}`,
+				);
 			}
 		}
 	};
@@ -321,14 +348,29 @@ export function useThreadList({
 		/** The services whose chats are still to come, with others on screen */
 		late: isWaiting && hasSome ? missing.map(({service}) => service) : [],
 		isLost: lost.length > 0,
-		problem: place.folders
-			.map(({id}) => states.get(id)?.problem)
-			.find(text => text !== undefined),
+		delayed: new Set(
+			place.folders
+				.filter(
+					({id}) =>
+						states.get(id)?.problem !== undefined ||
+						inbox.getList(id)?.isIncomplete,
+				)
+				.map(({service}) => service.id),
+		),
+		isDelayed: lost.some(({id}) => states.get(id)?.isDelayed),
+		problem:
+			place.folders
+				.map(({id}) => states.get(id)?.problem)
+				.find(text => text !== undefined) ??
+			(incomplete && hub.sign(incomplete.service, partialList)),
 		isRefreshing: useCallback(() => refreshingRef.current.size > 0, []),
 		/** Asks again for all that is on screen, and says what went wrong */
 		async refresh(): Promise<string | undefined> {
-			const problem = await refresh(placeRef.current.folders);
-			return problem && describe(problem.folder, problem.error);
+			const {folders} = placeRef.current;
+			const problem = await refresh(folders);
+			if (problem) return failure(problem.folder, problem.error).problem;
+			const partial = folders.find(({id}) => inbox.getList(id)?.isIncomplete);
+			return partial && hub.sign(partial.service, partialList);
 		},
 		refreshService,
 		loadMore,

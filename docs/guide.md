@@ -69,9 +69,16 @@ While writing:
 | `:upload <path>`               | Sends photos, and MP4 or MOV videos: more paths for more of them                                                |
 | `:accept`                      | Accepts a request, which can't be answered before                                                               |
 | `:settings`                    | Changes the settings without leaving the app                                                                    |
+| `:check`                       | Reloads recent messages in this chat. On WhatsApp it asks the phone even if the page looks complete             |
 | `#path/to/photo` in a text     | Sends that photo or video, as many as you want, and then the text                                               |
 
 What could not be sent comes back to where you wrote it, to be sent again or changed. If you are writing something else it waits, and `Enter` with nothing written brings it back. When the app says that something may have been sent, look at the chat first: if it is there, `Esc` takes away its photos and `Ctrl+C` its text.
+
+### If messages seem to be missing
+
+In the chat list, press `r` to retry the connection and reload the list. `Sync delayed` means the live connection is open but the list or messages still need attention. You can keep using the chats that loaded.
+
+In a WhatsApp chat, keep your phone connected and type `:check`, then press Enter. AI1 asks the phone for recent history before the latest message it knows about. The command stays in AI1. It sends no chat text. An incomplete check leaves a warning and holds automatic read receipts. A successful reload only confirms what the phone returned. If a conversation matters, compare it with WhatsApp on the phone, especially if the latest message itself is missing.
 
 ## Settings
 

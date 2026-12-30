@@ -16,6 +16,7 @@ export type Socket = Pick<
 	WASocket,
 	| 'ev'
 	| 'connect'
+	| 'disconnect'
 	| 'destroy'
 	| 'logout'
 	| 'relayMessage'

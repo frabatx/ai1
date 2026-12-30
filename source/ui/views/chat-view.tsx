@@ -274,6 +274,7 @@ export default function ChatView({
 		(isAtEnd || messages.length === 0) &&
 		currentThread !== undefined &&
 		!currentThread.isRequest &&
+		!chat.isChecking &&
 		!history.isIncomplete(currentThread.id);
 	const isReadingRef = useRef(isReading);
 	isReadingRef.current = isReading;
@@ -442,11 +443,15 @@ export default function ChatView({
 		showMessage('Refreshing...');
 		const {folders} = list.getPlace();
 		const problems = [
-			await list.refresh(),
 			await reconnect(folders.map(({service}) => service)),
+			await list.refresh(),
 		];
 		const problem = problems.find(text => text !== undefined);
 		if (problem) showError(problem);
+		else if (
+			folders.some(({service}) => hub.getStatus(service.id) !== 'connected')
+		)
+			showMessage('List refreshed. Waiting for the connection.');
 		else showMessage('Up to date');
 	};
 
@@ -513,6 +518,17 @@ export default function ChatView({
 			},
 			onOpenMessage: media.open,
 			onOpenSettings: handleOpenSettings,
+			async onCheck() {
+				if (chat.isRefreshing()) return 'Already checking recent messages';
+				const visit = chat.getVisit();
+				const added = await chat.refresh(true);
+				if (visit !== chat.getVisit()) return undefined;
+				if (history.isIncomplete(thread.id))
+					return 'Check incomplete. Try :check again.';
+				if (history.getShown(thread.id).length === 0)
+					return 'No recent messages to check';
+				return added ? 'More messages loaded' : 'Recent messages reloaded';
+			},
 			onAccepted(accepted) {
 				inbox.accept(accepted);
 				showChanges();
@@ -888,11 +904,13 @@ export default function ChatView({
 				getService={getListService}
 				getDraft={threadId => drafts.getPreview(threadId)}
 				emptyMessage={
-					list.isLost
-						? 'No connection: the chats will load on their own when it is back.'
-						: list.problem
-							? 'The chats could not be loaded. Press r to try again.'
-							: undefined
+					list.isDelayed
+						? 'Waiting for chats. Press r to retry now.'
+						: list.isLost
+							? 'No connection: the chats will load on their own when it is back.'
+							: list.problem
+								? 'The chats could not be loaded. Press r to try again.'
+								: undefined
 				}
 				initialPosition={list.initialPosition}
 				onPositionChange={list.keepPosition}
@@ -1066,9 +1084,16 @@ export default function ChatView({
 	// there is only one left
 	const shownService =
 		openService ?? (hub.hasMany ? list.place.service : undefined);
-	const shownConnections = connections.filter(
-		({service}) => !shownService || service === shownService,
-	);
+	const shownConnections = connections
+		.filter(({service}) => !shownService || service === shownService)
+		.map(connection => ({
+			...connection,
+			isDelayed: currentThread
+				? chatStatus === 'lost' ||
+					chat.isChecking ||
+					history.isIncomplete(currentThread.id)
+				: list.delayed.has(connection.service.id),
+		}));
 	const getLiveProblem = () => {
 		const wrong = shownConnections.find(({problem}) => problem !== undefined);
 		return wrong && hub.sign(wrong.service, wrong.problem!);
@@ -1093,6 +1118,10 @@ export default function ChatView({
 
 	const problem = getProblem();
 	const getStatusMessage = () => {
+		if (chat.isChecking && currentThread && !notice?.isError) {
+			return {text: 'Checking recent messages...', isError: false};
+		}
+
 		if (notice) return notice;
 		if (problem) return {text: problem, isError: true};
 		if (chat.isLoadingOlder && currentThread) {

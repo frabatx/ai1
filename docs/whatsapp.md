@@ -69,6 +69,10 @@ Baileys can ask the phone to recover a new message before AI1 sees any sign of i
 
 If a check is still pending, the chat shows “Some messages may be missing” and automatic read receipts wait. Open the chat again to retry immediately. The phone can omit a message without saying so. In that case there may be no way to detect the gap.
 
+After reconnection the open chat checks its recent page even without a new delivery. The same check runs on `:check`. It starts at the latest known message and asks the phone for earlier messages down to the start of the recent page, subject to the usual request limits. This can recover a missing middle message. It cannot discover a newer message that left no trace on this device or verify the entire account.
+
+The app validates rows separately. A broken preview can be left out while the rest of the chat entry is still shown. The app warns about an incomplete list or page. A live message that fails validation triggers a reload if the chat id is valid. Invalid content stays out of the screen and logs.
+
 If the phone is off or doesn't answer, the app says that they are only there. The phone may also not give the ones older than some weeks.
 
 In memory there are at most 5000 messages, in all the chats together. Beyond that the oldest ones go away, starting from the chats you used the longest ago, and are asked to the phone again if you go back there. With thousands of chats this can be their last message too, which is asked again when the list shows them. Only the chat where you are going back can have more.
@@ -107,6 +111,8 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 - The other services don't wait for this one: after 8 seconds the app opens anyway, and asks for the chats again once WhatsApp is connected. Every request ends within half a minute, also with the phone off. Only photos and videos can take longer, depending on their size.
 - If the answer to something sent is lost, it may have arrived. A text or a photo tried again has the same id (it comes from `sendingId`), so who already has it doesn't see it twice. Nothing is sent again on its own. "Not sent" is said only when WhatsApp refused it, or it never left, and no attempt before can have made it: a refusal says nothing of the time before (`Engine.sendOnce`, and `WhatsAppClient.sendOnce` for when the process has started again in between). If it turns out to be there while a photo is uploaded again, it doesn't leave twice. If the yes of WhatsApp comes later, for that chat and that message, it appears in the chat; after a day it is no longer waited for.
 - After a drop it connects again after 2 seconds, then waits twice as long each time up to 2 minutes, and never gives up. It stops only if this computer was unlinked, the number was blocked, the keys are used somewhere else or WhatsApp wants a newer version.
+- The worker checks its clock every 10 seconds. A gap of over 30 seconds without a recent connection update, or 150 seconds stuck offline without a status change, triggers a fresh connection using the same account. Pressing `r` while offline asks the worker to try now.
+- If the chat list times out, AI1 checks whether the worker can answer locally. Any response cancels the check. Ten more seconds of silence cause the usual worker restart, with extra time if the computer slept during the check. This check sends nothing to WhatsApp.
 - `patches/baileys+*.patch` changes two things in the library: the one above, and telling when a view-once photo has come without its content.
 - A voice message heard on the phone is no longer to hear here too, but not in groups: there the library doesn't tell listening from reading.
 - Tests use made-up numbers and a made-up phone. Never connect to WhatsApp from a test.

@@ -642,3 +642,46 @@ serial(
 		t.true(await hasSavedAccount());
 	},
 );
+
+serial(
+	'manual refresh asks the running worker to reconnect when offline',
+	async t => {
+		const {client, getLast} = await openClient();
+		const child = getLast();
+		child.answers['reconnect'] = undefined;
+		child.say({type: 'status', status: 'disconnected', reason: 'interrupted'});
+		await Promise.all([client.reconnect(), client.reconnect()]);
+		t.is(
+			child.received.filter(
+				item => item.type === 'call' && item.method === 'reconnect',
+			).length,
+			1,
+		);
+		t.false(child.isKilled);
+		await client.close();
+	},
+);
+
+serial(
+	'a bad live message triggers recovery for its chat without passing its text',
+	async t => {
+		const {client, getLast} = await openClient();
+		const heard: string[] = [];
+		client.on('message', () => {
+			heard.push('bad');
+		});
+		client.on('incomplete', id => {
+			heard.push(id);
+		});
+		for (const threadId of ['a@lid', 'bad id']) {
+			getLast().say({
+				type: 'live',
+				name: 'message',
+				value: {threadId, text: 'Invalid'},
+			});
+		}
+
+		t.deepEqual(heard, ['a@lid']);
+		await client.close();
+	},
+);

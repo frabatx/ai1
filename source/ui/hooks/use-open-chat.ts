@@ -36,6 +36,7 @@ export function useOpenChat({
 	const [status, setStatus] = useState<ChatStatus>('loading');
 	const [problem, setProblem] = useState('');
 	const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+	const [checkingVisit, setCheckingVisit] = useState<number>();
 	// Goes up every time a chat is opened or left: answers to an earlier visit
 	// are not for the one on screen
 	const visitRef = useRef(0);
@@ -76,21 +77,29 @@ export function useOpenChat({
 	};
 
 	/** Looks for new messages in the open chat, and says if there were any. */
-	const refresh = useCallback(async (): Promise<boolean> => {
-		const {current: thread} = openedRef;
-		if (!thread || statusRef.current !== 'ready') return false;
+	const refresh = useCallback(
+		async (recheck = false): Promise<boolean> => {
+			const {current: thread} = openedRef;
+			if (!thread || statusRef.current !== 'ready') return false;
 
-		const visit = visitRef.current;
-		if (refreshingRef.current === visit) return false;
-		refreshingRef.current = visit;
-		try {
-			const hasNews = await history.load(thread.id);
-			onChange();
-			return hasNews && visitRef.current === visit;
-		} finally {
-			if (refreshingRef.current === visit) refreshingRef.current = undefined;
-		}
-	}, [history, onChange]);
+			const visit = visitRef.current;
+			if (refreshingRef.current === visit) return false;
+			refreshingRef.current = visit;
+			if (recheck) setCheckingVisit(visit);
+			try {
+				const hasNews = await history.load(thread.id, recheck);
+				onChange();
+				return hasNews && visitRef.current === visit;
+			} finally {
+				if (refreshingRef.current === visit) refreshingRef.current = undefined;
+				if (recheck)
+					setCheckingVisit(current =>
+						current === visit ? undefined : current,
+					);
+			}
+		},
+		[history, onChange],
+	);
 
 	const open = async (selected: Thread) => {
 		const visit = ++visitRef.current;
@@ -178,6 +187,7 @@ export function useOpenChat({
 		isRefreshing: () => refreshingRef.current === visitRef.current,
 		problem,
 		isLoadingOlder,
+		isChecking: checkingVisit === visitRef.current,
 		visit: visitRef.current,
 		getVisit: useCallback(() => visitRef.current, []),
 		open,

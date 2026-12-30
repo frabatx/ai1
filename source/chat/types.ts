@@ -185,6 +185,8 @@ export type Thread = {
 };
 
 export type ThreadPage = {
+	/** Some rows or previews could not be loaded. Keep previously known chats. */
+	readonly isIncomplete?: boolean;
 	readonly threads: Thread[];
 	readonly hasMore: boolean;
 };

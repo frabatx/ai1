@@ -3,6 +3,7 @@ import {EventEmitter} from 'node:events';
 import {Jimp} from 'jimp';
 import type {
 	ConnectionStatus,
+	MessagePageOptions,
 	Connector,
 	ConnectorEvents,
 	PageOptions,
@@ -35,6 +36,7 @@ import {
 } from './problems.js';
 import {
 	parseLiveEvent,
+	isSafeId,
 	type EndCode,
 	type MethodName,
 	type WorkerMethods,
@@ -218,9 +220,9 @@ export class WhatsAppClient
 
 	public async getMessages(
 		threadId: string,
-		{limit, cursor}: PageOptions & {readonly cursor?: string},
+		options: MessagePageOptions,
 	): Promise<MessagePage> {
-		return this.ask('getMessages', threadId, {limit, cursor});
+		return this.ask('getMessages', threadId, options);
 	}
 
 	public async getMessage(
@@ -355,6 +357,19 @@ export class WhatsAppClient
 					this.emit(event.name, event.value as never);
 				} else {
 					this.logger.error(`An unexpected ${news.name} came`);
+					// The contents failed validation. Only use a checked chat id
+					// to request a fresh page through the ordinary recovery path.
+					const {value} = news;
+					if (
+						(news.name === 'message' || news.name === 'change') &&
+						value &&
+						typeof value === 'object' &&
+						'threadId' in value &&
+						typeof value.threadId === 'string' &&
+						isSafeId(value.threadId)
+					) {
+						this.emit('incomplete', value.threadId);
+					}
 				}
 
 				return;
@@ -383,7 +398,12 @@ export class WhatsAppClient
 
 	private async openAgain(): Promise<void> {
 		const {end} = this;
-		if (this.isClosed || !end) return;
+		if (this.isClosed) return;
+		if (!end) {
+			if (this.status !== 'connected') await this.ask('reconnect');
+			return;
+		}
+
 		if (!TEMPORARY_ENDS.has(end)) throw new Error(endTexts[end]);
 
 		await this.account.close();

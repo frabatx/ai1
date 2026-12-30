@@ -24,6 +24,7 @@ const ANSWER_TIMEOUT_MS = 30_000;
 /** Between a piece of a file and the next one */
 const PIECE_TIMEOUT_MS = 30_000;
 const START_TIMEOUT_MS = 30_000;
+const PROBE_TIMEOUT_MS = 10_000;
 
 /** The code the process runs, which is all it can read */
 export type WorkerCode = {
@@ -99,7 +100,7 @@ type Download = {
 /** What it says that is not the answer to something asked */
 export type WorkerNews = Exclude<
 	WorkerMessage,
-	{type: 'ready' | 'answer' | 'failure' | 'piece' | 'end'}
+	{type: 'ready' | 'pong' | 'answer' | 'failure' | 'piece' | 'end'}
 >;
 
 export type WorkerOptions = {
@@ -124,6 +125,7 @@ export class WorkerProcess {
 	private readonly downloads = new Map<number, Download>();
 	/** Without an answer it is stuck: another one may do better */
 	private readonly startTimer: NodeJS.Timeout;
+	private probeTimer?: NodeJS.Timeout;
 	/** Once it really is over */
 	private readonly gone: Promise<void>;
 	private lastId = 0;
@@ -171,6 +173,7 @@ export class WorkerProcess {
 			const timer = setTimeout(() => {
 				this.waiting.delete(id);
 				reject(this.getLoss(method));
+				if (method === 'getThreads') this.probe();
 			}, ANSWER_TIMEOUT_MS + extraTime);
 			this.waiting.set(id, {method, resolve, reject, timer});
 		});
@@ -237,6 +240,19 @@ export class WorkerProcess {
 		this.child.send(message, () => {});
 	}
 
+	/** A slow phone is no reason to replace the process. Ask it locally first. */
+	private probe(): void {
+		if (this.probeTimer !== undefined || this.isOver) return;
+		const started = Date.now();
+		this.probeTimer = setTimeout(() => {
+			this.probeTimer = undefined;
+			// Both processes may have been asleep for most of the wait.
+			if (Date.now() - started > PROBE_TIMEOUT_MS * 2) this.probe();
+			else this.fail();
+		}, PROBE_TIMEOUT_MS);
+		this.send({type: 'ping'});
+	}
+
 	private receive(value: unknown): void {
 		if (this.isOver) return;
 
@@ -247,7 +263,14 @@ export class WorkerProcess {
 			return;
 		}
 
+		// Even a late answer proves the worker can still process requests.
+		clearTimeout(this.probeTimer);
+		this.probeTimer = undefined;
 		switch (message.type) {
+			case 'pong': {
+				return;
+			}
+
 			case 'ready': {
 				clearTimeout(this.startTimer);
 				this.send({type: 'start', account: this.options.account});
@@ -259,8 +282,13 @@ export class WorkerProcess {
 					try {
 						resolve(parseAnswer(method, message.value));
 					} catch {
-						// It did something, but nobody can say what
-						reject(this.getLoss(method));
+						// An invalid page can never be fixed by reopening the socket.
+						// For sends the outcome is still uncertain.
+						reject(
+							method === 'getThreads' || method === 'getMessages'
+								? new WhatsAppError('invalid-answer')
+								: this.getLoss(method),
+						);
 					}
 				});
 				return;
@@ -347,6 +375,7 @@ export class WorkerProcess {
 
 	/** Nobody is left waiting for an answer that cannot come. */
 	private settle(): void {
+		clearTimeout(this.probeTimer);
 		clearTimeout(this.startTimer);
 		for (const id of this.waiting.keys()) {
 			this.settleCall(id, ({method, reject}) => {
