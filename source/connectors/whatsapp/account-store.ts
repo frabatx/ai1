@@ -91,7 +91,7 @@ export class AccountStore {
 		this.lastProblem = undefined;
 		this.isHeld = false;
 		this.kept = empty;
-		this.isNew = false;
+		this.isNew = text === undefined;
 		if (text === undefined) return undefined;
 
 		const {credentials, chats, keys} = accountFile.parse(JSON.parse(text));

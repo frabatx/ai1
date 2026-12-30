@@ -210,7 +210,8 @@ export async function logOut(options?: AccountOptions): Promise<LogoutResult> {
 	}, GOODBYE_TIMEOUT_MS);
 	let isUnlinked = false;
 	try {
-		await account.open();
+		// Another window may already have removed it before we took our turn.
+		if (!(await account.open())) return {isUnlinked: false};
 		await waiter.wait();
 		isUnlinked = await tellPhone(account);
 	} catch (error) {

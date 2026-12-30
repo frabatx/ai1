@@ -630,3 +630,15 @@ serial('the logs never say who, what or with which key', async t => {
 		t.false(text.includes(secret), secret);
 	}
 });
+
+serial(
+	'a logout that found the account already gone leaves the next login alone',
+	async t => {
+		const {account} = openAccount();
+		// The other window removed the account just before this one got its turn.
+		t.false(await account.open());
+		await save(['session/new', 'of the next login']);
+		await account.remove();
+		t.true(await hasSavedAccount());
+	},
+);
