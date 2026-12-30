@@ -36,7 +36,12 @@ test('a slow chat never shows up in the one opened after it', async t => {
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor('Loading messages');
-	await press(ESCAPE, DOWN, ENTER);
+	// On a busy computer an Enter that comes together with Esc does nothing
+	await press(ESCAPE);
+	await waitFor('hello from alice');
+	await press(DOWN);
+	await waitFor(/> *\* +bob/);
+	await press(ENTER);
 	await waitFor(/^bob .*\n[^]*hello from bob/);
 
 	answer!();
