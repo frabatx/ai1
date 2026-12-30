@@ -350,6 +350,7 @@ export default function ChatView({
 	useIncompleteNews({
 		hub,
 		getOpenThreadId: chat.getId,
+		isBehind: () => history.isBehind(chat.getId() ?? ''),
 		// What is loading now was asked for before
 		isLoading: () =>
 			list.isRefreshing() ||
@@ -370,6 +371,7 @@ export default function ChatView({
 			chatStatus === 'ready' &&
 			currentThread !== undefined &&
 			history.isBehind(currentThread.id),
+		getAskedTime: () => history.getAskedTime(currentThread?.id ?? ''),
 		visit: chat.visit,
 		refreshMessages: chat.refresh,
 		refreshThreads: list.refreshService,

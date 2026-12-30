@@ -28,13 +28,18 @@ export function getSeenMessageId(
 	const {seenAt, seenId, users} = thread ?? {};
 	if (!seenAt || (users && users.length > 1)) return undefined;
 	const last = messages.findIndex(({id}) => id === seenId);
-	const seen = messages.filter(
-		({isOutgoing, delivery, timestamp}, index) =>
-			isOutgoing &&
-			delivery !== 'sending' &&
-			(last === -1 ? timestamp <= seenAt : index <= last),
-	);
-	return seen.at(-1)?.id;
+	const isSeen = ({timestamp}: Message, index: number) => {
+		if (last !== -1) return index <= last;
+		// Of those of the same second nobody knows which came before it
+		return seenId ? timestamp < seenAt : timestamp <= seenAt;
+	};
+
+	return messages.findLast(
+		(message, index) =>
+			message.isOutgoing &&
+			message.delivery !== 'sending' &&
+			isSeen(message, index),
+	)?.id;
 }
 
 /** The picture that stands for a photo, a video or a post. */

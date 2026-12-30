@@ -96,10 +96,8 @@ const makeInbox = (...threads: Thread[]) => {
 	load(threads);
 	// As Instagram gives it: what the list tells is there, if it is a message
 	openChat(
-		...threads.flatMap(({id, unread, lastMessage}) =>
-			id === 'a' && unread && lastMessage && !lastMessage.isHidden
-				? [lastMessage]
-				: [],
+		...threads.flatMap(({id, lastMessage}) =>
+			id === 'a' && lastMessage && !lastMessage.isHidden ? [lastMessage] : [],
 		),
 	);
 	return {inbox, sent, answer, load, openChat, show, read};
@@ -624,6 +622,90 @@ test.serial('a page that stays behind never reads what it lacks', async t => {
 	openChat(first, second, third, fourth);
 	t.is(await read(first, third, fourth), undefined);
 	t.is(await read(first, second, third, fourth), 'fourth');
+});
+
+test.serial(
+	'a page asked for too early does not free what follows',
+	async t => {
+		const first = makeItem('first', 1);
+		const second = makeItem('second', 2);
+		const third = makeItem('third', 3);
+		const messages = [first, second, third];
+		for (const isLiveFirst of [true, false]) {
+			const {inbox, read, openChat, sent} = makeInbox(makeThread(first));
+			// The second came, but not whole
+			inbox.readState.noteIncomplete('a');
+			if (isLiveFirst) inbox.receive(third);
+			openChat(first);
+			if (!isLiveFirst) inbox.receive(third);
+			t.true(inbox.readState.isBehind('a', () => true));
+			// eslint-disable-next-line no-await-in-loop -- one after the other
+			t.is(await read(first, third), undefined);
+
+			openChat(...messages);
+			t.false(inbox.readState.isBehind('a', () => true));
+			// eslint-disable-next-line no-await-in-loop -- one after the other
+			t.is(await read(...messages), 'third');
+			t.deepEqual(sent, ['third']);
+		}
+	},
+);
+
+test.serial(
+	'an event that brought nothing holds the rest no longer',
+	async t => {
+		const first = makeItem('first', 1);
+		const second = makeItem('second', 2);
+		const third = makeItem('third', 3);
+		const {inbox, read, openChat} = makeInbox(makeThread(first));
+		inbox.readState.noteIncomplete('a');
+		passTime(t, 61_000);
+		openChat(first);
+		inbox.receive(second);
+		t.is(await read(first, second), 'second');
+
+		// It was about what had just come, which is in the page
+		inbox.receive(third);
+		inbox.readState.noteIncomplete('a');
+		openChat(first, second, third);
+		const fourth = makeItem('fourth', 4);
+		inbox.receive(fourth);
+		t.is(await read(first, second, third, fourth), 'fourth');
+	},
+);
+
+test.serial(
+	'what the list tells holds what follows until it is here',
+	async t => {
+		const first = makeItem('first', 1);
+		const missed = makeItem('missed', 2);
+		const mine = makeItem('mine', 3, own);
+		const live = makeItem('live', 4);
+		const isHere = (id: string) => id === 'first';
+		const {inbox, read, load, openChat} = makeInbox(makeThread(first));
+		load([makeThread(mine, true)]);
+		inbox.receive(live);
+		t.is(await read(first, live), 'first');
+		// The page can still be as it was
+		openChat(first);
+		t.true(inbox.readState.isBehind('a', isHere));
+		t.is(await read(first, live), undefined);
+		openChat(first, missed, mine, live);
+		t.is(await read(first, missed, mine, live), 'live');
+	},
+);
+
+test.serial('what only the list tells is not waited for forever', t => {
+	const first = makeItem('first', 1);
+	const isHere = (id: string) => id === 'first';
+	const {inbox, load, openChat} = makeInbox(makeThread(first));
+	// Written on the phone, and then taken back
+	load([makeThread(makeItem('mine', 3, own))]);
+	openChat(first);
+	t.true(inbox.readState.isBehind('a', isHere));
+	passTime(t, 61_000);
+	openChat(first);
+	t.false(inbox.readState.isBehind('a', isHere));
 });
 
 test('a list asked before a message was changed does not bring it back', t => {

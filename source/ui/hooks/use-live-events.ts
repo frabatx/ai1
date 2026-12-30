@@ -94,7 +94,7 @@ export function useLiveEvents(options: LiveEventsOptions): void {
 				change();
 			},
 			incomplete(threadId) {
-				inbox.readState.noteIncomplete(threadId);
+				history.noteIncomplete(threadId);
 				// From now on what comes after it cannot be told as read
 				change();
 			},

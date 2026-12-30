@@ -194,15 +194,23 @@ const byPlace = (a: Message, b: Message) =>
 export const isHidden = (message: Message): boolean =>
 	message.itemType === 'placeholder' && message.isHidden === true;
 
-/** It can take a while to be known that view-once media was opened here. */
-const isOpenedMore = (message: Message, other: Message) =>
-	message.itemType === 'view_once' &&
-	other.itemType === 'view_once' &&
-	message.openCount > other.openCount;
+/**
+ * What a message is now, whichever of the two was told last. What was opened
+ * stays opened: it can take a while to be known everywhere.
+ */
+export function getUpdated(known: Message, changed: Message): Message {
+	if (known.itemType !== 'view_once' || changed.itemType !== 'view_once') {
+		return changed;
+	}
 
-/** What a message is now, whichever of the two was told last. */
-export const getUpdated = (known: Message, changed: Message): Message =>
-	isOpenedMore(known, changed) ? known : changed;
+	const isOver = known.isOver === true || changed.isOver === true;
+	return {
+		...changed,
+		openCount: Math.max(known.openCount, changed.openCount),
+		isOver,
+		media: isOver ? undefined : (changed.media ?? known.media),
+	};
+}
 
 /** Joins messages of the same chat, oldest first and each of them once. */
 export function mergeMessages(
@@ -243,11 +251,15 @@ export function catchUpMessages(
 		isWhole: boolean;
 	},
 ): {messages: Message[]; hasGap: boolean} {
-	const latestIds = new Set(latestPage.map(({id}) => id));
-	const first = isWhole ? -Infinity : latestPage[0]?.timestamp.getTime();
-	const last = latestPage.at(-1)?.timestamp.getTime() ?? -Infinity;
+	const [oldest] = latestPage;
+	const newest = latestPage.at(-1);
 	// Nothing can be said of an empty page with others before it
-	if (first === undefined) return {messages: current, hasGap: false};
+	if (!oldest && !isWhole) return {messages: current, hasGap: false};
+
+	const latestIds = new Set(latestPage.map(({id}) => id));
+	// Many can be of the same second: what counts is which came first
+	const first = isWhole ? -Infinity : getMicroseconds(oldest!);
+	const last = newest ? getMicroseconds(newest) : -Infinity;
 
 	const received = current.filter(
 		({id, delivery}) => !delivery && !loose.has(id),
@@ -255,11 +267,12 @@ export function catchUpMessages(
 	const hasGap =
 		!isWhole &&
 		received.every(
-			({id, timestamp}) => !latestIds.has(id) && timestamp.getTime() < first,
+			message => !latestIds.has(message.id) && getMicroseconds(message) < first,
 		);
-	const kept = current.filter(({id, delivery, timestamp}) => {
+	const kept = current.filter(message => {
+		const {id, delivery} = message;
 		if (delivery) return true;
-		const time = timestamp.getTime();
+		const time = getMicroseconds(message);
 		if (hasGap) return loose.has(id) && time > last;
 		// What is newer than the page may have come after it
 		const isExpected = before.has(id) || time < last;

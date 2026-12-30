@@ -135,6 +135,7 @@ export function useOpenChat({
 
 	const close = () => {
 		visitRef.current++;
+		history.close();
 		changeOpened(undefined);
 	};
 

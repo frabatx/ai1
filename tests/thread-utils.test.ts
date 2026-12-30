@@ -8,6 +8,7 @@ import {
 	replaceThread,
 	updateThreadByMessage,
 } from '../source/chat/thread-utils.js';
+import {receiveMessage} from '../source/chat/chat-updates.js';
 import {getSettledIds} from '../source/chat/read-state.js';
 import type {Thread, Message} from '../source/chat/types.js';
 import {makeMessage, makeThread} from './_fake-chat.js';
@@ -76,6 +77,33 @@ test('what was opened here stays opened after loading the chat again', t => {
 		[{...viewOnce, openCount: 0}],
 	);
 	t.like(message, {openCount: 1});
+
+	// Also when it comes again live, whichever of the two was told last
+	const media = {id: 'v', kind: 'photo', photos: [], videos: []} as const;
+	const whole = {...viewOnce, openCount: 0, media};
+	const over = {...viewOnce, openCount: 1, isOver: true};
+	const alreadyOver = {...viewOnce, openCount: 0, isOver: true};
+	for (const [known, received] of [
+		[over, whole],
+		[whole, over],
+		[alreadyOver, whole],
+		[whole, alreadyOver],
+	] as const) {
+		const [latest] = receiveMessage([known], received);
+		t.like(latest, {isOver: true, media: undefined});
+	}
+
+	// It can come first without what is in it, or only then
+	const empty = {...viewOnce, openCount: 0};
+	t.like(receiveMessage([empty], whole)[0], {isOver: false, media});
+	t.like(receiveMessage([whole], empty)[0], {isOver: false, media});
+	// What was sent to stay is not what was asked for: it has to be told
+	const kept = {...at('v', 1), itemType: 'media', media} as const;
+	t.is(receiveMessage([empty], kept)[0]!.itemType, 'media');
+	// Of the rest nothing new is told: this could be from before a correction
+	const text = at('text', 1);
+	const known: Message[] = [{...text, itemType: 'text', text: 'corrected'}];
+	t.is(receiveMessage(known, text), known);
 });
 
 test('catching up adds what was missed and removes what was unsent', t => {

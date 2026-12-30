@@ -16,12 +16,14 @@ test.before(async () => {
 	await ConfigManager.getInstance().set('chat.messagesAtOnce', AT_ONCE);
 });
 
-const makeMessage = (number: number): TextMessage => ({
+/** @param second - Services without anything smaller have many in the same one */
+const makeMessage = (number: number, second = number): TextMessage => ({
 	id: String(number),
 	threadId: 'alice',
 	itemType: 'text',
 	text: `number ${number}`,
-	timestamp: new Date(number * 1000),
+	timestamp: new Date(second * 1000),
+	microseconds: second * 1_000_000 + number,
 	userId: 'alice',
 	username: 'alice',
 	isOutgoing: false,
@@ -59,8 +61,8 @@ const makeHistory = (length: number) => {
 	const history = new History(connector, inbox);
 	const getShown = () => history.getShown('alice').map(({id}) => Number(id));
 	/** It is written now, and told by the live connection */
-	const receive = (number: number) => {
-		const message = makeMessage(number);
+	const receive = (number: number, second?: number) => {
+		const message = makeMessage(number, second);
 		messages.push(message);
 		inbox.receive(message);
 		history.receive(message);
@@ -231,6 +233,49 @@ test('what comes after an interruption does not hide what was missed', async t =
 	t.deepEqual(getShown(), range(21, 42));
 });
 
+test('nothing stays missing in the middle, whenever that is known', async t => {
+	for (const isSameSecond of [true, false]) {
+		for (const isKnownBefore of [true, false]) {
+			const {history, messages, getShown, receive} = makeHistory(0);
+			const second = isSameSecond ? 1 : undefined;
+			const add = (first: number, last: number) => {
+				messages.push(
+					...range(first, last).map(number => makeMessage(number, second)),
+				);
+			};
+
+			add(1, 10);
+			history.open('alice');
+			// eslint-disable-next-line no-await-in-loop -- one after the other
+			await history.load('alice');
+			add(11, 39);
+			if (isKnownBefore) history.noteIncomplete('alice');
+			receive(40, second);
+			if (!isKnownBefore) history.noteIncomplete('alice');
+			// eslint-disable-next-line no-await-in-loop -- one after the other
+			await history.load('alice');
+			t.deepEqual(getShown(), range(31, 40));
+			t.true(history.hasOlder('alice'));
+		}
+	}
+});
+
+test('going back does not stop at messages taken back meanwhile', async t => {
+	const {history, delays, requests, getShown} = makeHistory(40);
+	history.open('alice');
+	await history.load('alice');
+	const {gate, open: answer} = makeGate();
+	delays.push(gate);
+	const loading = history.loadOlder('alice');
+	const isGone = (id: string) => range(21, 30).includes(Number(id));
+	history.edit('alice', messages => messages.filter(({id}) => !isGone(id)));
+	answer();
+	await loading;
+	t.deepEqual(getShown(), [...range(11, 20), ...range(31, 40)]);
+	t.true(history.hasOlder('alice'));
+	t.is(requests.length, 3);
+});
+
 test('a chat that was empty can be asked for what came before', async t => {
 	const {history, inbox, messages, getShown} = makeHistory(0);
 	history.open('alice');
@@ -312,7 +357,30 @@ test('a chat does not grow forever while the app is open', async t => {
 	await history.load('alice');
 	t.deepEqual(getShown(), range(511, 520));
 
-	history.open('bob');
-	for (const number of range(521, 1020)) receive(number);
+	// Not on screen anymore, whether another one is or not
+	let last = 520;
+	const close = () => {
+		history.close();
+	};
+
+	const openBob = () => {
+		history.open('bob');
+	};
+
+	for (const leave of [close, openBob]) {
+		history.open('alice');
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await history.load('alice');
+		leave();
+		for (const number of range(last + 1, last + 500)) receive(number);
+		last += 500;
+		t.false(history.isLoaded('alice'));
+	}
+
+	history.open('alice');
+	await history.load('alice');
+	for (const number of range(last + 1, last + 500)) receive(number);
+	t.true(history.isLoaded('alice'));
+	history.close();
 	t.false(history.isLoaded('alice'));
 });

@@ -7,12 +7,14 @@ import {
 	mergeMessages,
 } from './thread-utils.js';
 
-/** Whether a view-once message came without what the other one has. */
-const isPartOf = (message: Message, other: Message): boolean =>
-	message.itemType === 'view_once' &&
-	!message.media &&
-	(other.itemType === 'media' ||
-		(other.itemType === 'view_once' && other.media !== undefined));
+/**
+ * What comes twice says nothing new, but for view-once media: it can come first
+ * without what is in it, and it can be opened elsewhere.
+ */
+const canSayMore = (known: Message, message: Message): boolean =>
+	known.itemType === 'view_once' &&
+	(message.itemType === 'view_once' ||
+		(message.itemType === 'media' && !known.media));
 
 /** Puts a message that has just arrived among the others of its chat. */
 export function receiveMessage(
@@ -20,7 +22,11 @@ export function receiveMessage(
 	message: Message,
 ): Message[] {
 	const known = messages.find(({id}) => id === message.id);
-	if (known && !known.delivery && !isPartOf(known, message)) return messages;
+	if (known && !known.delivery) {
+		return canSayMore(known, message)
+			? replaceMessage(messages, message)
+			: messages;
+	}
 
 	// What was sent from here comes back too: it takes its own place
 	const sending =

@@ -4,6 +4,8 @@ import {getMicroseconds, isHidden} from './thread-utils.js';
 
 // For this long the answers can still be as things were before a change
 export const SETTLE_MS = 60_000;
+// An event that says too little comes together with what it is about
+const SAME_NEWS_MS = 1000;
 
 /** What a page asked for now must have, if it is still there. */
 export const getSettledIds = (messages: Message[]): ReadonlySet<string> =>
@@ -31,6 +33,9 @@ type News = Item & {
 	readonly clock: number;
 };
 
+/** Something told in the last minute: a page asked for now can still lack it */
+type Recent = Item & Pick<News, 'arrivedAt' | 'clock'>;
+
 type Chat = {
 	/** What the others wrote or did that was not read yet, by its id */
 	readonly unread: Map<string, News>;
@@ -42,8 +47,21 @@ type Chat = {
 	listedAt: number;
 	/** The last thing in the list, if that was asked for after the page */
 	listed?: Item;
-	/** The newest page of messages: when it was asked for, and its last time */
+	/**
+	 * The newest page with all that was there: when it was asked for, and its
+	 * last time
+	 */
 	page?: {readonly askedAt: number; readonly end: number};
+	recent: Recent[];
+	/**
+	 * When something came without saying what, until a page has it. It can go
+	 * before whatever comes meanwhile: `at` is when the last of those came
+	 */
+	incomplete?: {
+		readonly notedAt: number;
+		readonly at: number;
+		readonly clock: number;
+	};
 };
 
 /** What to tell the sender: read until `item`, which takes in `itemIds` too */
@@ -64,9 +82,11 @@ const toItem = (message: Message): Item => ({
 const getLatest = (first: Item | undefined, second: Item): Item =>
 	first && first.time > second.time ? first : second;
 
+const isLongAgo = ({clock}: {clock: number}) => Date.now() - clock > SETTLE_MS;
+
 /** Whether an answer asked for at `askedAt` surely knows of something. */
 const isSettled = (news: News, askedAt: number) =>
-	news.arrivedAt < askedAt && Date.now() - news.clock > SETTLE_MS;
+	news.arrivedAt < askedAt && isLongAgo(news);
 
 /**
  * The list tells only the last thing: a newer page can have the others. One
@@ -83,9 +103,9 @@ const isAfterPage = (news: News, page: {askedAt: number; end: number}) =>
  */
 export class ReadState {
 	private readonly chats = new Map<string, Chat>();
-	/** Ids seen in the list or in a page, and those that came live */
-	private readonly told = new Map<string, true>();
-	private readonly received = new Map<string, true>();
+	/** Ids seen in the list or in a page, and those that came live, and when */
+	private readonly told = new Map<string, number>();
+	private readonly received = new Map<string, number>();
 	/** When each item was marked from here */
 	private readonly seenAt = new Map<string, number>();
 	private readonly pending = new Map<string, Promise<void>>();
@@ -94,8 +114,6 @@ export class ReadState {
 	private moment = 0;
 	/** Up to when a service may have missed something: always, while dropped */
 	private readonly interruptedAt = new Map<string, number>();
-	/** The same for a single chat, by its id */
-	private readonly incompleteAt = new Map<string, number>();
 
 	constructor(send: Send, getServiceId: (threadId: string) => string) {
 		this.send = send;
@@ -130,7 +148,14 @@ export class ReadState {
 
 	/** Something of a chat did not come: only a page asked for now can have it. */
 	public noteIncomplete(threadId: string): void {
-		this.incompleteAt.set(threadId, this.now());
+		const chat = this.getChat(threadId);
+		const at = this.now();
+		chat.incomplete = {notedAt: at, at, clock: Date.now()};
+	}
+
+	/** What came in the last minute, and no page has yet. */
+	public getRecentIds(threadId: string): string[] {
+		return this.getRecent(this.getChat(threadId)).map(({id}) => id);
 	}
 
 	/**
@@ -149,8 +174,10 @@ export class ReadState {
 		return (
 			page.askedAt < this.getInterruptedAt(threadId) ||
 			[...unread.values()].some(news => isAfterPage(news, page)) ||
-			// Such as something written from the phone
-			(listed !== undefined && listed.time > page.end && !isHere(listed.id))
+			// Such as something written from the phone, or a page that lacks the last
+			[...unread.values(), ...(listed ? [listed] : [])].some(
+				({id, time, isHidden}) => !isHidden && time > page.end && !isHere(id),
+			)
 		);
 	}
 
@@ -213,14 +240,10 @@ export class ReadState {
 			}
 		}
 
+		this.changePage(chat, items, {askedAt, end: pageEnd});
 		for (const item of items) {
-			remember(this.told, item.id, true);
+			this.noteTold(this.told, item.id);
 			chat.latest = getLatest(chat.latest, item);
-		}
-
-		if (!chat.page || chat.page.askedAt < askedAt) {
-			chat.page = {askedAt, end: pageEnd};
-			if (chat.listedAt < askedAt) chat.listed = undefined;
 		}
 	}
 
@@ -229,8 +252,18 @@ export class ReadState {
 		const {id} = message;
 		const chat = this.getChat(message.threadId);
 		const isRepeated = this.received.has(id);
-		if (!isRepeated && !this.told.has(id)) this.addItem(chat, message, 'live');
-		remember(this.received, id, true);
+		if (!isRepeated && !this.told.has(id)) {
+			// What did not come whole can still be before this
+			const {incomplete} = chat;
+			if (incomplete && !isLongAgo(incomplete)) {
+				chat.incomplete = {...incomplete, at: this.now()};
+			}
+
+			this.addRecent(chat, toItem(message));
+			this.addItem(chat, message, 'live');
+		}
+
+		this.noteTold(this.received, id);
 		chat.latest = getLatest(chat.latest, toItem(message));
 		return !isRepeated && chat.unread.has(id);
 	}
@@ -239,6 +272,7 @@ export class ReadState {
 	public remove(threadId: string, itemIds: readonly string[]): void {
 		const chat = this.getChat(threadId);
 		for (const id of itemIds) chat.unread.delete(id);
+		chat.recent = chat.recent.filter(({id}) => !itemIds.includes(id));
 		if (itemIds.includes(chat.latest?.id ?? '')) chat.latest = undefined;
 		if (itemIds.includes(chat.listed?.id ?? '')) chat.listed = undefined;
 	}
@@ -328,7 +362,7 @@ export class ReadState {
 	 * nothing before it that the user may not have in front.
 	 */
 	private makeFilter(
-		{page, unread}: Chat,
+		{page, unread, listed}: Chat,
 		shown: Item[],
 		interruptedAt: number,
 	): (item: Item) => boolean {
@@ -339,6 +373,11 @@ export class ReadState {
 			item => (!item.isHidden && !ids.has(item.id)) || isAfterPage(item, page),
 		);
 		const start = Math.min(...missing.map(({time}) => time));
+		// The list tells of something else, and there can be more before it
+		if (listed && listed.time > page.end && !ids.has(listed.id)) {
+			return ({time}) => time < start && time <= page.end;
+		}
+
 		if (page.askedAt > interruptedAt) return ({time}) => time < start;
 
 		// The page has all that came before what was already known then
@@ -347,6 +386,48 @@ export class ReadState {
 		);
 		const end = Math.max(page.end, ...known.map(({time}) => time));
 		return ({time}) => time < start && time <= end;
+	}
+
+	/** From now on a chat has all that is before the end of a page. */
+	private changePage(
+		chat: Chat,
+		items: Item[],
+		latest: {readonly askedAt: number; readonly end: number},
+	): void {
+		const {page, incomplete} = chat;
+		const {askedAt, end} = latest;
+		if (page && page.askedAt >= askedAt) return;
+
+		const ids = new Set(items.map(({id}) => id));
+		const isMissing = ({id, time}: Item) => time > end && !ids.has(id);
+		const known = this.getRecent(chat).filter(
+			({arrivedAt}) => arrivedAt < askedAt,
+		);
+		if (known.some(item => isMissing(item))) {
+			// It lacks what was already here, and who knows what else: it only tells
+			// what there is until its end
+			chat.page = {
+				askedAt: page?.askedAt ?? -1,
+				end: Math.max(page?.end ?? -Infinity, end),
+			};
+			return;
+		}
+
+		if (incomplete) {
+			const isHere =
+				incomplete.notedAt < askedAt &&
+				items.some(
+					item =>
+						item.time > (page?.end ?? -Infinity) &&
+						!this.wasToldBefore(item, incomplete),
+				);
+			const isLost = incomplete.at < askedAt && isLongAgo(incomplete);
+			if (isHere || isLost) chat.incomplete = undefined;
+		}
+
+		chat.page = latest;
+		chat.recent = chat.recent.filter(item => isMissing(item));
+		if (chat.listedAt < askedAt) chat.listed = undefined;
 	}
 
 	private addThread(
@@ -385,7 +466,11 @@ export class ReadState {
 		}
 
 		if (last) {
-			remember(this.told, last.id, true);
+			if (!this.told.has(last.id) && !this.received.has(last.id)) {
+				this.addRecent(chat, last);
+			}
+
+			this.noteTold(this.told, last.id);
 			chat.latest = getLatest(chat.latest, last);
 			const isInPage = chat.page !== undefined && askedAt < chat.page.askedAt;
 			chat.listed = isInPage || last.isHidden ? undefined : last;
@@ -411,15 +496,44 @@ export class ReadState {
 		});
 	}
 
+	/** Likes and the like are in no page. */
+	private addRecent(chat: Chat, item: Item): void {
+		if (item.isHidden) return;
+		const told = {...item, arrivedAt: this.now(), clock: Date.now()};
+		chat.recent = [...this.getRecent(chat), told];
+	}
+
+	private getRecent({recent}: Chat): Recent[] {
+		return recent.filter(told => !isLongAgo(told));
+	}
+
+	private noteTold(memory: Map<string, number>, id: string): void {
+		remember(memory, id, memory.get(id) ?? Date.now());
+	}
+
+	/** Whether something was known before an event that says too little. */
+	private wasToldBefore({id}: Item, {clock}: {clock: number}): boolean {
+		const toldAt = Math.min(
+			this.told.get(id) ?? Infinity,
+			this.received.get(id) ?? Infinity,
+		);
+		// What came right before can be what the event is about
+		return toldAt < clock - SAME_NEWS_MS;
+	}
+
 	private getInterruptedAt(threadId: string): number {
 		return Math.max(
 			this.interruptedAt.get(this.getServiceId(threadId)) ?? 0,
-			this.incompleteAt.get(threadId) ?? 0,
+			this.chats.get(threadId)?.incomplete?.at ?? 0,
 		);
 	}
 
 	private getChat(threadId: string): Chat {
-		const chat = this.chats.get(threadId) ?? {unread: new Map(), listedAt: 0};
+		const chat = this.chats.get(threadId) ?? {
+			unread: new Map(),
+			listedAt: 0,
+			recent: [],
+		};
 		this.chats.set(threadId, chat);
 		return chat;
 	}

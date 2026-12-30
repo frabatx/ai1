@@ -19,6 +19,8 @@ type CatchUpOptions = {
 	readonly openConnection: Connection | undefined;
 	/** Whether something is still missing in the open chat */
 	readonly isBehind: boolean;
+	/** When its latest messages were asked for, whoever did it */
+	readonly getAskedTime: () => number;
 	/** Changes every time a chat is opened */
 	readonly visit: number;
 	/** Looks for new messages in the open chat, and says if there were any */
@@ -33,6 +35,7 @@ export function useCatchUp({
 	openThreadId,
 	openConnection,
 	isBehind,
+	getAskedTime,
 	visit,
 	refreshMessages,
 	refreshThreads,
@@ -113,11 +116,21 @@ export function useCatchUp({
 
 	// If that did not work, the open chat was still loading, or the list tells of
 	// more, something is missing: until it is there, nothing new is marked as seen
+	const behindSinceRef = useRef(0);
+	useEffect(() => {
+		if (isBehind) behindSinceRef.current = Date.now();
+	}, [isBehind, visit]);
+
 	useRetry(
 		status === 'connected' && isBehind,
 		async () => {
 			const {current: lastTimes} = lastTimesRef;
-			const lastTime = lastTimes.get(openServiceId!) ?? 0;
+			// What was asked before does not know, and since then it may be on its way
+			const askedTime = getAskedTime();
+			const lastTime = Math.max(
+				lastTimes.get(openServiceId!) ?? 0,
+				askedTime >= behindSinceRef.current ? askedTime : 0,
+			);
 			if (Date.now() - lastTime < INTERVAL_MS) return;
 			lastTimes.set(openServiceId!, Date.now());
 			await hub.runInBackground(refreshMessages);
