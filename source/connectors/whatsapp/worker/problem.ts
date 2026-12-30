@@ -11,6 +11,27 @@ export class Problem extends Error {
 	}
 }
 
+/** @throws Problem if it is not over in time: what comes later is ignored */
+export async function inTime<Value>(
+	work: Promise<Value>,
+	ms: number,
+	code: ProblemCode,
+): Promise<Value> {
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		return await Promise.race([
+			work,
+			new Promise<never>((_resolve, reject) => {
+				timer = setTimeout(() => {
+					reject(new Problem(code));
+				}, ms);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** The number in an error of the library, such as 408 or 463. */
 export function getStatusCode(error: unknown): number | undefined {
 	const {output, status} = (error ?? {}) as {

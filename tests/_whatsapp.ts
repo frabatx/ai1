@@ -4,6 +4,7 @@
 
 import {Buffer} from 'node:buffer';
 import {EventEmitter} from 'node:events';
+import type {ExecutionContext} from 'ava';
 import {
 	initAuthCreds,
 	proto,
@@ -68,6 +69,9 @@ type Sent = {
 		readonly additionalAttributes?: Record<string, string>;
 	};
 };
+
+/** How the screen calls a message: alone, the id could be of two chats */
+export const inChat = (chatId: string, id: string) => `${chatId}/${id}`;
 
 /** What the library does, without a network: the tests say what happens. */
 export class FakeSocket {
@@ -294,3 +298,14 @@ export const makeBoom = (statusCode: number, data?: unknown): Error =>
 	Object.assign(new Error('Made up'), {output: {statusCode}, data});
 
 export const toBytes = (text: string): Uint8Array => Buffer.from(text);
+
+/** Time goes by at once, for what waits for who does not answer */
+export function skipWaits(t: ExecutionContext): void {
+	const {setTimeout: original} = globalThis;
+	const quick = (work: () => void, ms = 0) =>
+		original(work, ms > 1000 ? 20 : ms);
+	Object.assign(globalThis, {setTimeout: quick});
+	t.teardown(() => {
+		Object.assign(globalThis, {setTimeout: original});
+	});
+}

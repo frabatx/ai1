@@ -78,6 +78,8 @@ If the phone is off or doesn't answer, the app says that they are only there. Th
 ## Things to know
 
 - One person can have two ids: the phone number, and one that hides it (`@lid`). `People` keeps them together, so that there is one chat for each.
+- The id of a message is unique only in its chat, and who writes chooses it. So the screen gets it with that of the chat before (`toShownId`), and in another chat it finds nothing.
+- The other services don't wait for this one: after 8 seconds the app opens anyway, and asks for the chats again once WhatsApp is connected. Every request ends within half a minute, also with the phone off. Only photos and videos can take longer, depending on their size.
 - If the answer to something sent is lost, it may have arrived. A photo tried again has the same id, so who already has it doesn't see it twice. A text is not sent again on its own.
 - After a drop it connects again after 2 seconds, then waits twice as long each time up to 2 minutes, and never gives up. It stops only if this computer was unlinked, the number was blocked, the keys are used somewhere else or WhatsApp wants a newer version.
 - `patches/baileys+*.patch` changes two things in the library: the one above, and telling when a view-once photo has come without its content.

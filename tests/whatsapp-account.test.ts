@@ -211,6 +211,33 @@ serial('a login that does not end leaves nothing on the disk', async t => {
 	t.false(await exists(windowFile));
 });
 
+serial('the other services do not wait for a slow network', async t => {
+	await save();
+	const {options, getLast} = makeStarter();
+	const client = new WhatsAppClient(options);
+	const statuses: string[] = [];
+	client.on('status', status => {
+		statuses.push(status);
+	});
+	const opening = client.open({timeout: 50});
+	await until(() => getLast() !== undefined);
+	getLast().say({type: 'status', status: 'connecting'});
+	await opening;
+	// So that the screen asks for the chats again once it is connected
+	t.is(client.getStatus(), 'disconnected');
+	getLast().say({type: 'status', status: 'connecting'});
+	t.is(client.getStatus(), 'disconnected');
+	getLast().say({type: 'status', status: 'connected'});
+	getLast().say({type: 'status', status: 'connecting'});
+	t.deepEqual(statuses, [
+		'connecting',
+		'disconnected',
+		'connected',
+		'connecting',
+	]);
+	await client.close();
+});
+
 serial('a computer unlinked from the phone forgets its keys', async t => {
 	await save(['session/anna', 'x']);
 	const {options, getLast} = makeStarter();

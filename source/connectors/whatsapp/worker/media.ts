@@ -7,12 +7,13 @@ import {
 	type proto,
 } from 'baileys';
 import zod from 'zod';
-import type {OutgoingMedia} from '../protocol.js';
+import {isConnectionProblem} from '../../../utils/error-text.js';
+import {isUntrustedServerError} from '../../secure-connections.js';
+import {getUploadTime, type OutgoingMedia} from '../protocol.js';
 import type {DownloadableNode} from './message-parser.js';
 import {getStatusCode, Problem} from './problem.js';
 
 const ORIGIN = 'https://web.whatsapp.com';
-const UPLOAD_TIMEOUT_MS = 5 * 60_000;
 /** Of the code that says that nobody changed what is locked */
 const CHECK_LENGTH = 10;
 /** A video is checked in pieces, so that it can start before its end */
@@ -71,16 +72,28 @@ export type MediaServers = {
 	readonly hosts: ReadonlyArray<{readonly hostname: string}>;
 };
 
+/** What to say when it is not the file, but the way to it */
+function toNetworkProblem(error: unknown): Problem | undefined {
+	if (isUntrustedServerError(error)) {
+		return new Problem('blocked', {cause: error});
+	}
+
+	return isConnectionProblem(error)
+		? new Problem('not-told', {cause: error})
+		: undefined;
+}
+
 const uploadAnswer = zod.object({url: zod.string(), direct_path: zod.string()});
 
 async function upload(
 	{body, fileEncSha256}: LockedMedia,
 	type: 'image' | 'video',
 	{auth, hosts}: MediaServers,
+	timeout: number,
 ): Promise<zod.infer<typeof uploadAnswer>> {
 	const name = Buffer.from(fileEncSha256).toString('base64url');
 	const query = `auth=${encodeURIComponent(auth)}&token=${name}`;
-	const signal = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
+	const signal = AbortSignal.timeout(timeout);
 	let problem: unknown;
 	for (const {hostname} of hosts) {
 		try {
@@ -106,7 +119,7 @@ async function upload(
 	}
 
 	// The message has not left yet: nobody has received anything
-	throw new Problem('not-told', {cause: problem});
+	throw toNetworkProblem(problem) ?? new Problem('not-told', {cause: problem});
 }
 
 /** Uploads a photo or a video, and makes the message that has its key. */
@@ -117,7 +130,12 @@ export async function makeMediaMessage(
 	const {data, width, height} = media;
 	const type = media.kind === 'photo' ? 'image' : 'video';
 	const locked = await lockMedia(data, type);
-	const {url, direct_path: directPath} = await upload(locked, type, servers);
+	const {url, direct_path: directPath} = await upload(
+		locked,
+		type,
+		servers,
+		getUploadTime(media),
+	);
 	const {mediaKey, fileSha256, fileEncSha256, sidecar} = locked;
 	const node = {
 		url,
@@ -171,14 +189,21 @@ export async function* downloadMedia(
 	try {
 		stream = await start();
 	} catch (error) {
-		if (!isExpired(error)) throw error;
+		if (!isExpired(error)) throw toNetworkProblem(error) ?? error;
 		try {
 			await askAgain();
 			stream = await start();
 		} catch (secondError) {
-			throw new Problem('media-gone', {cause: secondError});
+			throw (
+				toNetworkProblem(secondError) ??
+				new Problem('media-gone', {cause: secondError})
+			);
 		}
 	}
 
-	for await (const piece of stream) yield piece as Uint8Array;
+	try {
+		for await (const piece of stream) yield piece as Uint8Array;
+	} catch (error) {
+		throw toNetworkProblem(error) ?? error;
+	}
 }

@@ -240,6 +240,13 @@ export type OutgoingMedia =
 			readonly thumbnail?: Uint8Array;
 	  });
 
+/** For each millisecond: slower than this, the network is likely gone */
+const SLOWEST_BYTES = 100;
+const MAX_UPLOAD_MS = 10 * 60_000;
+/** How long a photo or a video can take to leave, depending on its size */
+export const getUploadTime = ({data}: OutgoingMedia): number =>
+	Math.min(10_000 + Math.ceil(data.length / SLOWEST_BYTES), MAX_UPLOAD_MS);
+
 /** What keeps this computer linked, as the process wrote it */
 export type SavedAccount = {
 	readonly credentials: string;

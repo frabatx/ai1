@@ -9,6 +9,7 @@ import path from 'node:path';
 import test from 'ava';
 import * as esbuild from 'esbuild';
 import {dataDir} from './_temporary-home.js';
+import {skipWaits} from './_whatsapp.js';
 import {FakeProcess, makeStarter, until} from './_whatsapp-process.js';
 
 const {startProcess, WorkerProcess} =
@@ -245,6 +246,22 @@ test('a process that crashes is told once, one that is stopped is not', t => {
 	stopped.worker.stop();
 	t.true(stopped.child.isKilled);
 	t.is(stopped.getGoneCount(), 0);
+});
+
+test.serial('without an answer nobody waits forever', async t => {
+	const {worker, child} = open();
+	child.say({type: 'ready'});
+	skipWaits(t);
+	await t.throwsAsync(worker.call('getMessage', 'a@lid', 'a@lid/A'), {
+		message: 'WhatsApp did not answer',
+	});
+	await t.throwsAsync(worker.call('sendText', 'a@lid', 'Hi'), {
+		message: 'It may have been sent',
+	});
+
+	const pieces = worker.download('one', new AbortController().signal);
+	await t.throwsAsync(pieces.next(), {message: 'WhatsApp did not answer'});
+	t.is(child.received.at(-1)!.type, 'stop');
 });
 
 test('the pieces of a file, its end, and changing idea', async t => {

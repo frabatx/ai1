@@ -6,10 +6,12 @@ import process from 'node:process';
 import {findAppFile} from '../../utils/app-files.js';
 import {WhatsAppError} from './problems.js';
 import {
+	getUploadTime,
 	parseAnswer,
 	parseWorkerMessage,
 	type AppMessage,
 	type MethodName,
+	type OutgoingMedia,
 	type ProblemCode,
 	type SavedAccount,
 	type WorkerMessage,
@@ -17,9 +19,10 @@ import {
 } from './protocol.js';
 
 const WORKER_NAME = 'connectors/whatsapp/worker/main';
-const ANSWER_TIMEOUT_MS = 90_000;
-/** A long video, on a slow network */
-const MEDIA_TIMEOUT_MS = 10 * 60_000;
+/** The process gives up before, and knows better how it went */
+const ANSWER_TIMEOUT_MS = 30_000;
+/** Between a piece of a file and the next one */
+const PIECE_TIMEOUT_MS = 30_000;
 const START_TIMEOUT_MS = 30_000;
 
 /** The code the process runs, which is all it can read */
@@ -149,14 +152,16 @@ export class WorkerProcess {
 		if (this.isOver) throw new WhatsAppError('not-connected');
 
 		const id = ++this.lastId;
+		// It asks where to upload, uploads and then sends
+		const extraTime =
+			method === 'sendMedia'
+				? ANSWER_TIMEOUT_MS + getUploadTime(values[1] as OutgoingMedia)
+				: 0;
 		const answer = new Promise<unknown>((resolve, reject) => {
-			const timer = setTimeout(
-				() => {
-					this.waiting.delete(id);
-					reject(this.getLoss(method));
-				},
-				method === 'sendMedia' ? MEDIA_TIMEOUT_MS : ANSWER_TIMEOUT_MS,
-			);
+			const timer = setTimeout(() => {
+				this.waiting.delete(id);
+				reject(this.getLoss(method));
+			}, ANSWER_TIMEOUT_MS + extraTime);
 			this.waiting.set(id, {method, resolve, reject, timer});
 		});
 		this.send({type: 'call', id, method, values});
@@ -195,14 +200,13 @@ export class WorkerProcess {
 					return;
 				} else {
 					// eslint-disable-next-line no-await-in-loop -- one piece after the other
-					await new Promise<void>(resolve => {
-						download.announce = resolve;
-					});
+					await this.waitForPiece(download);
 				}
 			}
 		} finally {
 			signal.removeEventListener('abort', stop);
 			this.downloads.delete(id);
+			if (!download.isOver) this.send({type: 'stop', id});
 		}
 	}
 
@@ -288,6 +292,19 @@ export class WorkerProcess {
 		download.isOver = true;
 		download.code = code;
 		download.announce();
+	}
+
+	/** @throws if nothing comes for too long */
+	private async waitForPiece(download: Download): Promise<void> {
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				reject(new WhatsAppError('not-told'));
+			}, PIECE_TIMEOUT_MS);
+			download.announce = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+		});
 	}
 
 	/** What to say of something nobody will answer to anymore. */

@@ -118,12 +118,17 @@ export type Origin = 'live' | 'queue' | 'history' | 'own';
 type Emit = (event: LiveEvent) => void;
 
 const SECOND = 1000;
+const SEPARATOR = '/';
 /** `setTimeout` cannot wait for longer */
 const MAX_WAIT_MS = 24 * 60 * 60_000;
 const FOREVER = Infinity;
 
 const toMs = (seconds: unknown): number =>
 	(toNumber(seconds as number) || 0) * SECOND;
+
+/** The id of a message has that of its chat before: together they have to fit */
+const isShortId = (id: string): boolean =>
+	isSafeId(id) && id.length < limits.id / 2;
 
 /** To find something in memory: only this process has to understand it. */
 export const makeRef = (chatId: string, id: string, part: FilePart): string =>
@@ -229,8 +234,28 @@ export class ChatStore {
 		return jids.includes(chat.address) ? chat.address : jids.at(-1)!;
 	}
 
+	/** @param id - as WhatsApp calls it */
 	public findMessage(chat: Chat, id: string): StoredMessage | undefined {
 		return chat.messages.find(message => message.id === id);
+	}
+
+	/**
+	 * How the screen calls a message. For WhatsApp the id is unique only in its
+	 * chat, and who writes chooses it: it could be the one of another chat.
+	 */
+	public toShownId(chat: Chat, id: string): string {
+		return `${chat.id}${SEPARATOR}${id}`;
+	}
+
+	/** @param shownId - as the screen calls it: of another chat it finds nothing */
+	public findShown(chat: Chat, shownId: string): StoredMessage | undefined {
+		// It can have been given before it was known who the chat is with
+		const prefix = [chat.id, ...this.people.getJids(chat.id)]
+			.map(jid => `${jid}${SEPARATOR}`)
+			.find(start => shownId.startsWith(start));
+		return prefix === undefined
+			? undefined
+			: this.findMessage(chat, shownId.slice(prefix.length));
 	}
 
 	public search(query: string): Chat[] {
@@ -255,7 +280,7 @@ export class ChatStore {
 		);
 		return {
 			...this.parse(chat, raw, content),
-			id,
+			id: this.toShownId(chat, id),
 			threadId: chat.id,
 			timestamp: new Date(time),
 			microseconds: order,
@@ -394,7 +419,12 @@ export class ChatStore {
 			this.emit({
 				type: 'live',
 				name: 'reaction',
-				value: {threadId: chat.id, messageId: stored.id, senderId, emoji},
+				value: {
+					threadId: chat.id,
+					messageId: this.toShownId(chat, stored.id),
+					senderId,
+					emoji,
+				},
 			});
 		} else {
 			this.tellChange(chat, stored);
@@ -760,7 +790,7 @@ export class ChatStore {
 		const {key} = raw;
 		const id = key.id ?? '';
 		const jid = this.getChatJid(key);
-		if (!isChatJid(jid) || !isSafeId(id) || !isSafeId(jid)) return undefined;
+		if (!isChatJid(jid) || !isShortId(id) || !isShortId(jid)) return undefined;
 
 		const fromMe = key.fromMe === true;
 		const senderId = this.getSender({...key, remoteJid: jid});
@@ -888,7 +918,7 @@ export class ChatStore {
 		raw: WAMessage,
 	): RepliedToMessage | undefined {
 		const {stanzaId, participant, quotedMessage} = getContextInfo(raw) ?? {};
-		if (!stanzaId || !isSafeId(stanzaId) || !quotedMessage) return undefined;
+		if (!stanzaId || !isShortId(stanzaId) || !quotedMessage) return undefined;
 
 		// Who answers sends its text too, and could change it
 		const known = this.findMessage(chat, stanzaId);
@@ -900,7 +930,7 @@ export class ChatStore {
 		const content = this.parse(chat, known?.raw ?? quoted);
 		if (!content || !isSafeId(userId)) return undefined;
 		return {
-			id: stanzaId,
+			id: this.toShownId(chat, stanzaId),
 			userId,
 			username: this.getName(userId),
 			text: getMessagePreviewText(content as Message).slice(0, limits.text),
@@ -965,7 +995,10 @@ export class ChatStore {
 		this.emit({
 			type: 'live',
 			name: 'removal',
-			value: {threadId: chat.id, messageIds: removed.map(({id}) => id)},
+			value: {
+				threadId: chat.id,
+				messageIds: removed.map(({id}) => this.toShownId(chat, id)),
+			},
 		});
 		if (this.told.has(chat.id)) {
 			this.told.set(chat.id, this.getSignature(this.describe(chat)));
@@ -986,7 +1019,10 @@ export class ChatStore {
 		this.emit({
 			type: 'live',
 			name: 'seen',
-			value: {threadId: chat.id, messageId: stored.id},
+			value: {
+				threadId: chat.id,
+				messageId: this.toShownId(chat, stored.id),
+			},
 		});
 	}
 

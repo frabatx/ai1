@@ -11,6 +11,7 @@ import {
 	bruno,
 	brunoHidden,
 	group,
+	inChat,
 	makeMessage,
 	makeSavedChat,
 	me,
@@ -188,7 +189,11 @@ test('who wrote in a group, and what it answers to', async t => {
 		messages.map(({username}) => username),
 		['Anna', 'Bruno'],
 	);
-	t.like(messages[1]!.repliedTo, {id: 'A', username: 'Anna', text: 'Dinner?'});
+	t.like(messages[1]!.repliedTo, {
+		id: inChat(group, 'A'),
+		username: 'Anna',
+		text: 'Dinner?',
+	});
 });
 
 test('only who wrote a message can correct it', async t => {
@@ -244,7 +249,7 @@ test('a message is taken back by who wrote it, or by who manages the group', asy
 	revoke('C', bruno);
 	t.deepEqual(
 		getLive('removal').map(({messageIds}) => messageIds),
-		[['A'], ['C']],
+		[[inChat(group, 'A')], [inChat(group, 'C')]],
 	);
 });
 
@@ -272,7 +277,7 @@ test('reactions: a new one is told, one that changes is told with its message', 
 
 	react('👍');
 	t.deepEqual(getLive('reaction'), [
-		{threadId: anna, messageId: 'A', senderId: anna, emoji: '👍'},
+		{threadId: anna, messageId: inChat(anna, 'A'), senderId: anna, emoji: '👍'},
 	]);
 	react('❤️');
 	t.deepEqual(getLive('change').at(-1)!.reactions, [
@@ -293,7 +298,9 @@ test('seen by the others: in a group only once all of them have', async t => {
 	getSocket().emit('messages.update', [
 		{key: own, update: {status: WAMessageStatus.READ}},
 	]);
-	t.deepEqual(getLive('seen'), [{threadId: anna, messageId: 'A'}]);
+	t.deepEqual(getLive('seen'), [
+		{threadId: anna, messageId: inChat(anna, 'A')},
+	]);
 
 	getSocket().emit('groups.update', [
 		{id: group, participants: [{id: anna}, {id: bruno}, {id: me}]},
@@ -309,7 +316,10 @@ test('seen by the others: in a group only once all of them have', async t => {
 	read(anna);
 	t.is(getLive('seen').length, 1);
 	read(bruno);
-	t.deepEqual(getLive('seen').at(-1), {threadId: group, messageId: 'G'});
+	t.deepEqual(getLive('seen').at(-1), {
+		threadId: group,
+		messageId: inChat(group, 'G'),
+	});
 });
 
 test('what is read on the phone is read here too', async t => {
@@ -362,7 +372,9 @@ test('messages that disappear do it here too', async t => {
 	await new Promise(resolve => {
 		setTimeout(resolve, 3200);
 	});
-	t.deepEqual(getLive('removal'), [{threadId: anna, messageIds: ['here']}]);
+	t.deepEqual(getLive('removal'), [
+		{threadId: anna, messageIds: [inChat(anna, 'here')]},
+	]);
 });
 
 test('on the disk: which chats and until when, never names or texts', async t => {
@@ -396,7 +408,7 @@ test('a chat found again has the same things to read', async t => {
 		makeMessage({id: 'A'}, 'Read', 1),
 		makeMessage({id: 'B', remoteJid: bruno}, 'To read', 2),
 	);
-	await first.engine.markAsSeen(anna, 'A');
+	await first.engine.markAsSeen(anna, inChat(anna, 'A'));
 	await first.engine.finish();
 	const {chats} = first.saved.findLast(change => change.chats !== undefined)!;
 
@@ -463,7 +475,8 @@ test('the names of a message cannot be anything', async t => {
 	const {engine, receive} = await openEngine();
 	receive(
 		makeMessage({id: 'bad id'}, 'No'),
-		makeMessage({id: 'x'.repeat(400)}, 'No'),
+		// Too long together with the one of its chat
+		makeMessage({id: 'x'.repeat(280)}, 'No'),
 		makeMessage({id: 'A', remoteJid: 'a\u001B[2J@s.whatsapp.net'}, 'No'),
 		makeMessage({id: 'OK'}, 'Yes'),
 	);
@@ -472,7 +485,40 @@ test('the names of a message cannot be anything', async t => {
 	const {messages} = await engine.getMessages(anna, {limit: 1});
 	t.deepEqual(
 		messages.map(({id}) => id),
-		['OK'],
+		[inChat(anna, 'OK')],
+	);
+});
+
+test('the same id in two chats is of two messages', async t => {
+	const {engine, receive, getSocket, getLive} = await openEngine();
+	receive(
+		makeMessage({id: 'SAME'}, 'From Anna', 1),
+		makeMessage({id: 'SAME', remoteJid: bruno}, 'From Bruno', 2),
+	);
+	const [first, second] = getLive('message');
+	t.not(first!.id, second!.id);
+	t.is(getText(await engine.getMessage(anna, first!.id)), 'From Anna');
+	t.is(getText(await engine.getMessage(bruno, second!.id)), 'From Bruno');
+
+	// Never in a chat something said in another one
+	t.is(await engine.getMessage(anna, second!.id), undefined);
+	t.is(await engine.getMessage(anna, 'SAME'), undefined);
+	await t.throwsAsync(engine.sendText(anna, 'Yes', second!.id), {
+		message: 'gone',
+	});
+	await t.throwsAsync(engine.unsend(anna, second!.id), {message: 'gone'});
+	t.is(getSocket().sent.length, 0);
+});
+
+test('an id given before knowing who someone is still works', async t => {
+	const {engine, receive, getSocket, getLive} = await openEngine();
+	receive(makeMessage({id: 'A'}, 'By number', 1));
+	const [message] = getLive('message');
+	getSocket().emit('lid-mapping.update', {lid: annaHidden, pn: anna});
+	t.is(getText(await engine.getMessage(annaHidden, message!.id)), 'By number');
+	t.is(
+		getText(await engine.getMessage(anna, inChat(annaHidden, 'A'))),
+		'By number',
 	);
 });
 

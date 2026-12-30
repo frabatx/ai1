@@ -38,10 +38,10 @@ import {
 	type WorkerMethods,
 } from './protocol.js';
 import {getRetryDelay} from './retry-delay.js';
-import {whatsapp, whatsappSettings} from './settings.js';
+import {whatsappSettings} from './settings.js';
 
 /** How long opening the app waits for the connection before going on */
-const OPEN_TIMEOUT_MS = 15_000;
+const OPEN_TIMEOUT_MS = 8000;
 /** A process that lasts less than this has failed again */
 const STABLE_AFTER_MS = 60_000;
 /** What the others see of a photo before they load it */
@@ -73,6 +73,8 @@ export class WhatsAppClient
 	private readonly account: WhatsAppAccount;
 	private status: ConnectionStatus = 'disconnected';
 	private end: EndCode | undefined;
+	/** The app has opened without it: what it shows is to be asked for again */
+	private isLate = false;
 	private isClosed = false;
 	private startedAt = 0;
 	private failures = 0;
@@ -98,15 +100,16 @@ export class WhatsAppClient
 		return 1;
 	}
 
-	public getService() {
-		return whatsapp;
-	}
-
 	public getUsername(): undefined {
 		return undefined;
 	}
 
-	/** @throws if nobody is linked, or can no longer be */
+	/**
+	 * Does not wait for the network for long, nor for the phone: with a slow one it
+	 * goes on later.
+	 *
+	 * @throws if nobody is linked, or can no longer be
+	 */
 	public async open({timeout = OPEN_TIMEOUT_MS} = {}): Promise<void> {
 		this.setStatus('connecting');
 		this.startedAt = Date.now();
@@ -114,11 +117,15 @@ export class WhatsAppClient
 			throw new Error('Nobody is logged in to WhatsApp');
 		}
 
-		// Without a network it goes on trying, while the other chats are open
 		await this.waitWhileConnecting(timeout);
 		if (this.end) {
 			await this.close();
 			throw new Error(endTexts[this.end]);
+		}
+
+		if (this.status !== 'connected') {
+			this.isLate = true;
+			this.setStatus('disconnected');
 		}
 	}
 
@@ -374,7 +381,10 @@ export class WhatsAppClient
 		this.restartTimer.unref();
 	}
 
-	private setStatus(status: ConnectionStatus, reason?: string): void {
+	private setStatus(newStatus: ConnectionStatus, reason?: string): void {
+		if (newStatus === 'connected') this.isLate = false;
+		const isStillOpening = this.isLate && newStatus === 'connecting';
+		const status = isStillOpening ? 'disconnected' : newStatus;
 		if (status === this.status && !reason) return;
 		this.status = status;
 		this.logger.info(`Connection: ${status}`);

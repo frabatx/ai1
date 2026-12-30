@@ -1,13 +1,15 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 
-import test, {type ExecutionContext} from 'ava';
+import test from 'ava';
 import {proto, type WAMessage} from 'baileys';
 import {
 	anna,
 	bruno,
+	inChat,
 	makeMessage,
 	makeSavedChat,
+	skipWaits,
 	openEngine,
 	settle,
 	start,
@@ -64,25 +66,15 @@ async function openWithPhone(count: number, seconds = 0) {
 	return {...opened, socket, messages, answer};
 }
 
+/** As WhatsApp calls them */
 const getIds = (messages: ReadonlyArray<{id: string}>) =>
-	messages.map(({id}) => id);
-
-/** Time goes by at once, for what waits for a phone that is off */
-function skipWaits(t: ExecutionContext): void {
-	const {setTimeout: original} = globalThis;
-	const quick = (work: () => void, ms = 0) =>
-		original(work, ms > 1000 ? 20 : ms);
-	Object.assign(globalThis, {setTimeout: quick});
-	t.teardown(() => {
-		Object.assign(globalThis, {setTimeout: original});
-	});
-}
+	messages.map(({id}) => id.split('/').at(-1));
 
 test.serial('the list asks once for the last message of each chat', async t => {
 	const {engine, socket, getLive} = await openWithPhone(3);
 	const page = {limit: 20, isNextPage: false};
 	const {threads} = await engine.getThreads('chats', page);
-	t.is(threads[0]!.lastMessage?.id, 'M2');
+	t.is(threads[0]!.lastMessage?.id, inChat(anna, 'M2'));
 	await engine.getThreads('chats', page);
 	t.deepEqual(socket.lastAsked, [['M2']]);
 	// It is not news: it was there before
@@ -106,7 +98,7 @@ test.serial('a chat asks the phone only for what is missing', async t => {
 		cursor: first.cursor,
 	});
 	t.is(socket.olderAsked.length, 1);
-	t.is(second.messages.at(-1)!.id, 'M99');
+	t.is(second.messages.at(-1)!.id, inChat(anna, 'M99'));
 
 	const all = await engine.getMessages(anna, {limit: 500});
 	t.is(all.messages.length, 120);
@@ -200,6 +192,44 @@ test.serial('without the phone, what is here is shown anyway', async t => {
 		engine.getMessages(anna, {limit: 20, cursor: page.cursor}),
 		{message: 'phone-silent'},
 	);
+});
+
+test.serial('a question that does not leave ends too', async t => {
+	skipWaits(t);
+	const {engine, socket} = await openWithPhone(4);
+	const never = async () => new Promise<never>(() => {});
+	socket.fetchMessageHistory = never;
+	socket.sendPeerDataOperationMessage = never;
+	const {threads} = await engine.getThreads('chats', {
+		limit: 20,
+		isNextPage: false,
+	});
+	t.is(threads.length, 1);
+	await t.throwsAsync(engine.getMessages(anna, {limit: 20}), {
+		message: 'not-told',
+	});
+});
+
+test.serial('a slow phone does not hold a page for long', async t => {
+	const {engine, socket, answer, receive} = await openWithPhone(4);
+	receive(makeMessage({id: 'NEW'}, 'Hi', 50));
+	const {now} = Date;
+	t.teardown(() => {
+		Date.now = now;
+	});
+	let late = 0;
+	Date.now = () => now() + late;
+	let count = 0;
+	socket.onOlderAsked = id => {
+		// One at a time, and each after a while
+		late += 9000;
+		count++;
+		answer(id, [makeMessage({id: `OLD${count}`}, 'Older', -count)]);
+	};
+
+	const page = await engine.getMessages(anna, {limit: 20});
+	t.deepEqual(getIds(page.messages), ['OLD2', 'OLD1', 'NEW']);
+	t.truthy(page.cursor);
 });
 
 test.serial('without a connection nothing is asked for', async t => {

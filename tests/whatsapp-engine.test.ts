@@ -9,6 +9,7 @@ import {
 	annaHidden,
 	bruno,
 	group,
+	inChat,
 	makeAccount,
 	makeBoom,
 	makeMessage,
@@ -16,6 +17,7 @@ import {
 	myHidden,
 	openEngine,
 	settle,
+	skipWaits,
 	toBytes,
 } from './_whatsapp.js';
 
@@ -47,7 +49,7 @@ test('opening the app and looking at the chats says nothing to the others', asyn
 	receive(makeMessage({id: 'A'}, 'Hi'));
 	const {threads} = await engine.getThreads('chats', page);
 	await engine.getMessages(threads[0]!.id, {limit: 1});
-	await engine.getMessage(anna, 'A');
+	await engine.getMessage(anna, inChat(anna, 'A'));
 	await engine.searchThreads('a');
 	t.deepEqual(getSocket().calls.sort(), [
 		'connect',
@@ -63,7 +65,7 @@ test('read is said once, only for what is to read until there', async t => {
 		makeMessage({id: 'B'}, 'Two', 2),
 		makeMessage({id: 'C'}, 'Three', 3),
 	);
-	await engine.markAsSeen(anna, 'B');
+	await engine.markAsSeen(anna, inChat(anna, 'B'));
 	t.deepEqual(
 		getSocket().read.map(({id}) => id),
 		['A', 'B'],
@@ -71,9 +73,9 @@ test('read is said once, only for what is to read until there', async t => {
 	const {threads} = await engine.getThreads('chats', page);
 	t.true(threads[0]!.unread);
 
-	await engine.markAsSeen(anna, 'B');
+	await engine.markAsSeen(anna, inChat(anna, 'B'));
 	t.is(getSocket().read.length, 2);
-	await engine.markAsSeen(anna, 'C');
+	await engine.markAsSeen(anna, inChat(anna, 'C'));
 	t.is(getSocket().read.at(-1)!.id, 'C');
 	const after = await engine.getThreads('chats', page);
 	t.false(after.threads[0]!.unread);
@@ -82,12 +84,12 @@ test('read is said once, only for what is to read until there', async t => {
 test('a chat put among those to read, and taken out of there', async t => {
 	const {engine, receive, getSocket} = await openEngine();
 	receive(makeMessage({id: 'A'}, 'One'));
-	await engine.markAsSeen(anna, 'A');
+	await engine.markAsSeen(anna, inChat(anna, 'A'));
 	await engine.markAsUnread(anna);
 	t.like(getSocket().changes[0], {jid: anna, change: {markRead: false}});
 	const {threads} = await engine.getThreads('chats', page);
 	t.true(threads[0]!.isMarkedUnread);
-	await engine.markAsSeen(anna, 'A');
+	await engine.markAsSeen(anna, inChat(anna, 'A'));
 	t.like(getSocket().changes[1], {change: {markRead: true}});
 	// The others already know that it was read
 	t.is(getSocket().read.length, 1);
@@ -99,10 +101,14 @@ test('a text goes to its chat, with what it answers to, and is there at once', a
 		makeMessage({id: 'A', remoteJid: annaHidden}, 'Question', 1),
 		makeMessage({id: 'B', remoteJid: bruno}, 'Other chat', 2),
 	);
-	const id = await engine.sendText(annaHidden, 'Answer', 'A');
+	const id = await engine.sendText(
+		annaHidden,
+		'Answer',
+		inChat(annaHidden, 'A'),
+	);
 	const [sent] = getSocket().sent;
 	t.is(sent!.to, annaHidden);
-	t.is(sent!.options.messageId, id);
+	t.is(inChat(annaHidden, sent!.options.messageId!), id);
 	t.true(sent!.options.awaitServerAck);
 	const text = sent!.message.extendedTextMessage;
 	t.is(text?.text, 'Answer');
@@ -115,7 +121,7 @@ test('a text goes to its chat, with what it answers to, and is there at once', a
 	t.deepEqual(
 		messages.map(message => [message.id, message.isOutgoing]),
 		[
-			['A', false],
+			[inChat(annaHidden, 'A'), false],
 			[id, true],
 		],
 	);
@@ -187,12 +193,37 @@ test('what may have been sent comes back when it turns out that it arrived', asy
 	socket.emit('messages.update', [
 		{key, update: {status: WAMessageStatus.DELIVERY_ACK}},
 	]);
-	t.like(getLive('message')[1], {id: key.id, isOutgoing: true});
+	t.like(getLive('message')[1], {
+		id: inChat(anna, key.id),
+		isOutgoing: true,
+	});
 	socket.emit('messages.update', [
 		{key, update: {status: WAMessageStatus.READ}},
 	]);
 	t.is(getLive('message').length, 2);
 });
+
+test.serial(
+	'a message that takes too long comes back if it leaves',
+	async t => {
+		const {engine, receive, getSocket, getLive} = await openEngine();
+		receive(makeMessage({id: 'A'}, 'Hi'));
+		const socket = getSocket();
+		let leave: (() => void) | undefined;
+		socket.relayMessage = async (_to, _message, {messageId = ''}) =>
+			new Promise(resolve => {
+				leave = () => {
+					resolve(messageId);
+				};
+			});
+		skipWaits(t);
+		await t.throwsAsync(engine.sendText(anna, 'Slow'), {message: 'uncertain'});
+		t.is(getLive('message').length, 1);
+		leave!();
+		await settle();
+		t.like(getLive('message')[1], {text: 'Slow', isOutgoing: true});
+	},
+);
 
 test.serial('a photo tried again is the same message', async t => {
 	const {engine, receive, getSocket} = await openEngine();
@@ -214,7 +245,10 @@ test.serial('a photo tried again is the same message', async t => {
 	});
 	socket.relayMessage = relay;
 	const id = await engine.sendMedia(anna, photo, 'keep');
-	t.deepEqual(ids, [id]);
+	t.deepEqual(
+		ids.map(sent => inChat(anna, sent!)),
+		[id],
+	);
 	t.is(asked.length, 2);
 	// Once it is there it does not leave again
 	t.is(await engine.sendMedia(anna, photo, 'keep'), id);
@@ -257,7 +291,7 @@ test.serial('a photo that was not uploaded was not sent', async t => {
 test('reactions and messages taken back name the right message', async t => {
 	const {engine, receive, getSocket, getLive} = await openEngine();
 	receive(makeMessage({id: 'A', remoteJid: group, participant: anna}, 'Hi'));
-	await engine.sendReaction(group, 'A', '👍');
+	await engine.sendReaction(group, inChat(group, 'A'), '👍');
 	t.like(getSocket().sent[0]!.message.reactionMessage, {
 		text: '👍',
 		key: {remoteJid: group, id: 'A', participant: anna, fromMe: false},
@@ -270,7 +304,7 @@ test('reactions and messages taken back name the right message', async t => {
 	t.is(options.additionalAttributes?.['edit'], '7');
 	t.like(message.protocolMessage, {
 		type: proto.Message.ProtocolMessage.Type.REVOKE,
-		key: {id, fromMe: true, remoteJid: group},
+		key: {id: getSocket().sent[1]!.options.messageId, remoteJid: group},
 	});
 	t.deepEqual(getLive('removal'), [{threadId: group, messageIds: [id]}]);
 });
@@ -288,9 +322,9 @@ test('view once is said to be opened only when asked, and does not open again', 
 		),
 	);
 	t.is(getSocket().receipts.length, 0);
-	await engine.markAsOpened(anna, 'A');
+	await engine.markAsOpened(anna, inChat(anna, 'A'));
 	t.like(getSocket().receipts[0], {type: 'played'});
-	const message = await engine.getMessage(anna, 'A');
+	const message = await engine.getMessage(anna, inChat(anna, 'A'));
 	t.like(message, {isOver: true, openCount: 1, media: undefined});
 });
 

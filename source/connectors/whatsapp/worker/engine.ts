@@ -37,7 +37,7 @@ import {getLatestVersion, openSocket, type Socket} from './library.js';
 import {downloadMedia, makeMediaMessage} from './media.js';
 import {getDownloadable, getStill} from './message-parser.js';
 import {People} from './people.js';
-import {getStatusCode, Problem} from './problem.js';
+import {getStatusCode, inTime, Problem} from './problem.js';
 
 /** What it says without being asked */
 export type EngineNews = Extract<
@@ -64,6 +64,8 @@ const FIRST_CHATS_TIMEOUT_MS = 60_000;
 /** And how long after the first ones, if it does not say it is over */
 const LAST_CHATS_TIMEOUT_MS = 15_000;
 const UPLOAD_AGAIN_TIMEOUT_MS = 20_000;
+/** Then it may have been sent: before the app stops waiting for an answer */
+const SEND_TIMEOUT_MS = 25_000;
 /** For what was said last to leave, also when the network is gone */
 const CLOSE_TIMEOUT_MS = 1000;
 /** A connection that lasts less than this has failed again */
@@ -260,7 +262,7 @@ export class Engine implements WorkerMethods {
 
 	public async getMessage(threadId: string, messageId: string) {
 		const chat = this.getChat(threadId);
-		const stored = this.store.findMessage(chat, messageId);
+		const stored = this.store.findShown(chat, messageId);
 		return stored && this.store.toMessage(chat, stored);
 	}
 
@@ -279,7 +281,8 @@ export class Engine implements WorkerMethods {
 		const [chatId, id, part] = readRef(ref) ?? [];
 		if (!chatId || !id) throw new Problem('gone');
 
-		const {raw} = this.getStored(this.getChat(chatId), id);
+		const {raw} = this.store.findMessage(this.getChat(chatId), id) ?? {};
+		if (!raw) throw new Problem('gone');
 		const still = part === 'still' ? getStill(raw) : undefined;
 		if (still) {
 			yield still;
@@ -321,7 +324,7 @@ export class Engine implements WorkerMethods {
 			.update(`${media.sendingId}|${chat.id}`)
 			.digest('hex');
 		const id = `3EB0${hash.slice(0, 18).toUpperCase()}`;
-		if (this.store.findMessage(chat, id)) return id;
+		if (this.store.findMessage(chat, id)) return this.store.toShownId(chat, id);
 
 		this.checkConnection();
 		const servers = await this.getMediaServers();
@@ -393,7 +396,7 @@ export class Engine implements WorkerMethods {
 	}
 
 	private getStored(chat: Chat, messageId: string): StoredMessage {
-		const stored = this.store.findMessage(chat, messageId);
+		const stored = this.store.findShown(chat, messageId);
 		if (!stored) throw new Problem('gone');
 		return stored;
 	}
@@ -460,18 +463,26 @@ export class Engine implements WorkerMethods {
 				quoted: quoted && {...quoted.raw, key: this.toKey(chat, quoted)},
 			},
 		);
+		const sending = this.relay(chat, id, message.message!);
 		try {
-			await this.relay(chat, id, message.message!);
+			await inTime(sending, SEND_TIMEOUT_MS, 'uncertain');
 		} catch (error) {
 			if (error instanceof Problem && error.code === 'uncertain') {
 				this.unsure.set(id, message);
+				// It may just be slow
+				sending.then(
+					() => {
+						this.confirmSent(message.key);
+					},
+					() => undefined,
+				);
 			}
 
 			throw error;
 		}
 
 		this.addOwn(message);
-		return id;
+		return this.store.toShownId(chat, id);
 	}
 
 	private addOwn(message: WAMessage): void {

@@ -2,7 +2,7 @@ import {proto, toNumber, type WAMessage, type WAMessageKey} from 'baileys';
 import {remember} from '../../../utils/remember.js';
 import type {ProblemCode} from '../protocol.js';
 import type {Anchor, Chat, ChatStore, StoredMessage} from './chat-store.js';
-import {Problem} from './problem.js';
+import {inTime, Problem} from './problem.js';
 import type {Maybe} from './maybe.js';
 
 /** What the phone can be asked for: only there the old messages still are */
@@ -35,6 +35,10 @@ const LAST_TIMEOUT_MS = 2000;
 /** Once it did not answer it is likely off: the others do not wait as much */
 const SILENT_TIMEOUT_MS = 3000;
 const SILENCE_MS = 60_000;
+/** For a question to leave, with a slow network */
+const ASK_TIMEOUT_MS = 4000;
+/** For all the requests of a page: the app does not wait for much longer */
+const WHOLE_PAGE_TIMEOUT_MS = 18_000;
 
 const {EndOfHistoryTransferType: End} = proto.Conversation;
 const nothingElse = new Set<unknown>([
@@ -113,13 +117,17 @@ export class History {
 		{limit, cursor}: {readonly limit: number; readonly cursor?: string},
 	): Promise<{messages: StoredMessage[]; cursor: string | undefined}> {
 		let problem: ProblemCode | undefined;
+		const end = Date.now() + WHOLE_PAGE_TIMEOUT_MS;
 		for (let request = 0; request < MAX_REQUESTS_PER_PAGE; request++) {
 			// Again each time: it can become another one while it waits
 			const chat = this.getChat(chatId);
 			const isEnough = this.getBefore(chat, cursor).length >= limit;
 			if (isEnough || chat.isWhole || problem !== undefined) break;
+			const timeout = Math.min(this.getTimeout(), end - Date.now());
+			// What there is can be shown, and the rest with the next page
+			if (timeout <= 0) break;
 			// eslint-disable-next-line no-await-in-loop -- each starts where the last one got to
-			problem = await this.loadOlder(chat);
+			problem = await this.loadOlder(chat, timeout);
 		}
 
 		const chat = this.getChat(chatId);
@@ -172,7 +180,10 @@ export class History {
 	}
 
 	/** @returns what went wrong */
-	private async loadOlder(chat: Chat): Promise<ProblemCode | undefined> {
+	private async loadOlder(
+		chat: Chat,
+		timeout: number,
+	): Promise<ProblemCode | undefined> {
 		const before = this.getOldest(chat);
 		if (!before) {
 			// Nothing was ever written there
@@ -185,14 +196,18 @@ export class History {
 		const isUnknown = chat.messages.length === 0;
 		try {
 			if (isUnknown) await this.askLast([chat]);
-			const id = await this.phone.askOlder(
-				this.toKey(chat, before),
-				before.time,
-				MESSAGES_PER_REQUEST,
+			const id = await inTime(
+				this.phone.askOlder(
+					this.toKey(chat, before),
+					before.time,
+					MESSAGES_PER_REQUEST,
+				),
+				ASK_TIMEOUT_MS,
+				'not-told',
 			);
 			const hasCome = await this.waitFor(
 				() => this.answers.has(id) || this.getOldest(chat)?.id !== before.id,
-				this.getTimeout(),
+				timeout,
 			);
 			if (!hasCome) {
 				this.silentUntil = Date.now() + SILENCE_MS;
@@ -209,6 +224,8 @@ export class History {
 			if (!hasLast) this.late.add(chat.id);
 			return undefined;
 		} catch {
+			// It can still leave, and be answered later
+			this.late.add(chat.id);
 			return this.phone.isConnected() ? 'not-told' : 'not-connected';
 		}
 	}
@@ -235,9 +252,8 @@ export class History {
 	private async askLast(chats: readonly Chat[]): Promise<boolean> {
 		for (const {id} of chats) this.asked.add(id);
 		try {
-			await this.phone.askAgain(
-				chats.map(chat => this.toKey(chat, chat.last!)),
-			);
+			const keys = chats.map(chat => this.toKey(chat, chat.last!));
+			await inTime(this.phone.askAgain(keys), ASK_TIMEOUT_MS, 'not-told');
 			return true;
 		} catch {
 			// The next time the list is looked at
