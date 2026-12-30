@@ -64,11 +64,11 @@ const interleave = <Item>(lists: readonly Item[][]): Item[] =>
 // eslint-disable-next-line unicorn/prefer-event-target -- events with a type
 export class Hub extends EventEmitter<HubEvents> {
 	public readonly services: readonly ServiceInfo[];
-	public readonly folders: readonly ServiceFolder[];
 	/** With more than one, the screen says which is which */
 	public readonly hasMany: boolean;
 	public readonly closed: readonly ClosedService[];
 	private readonly members: readonly Member[];
+	private currentFolders: readonly ServiceFolder[] = [];
 
 	constructor(
 		members: readonly Member[],
@@ -79,14 +79,13 @@ export class Hub extends EventEmitter<HubEvents> {
 		this.closed = closed;
 		this.services = members.map(({info}) => info);
 		this.hasMany = members.length > 1;
-		this.folders = members.flatMap(({info, connector}) =>
-			connector.folders.map(folder => ({
-				...folder,
-				id: `${info.id}:${folder.id}`,
-				service: info,
-			})),
-		);
+		this.readFolders();
 		for (const member of members) this.listen(member);
+	}
+
+	/** They can change: `folders` is emitted when they do. */
+	public get folders(): readonly ServiceFolder[] {
+		return this.currentFolders;
 	}
 
 	/** Says which service something is about, unless there is only one. */
@@ -359,6 +358,16 @@ export class Hub extends EventEmitter<HubEvents> {
 		};
 	}
 
+	private readFolders(): void {
+		this.currentFolders = this.members.flatMap(({info, connector}) =>
+			connector.folders.map(folder => ({
+				...folder,
+				id: getPrefix(info).add(folder.id),
+				service: info,
+			})),
+		);
+	}
+
 	private listen({info, connector}: Member): void {
 		const {add} = getPrefix(info);
 		connector.on('status', (...values) => {
@@ -400,6 +409,10 @@ export class Hub extends EventEmitter<HubEvents> {
 		});
 		connector.on('incomplete', threadId => {
 			this.emit('incomplete', add(threadId));
+		});
+		connector.on('folders', () => {
+			this.readFolders();
+			this.emit('folders');
 		});
 	}
 }

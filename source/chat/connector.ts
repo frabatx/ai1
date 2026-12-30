@@ -59,6 +59,9 @@ export type ConnectorEvents = {
 	thread: [thread: Thread];
 	/** A chat has something that did not come whole: it has to be asked for */
 	incomplete: [threadId: string];
+	/** The folders are no longer the same */
+	// eslint-disable-next-line @typescript-eslint/no-restricted-types -- it says no more
+	folders: [];
 };
 
 type AllOf<Union> = (
@@ -102,7 +105,7 @@ export type PageOptions = {
 export type Connector = {
 	readonly on: Listen;
 	readonly off: Listen;
-	/** The first one is shown at the beginning */
+	/** The first one is always there: the others can come later */
 	readonly folders: readonly Folder[];
 	/** What can be changed only for this service */
 	readonly settings: readonly AppSetting[];
@@ -151,7 +154,7 @@ export type Connector = {
 		messageId: string,
 	) => Promise<Message | undefined>;
 	readonly getPost: (id: string) => Promise<Post | undefined>;
-	/** Tells the sender that view-once media was opened */
+	/** Tells who sent it that view-once media was opened, or a voice heard */
 	readonly markAsOpened: (
 		threadId: string,
 		messageId: string,

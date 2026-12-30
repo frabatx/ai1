@@ -171,3 +171,25 @@ test('an accepted request only leaves the requests of its service', async t => {
 	await waitFor(/2 Red .*\[Requests 1]/);
 	t.deepEqual(two.red.names(), []);
 });
+
+test('folders that come later take their place, wherever the user is', async t => {
+	const two = makeTwo();
+	const [primary, ...others] = two.red.folders;
+	two.red.folders = [primary!];
+	const {waitFor, press, getFrame} = await openTwo(t, two);
+	await waitFor('hello from alice');
+	await press('2');
+	await waitFor(/\[2 Red 3]/);
+	two.red.changeFolders([primary!, ...others]);
+	await waitFor(/2 Red \[Primary 3] General \?/);
+	t.is(two.red.listRequests, 1);
+
+	// One that goes away while it is on screen
+	await press(TAB);
+	await waitFor(/\[General]/);
+	two.red.changeFolders([primary!]);
+	await waitFor(/^\[1 All 6]/);
+	t.true(getFrame().includes('RE alice'));
+	t.is(two.red.listRequests, 2);
+	t.is(two.blue.listRequests, 1);
+});

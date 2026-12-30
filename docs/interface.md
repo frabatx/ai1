@@ -115,6 +115,7 @@ A big photo takes a second or two to prepare, so it is done on a thread of its o
 - The wave comes with the message; without it the bars are all the same and still show how much was heard.
 - The position is what ffmpeg says it has played, five times per second. The screen is drawn again only when the time or the wave change, and React updates only the row and that message: `useVoicePlayback` lets each component choose what it wants to know.
 - Pausing, skipping and changing the speed start ffmpeg again from the same point. The sound stays in memory until another voice message plays or the row is closed, so it is downloaded only once.
+- If whoever sent it can see that it was heard (`isUnheard`), they are told when the sound starts, once.
 - At the end, or skipping past it, the next message of the chat starts if it is a voice message of the same person. With a text or someone else in between it stops. `useVoicePlayer` keeps the messages of the chat it is in after it is left, so what arrives there later, or is taken back, counts only once the chat is opened again.
 
 ### Requests and view-once media

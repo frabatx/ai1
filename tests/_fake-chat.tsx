@@ -11,6 +11,7 @@ import type {
 	ConnectionStatus,
 	Connector,
 	ConnectorEvents,
+	Folder,
 	ServiceInfo,
 } from '../source/chat/connector.js';
 import type {
@@ -146,7 +147,7 @@ export class FakeConnector
 	extends EventEmitter<ConnectorEvents>
 	implements Connector
 {
-	readonly folders = [
+	folders: readonly Folder[] = [
 		{id: 'primary', label: 'Primary'},
 		{id: 'general', label: 'General'},
 		{id: 'requests', label: 'Requests', isRequests: true},
@@ -185,6 +186,11 @@ export class FakeConnector
 	sounds: Sound[] = [];
 	/** The page before the one that opens */
 	older: Message[] = [];
+
+	changeFolders(folders: readonly Folder[]) {
+		this.folders = folders;
+		this.emit('folders');
+	}
 
 	/** A message that arrives while the app is open */
 	receive(message: Message) {
@@ -447,7 +453,11 @@ export const makeConnector = () => {
 };
 
 /** Eight seconds, louder and louder */
-export const makeVoice = (threadId: string, name = 'voice'): Message => {
+export const makeVoice = (
+	threadId: string,
+	name = 'voice',
+	isUnheard?: boolean,
+): Message => {
 	const {id, timestamp, userId, username} = makeMessage(threadId, name);
 	return {
 		id,
@@ -459,6 +469,7 @@ export const makeVoice = (threadId: string, name = 'voice'): Message => {
 		itemType: 'voice',
 		file: {ref: `${name}.m4a`},
 		durationMs: 8000,
+		isUnheard,
 		waveform: Array.from({length: 80}, (_, index) => index / 80),
 	};
 };
