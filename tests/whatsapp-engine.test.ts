@@ -22,6 +22,7 @@ import {
 	skipWaits,
 	toBytes,
 	start,
+	mineIn,
 } from './_whatsapp.js';
 
 const page = {limit: 50, isNextPage: false};
@@ -110,7 +111,7 @@ test('a text goes to its chat, with what it answers to, and is there at once', a
 	});
 	const [sent] = getSocket().sent;
 	t.is(sent!.to, annaHidden);
-	t.is(inChat(annaHidden, sent!.options.messageId!), id);
+	t.is(mineIn(annaHidden, sent!.options.messageId!), id);
 	t.true(sent!.options.awaitServerAck);
 	const text = sent!.message.extendedTextMessage;
 	t.is(text?.text, 'Answer');
@@ -160,10 +161,10 @@ test('a refusal is a refusal, and all the rest may have been sent', async t => {
 		[makeBoom(500), 'uncertain'],
 		[new Error('Something else'), 'uncertain'],
 	];
-	for (const [error, code] of cases) {
+	for (const [index, [error, code]] of cases.entries()) {
 		socket.sendError = error;
 		// eslint-disable-next-line no-await-in-loop -- one after the other
-		await t.throwsAsync(engine.sendText(anna, 'Hi', {sendingId: '1'}), {
+		await t.throwsAsync(engine.sendText(anna, 'Hi', {sendingId: `${index}`}), {
 			message: code,
 		});
 	}
@@ -173,7 +174,7 @@ test('a refusal is a refusal, and all the rest may have been sent', async t => {
 
 	socket.emit('connection.update', {connection: 'close'});
 	socket.sendError = undefined;
-	await t.throwsAsync(engine.sendText(anna, 'Hi', {sendingId: '1'}), {
+	await t.throwsAsync(engine.sendText(anna, 'Hi', {sendingId: 'new'}), {
 		message: 'not-connected',
 	});
 	t.is(socket.sent.length, 0);
@@ -205,7 +206,7 @@ test('what may have been sent comes back when it turns out that it arrived', asy
 		{key, update: {status: WAMessageStatus.DELIVERY_ACK}},
 	]);
 	t.like(getLive('message')[1], {
-		id: inChat(anna, key.id),
+		id: mineIn(anna, key.id),
 		isOutgoing: true,
 	});
 	socket.emit('messages.update', [
@@ -259,7 +260,7 @@ test.serial('a photo tried again is the same message', async t => {
 	socket.relayMessage = relay;
 	const id = await engine.sendMedia(anna, photo, 'keep');
 	t.deepEqual(
-		ids.map(sent => inChat(anna, sent!)),
+		ids.map(sent => mineIn(anna, sent!)),
 		[id],
 	);
 	t.is(asked.length, 2);

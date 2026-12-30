@@ -1,7 +1,9 @@
 import {proto, toNumber, type WAMessage, type WAMessageKey} from 'baileys';
 import {remember} from '../../../utils/remember.js';
 import type {ProblemCode} from '../protocol.js';
-import type {Anchor, Chat, ChatStore, StoredMessage} from './chat-store.js';
+import type {Chat, ChatStore, StoredMessage} from './chat-store.js';
+import {splitName, toName} from './message-key.js';
+import type {Anchor} from './saved-chats.js';
 import {inTime, Problem} from './problem.js';
 import type {Maybe} from './maybe.js';
 
@@ -46,16 +48,18 @@ const ASK_TIMEOUT_MS = 4000;
 /** For all the requests of a page: the app does not wait for much longer */
 const WHOLE_PAGE_TIMEOUT_MS = 18_000;
 
+/** Instead of a chat, for an answer that has nowhere to go */
+const NOBODY = '';
+
 const {EndOfHistoryTransferType: End} = proto.Conversation;
 const nothingElse = new Set<unknown>([
 	End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
 	End.COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS,
 ]);
 
-const SEPARATOR = '/';
 /** Where the older messages start: also when, for when it is no longer here */
-const makeCursor = ({time, id}: StoredMessage): string =>
-	[time, id].join(SEPARATOR);
+const makeCursor = (stored: StoredMessage): string =>
+	`${stored.time}${toName(stored)}`;
 
 const toAnchor = ({key, messageTimestamp}: WAMessage): Anchor => ({
 	id: key.id ?? '',
@@ -162,10 +166,17 @@ export class History {
 		}
 
 		const chatId = this.questions.get(id ?? '');
-		this.add(
-			messages,
-			chatId === undefined ? chatId : this.store.lookUp(chatId),
-		);
+		const chat = chatId === undefined ? undefined : this.store.lookUp(chatId);
+		// Emptied or deleted in the meantime: these were there before
+		const isLost = chatId !== undefined && !chat;
+		this.add(isLost ? [] : messages, chat);
+	}
+
+	/** What was asked for a chat does not go there anymore. */
+	public cancel(chat: Chat): void {
+		for (const [id, chatId] of this.questions) {
+			if (this.store.lookUp(chatId) === chat) this.questions.set(id, NOBODY);
+		}
 	}
 
 	/** Messages that were known only by their id. */
@@ -191,15 +202,12 @@ export class History {
 
 	private getBefore({messages}: Chat, cursor?: string): StoredMessage[] {
 		if (cursor === undefined) return messages;
-		// The id can have anything in it, also what separates them
-		const end = cursor.indexOf(SEPARATOR);
-		const time = Number(cursor.slice(0, end));
-		const id = cursor.slice(end + 1);
-		const index = messages.findIndex(message => message.id === id);
+		const [time, name] = splitName(cursor);
+		const index = messages.findIndex(message => toName(message) === name);
 		// It can have been deleted, or be from before the process started again:
 		// better one that is already shown than one that is skipped
 		return index === -1
-			? messages.filter(message => message.time <= time)
+			? messages.filter(message => message.time <= Number(time))
 			: messages.slice(0, index);
 	}
 

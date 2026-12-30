@@ -71,8 +71,10 @@ type Sent = {
 	};
 };
 
-/** How the screen calls a message: alone, the id could be of two chats */
+/** How the screen calls what others sent: the id alone could be of two chats */
 export const inChat = (chatId: string, id: string) => `${chatId}/${id}`;
+/** And what was sent from this account */
+export const mineIn = (chatId: string, id: string) => `${chatId}|${id}`;
 
 /** What the library does, without a network: the tests say what happens. */
 export class FakeSocket {

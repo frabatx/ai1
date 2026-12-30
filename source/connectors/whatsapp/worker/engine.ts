@@ -24,17 +24,13 @@ import type {
 	WorkerMethods,
 } from '../protocol.js';
 import {getRetryDelay} from '../retry-delay.js';
-import {
-	ChatStore,
-	readRef,
-	type Chat,
-	type StoredMessage,
-} from './chat-store.js';
+import {ChatStore, type Chat, type StoredMessage} from './chat-store.js';
 import {History} from './history.js';
 import {isHiddenJid, isPhoneJid} from './jid.js';
 import {Keys} from './keys.js';
 import {getLatestVersion, openSocket, type Socket} from './library.js';
 import {downloadMedia, makeMediaMessage} from './media.js';
+import {readRef} from './message-key.js';
 import {getDownloadable, getStill} from './message-parser.js';
 import {Outbox, type Sending} from './outbox.js';
 import {People} from './people.js';
@@ -125,6 +121,12 @@ function makeMessageId(sendingId: string): string {
 	return `3EB0${hash.slice(0, 18).toUpperCase()}`;
 }
 
+/** What leaves, once it is ready */
+type Outgoing = {
+	readonly content: proto.IMessage;
+	readonly quoted?: StoredMessage;
+};
+
 const wait = async (ms: number) =>
 	new Promise<void>(resolve => {
 		setTimeout(resolve, ms).unref();
@@ -191,10 +193,11 @@ export class Engine implements WorkerMethods {
 				tell({type: 'live', name: 'incomplete', value: chatId});
 			},
 		);
-		this.outbox = new Outbox((first, second) => {
-			const chat = this.store.lookUp(first.id);
-			return chat !== undefined && chat === this.store.lookUp(second.id);
-		});
+		const findId = ({id}: Chat) => this.people.findId(id) ?? id;
+		this.outbox = new Outbox(
+			// Also once it is no longer there
+			(first, second) => findId(first) === findId(second),
+		);
 		this.store.restore(account?.chats ?? '');
 		// What the library found out last may not be with the chats
 		this.keys.tellLinks();
@@ -340,10 +343,10 @@ export class Engine implements WorkerMethods {
 
 	/** The pieces of a photo, a video or a file, as they come. */
 	public async *download(ref: string): AsyncGenerator<Uint8Array> {
-		const [chatId, id, part] = readRef(ref) ?? [];
-		if (!chatId || !id) throw new Problem('gone');
+		const [chatId, name, part] = readRef(ref) ?? [];
+		if (!chatId || !name) throw new Problem('gone');
 
-		const stored = this.store.findMessage(this.getChat(chatId), id);
+		const stored = this.store.findNamed(this.getChat(chatId), name);
 		if (!stored) throw new Problem('gone');
 		const {raw, content} = stored;
 		const canOpen = content.itemType === 'view_once' && content.media;
@@ -375,13 +378,13 @@ export class Engine implements WorkerMethods {
 		text: string,
 		{sendingId, replyToId}: {sendingId: string; replyToId?: string},
 	): Promise<string> {
-		const chat = this.getChat(threadId);
-		const id = makeMessageId(sendingId);
-		if (this.store.findMessage(chat, id)) return this.store.toShownId(chat, id);
-
-		const quoted =
-			replyToId === undefined ? undefined : this.getStored(chat, replyToId);
-		return this.send(chat, id, {text}, quoted);
+		return this.sendOnce(threadId, sendingId, async () => ({
+			content: {extendedTextMessage: {text}},
+			quoted:
+				replyToId === undefined
+					? undefined
+					: this.getStored(this.getChat(threadId), replyToId),
+		}));
 	}
 
 	public async sendMedia(
@@ -389,17 +392,12 @@ export class Engine implements WorkerMethods {
 		media: OutgoingMedia,
 		view: MediaView,
 	): Promise<string> {
-		const chat = this.getChat(threadId);
-		const id = makeMessageId(media.sendingId);
-		if (this.store.findMessage(chat, id)) return this.store.toShownId(chat, id);
-
-		this.checkConnection();
-		const servers = await this.getMediaServers();
-		const content = await makeMediaMessage(media, {
-			isOnce: view === 'once',
-			servers,
+		return this.sendOnce(threadId, media.sendingId, async () => {
+			this.checkConnection();
+			const servers = await this.getMediaServers();
+			const isOnce = view === 'once';
+			return {content: await makeMediaMessage(media, {isOnce, servers})};
 		});
-		return this.send(chat, id, content);
 	}
 
 	public async sendReaction(
@@ -539,33 +537,58 @@ export class Engine implements WorkerMethods {
 		}
 	}
 
+	/**
+	 * Sends something, unless it is already there from the time before.
+	 *
+	 * @param prepare - what has to be done before it leaves
+	 * @returns how the screen calls it
+	 */
+	private async sendOnce(
+		threadId: string,
+		sendingId: string,
+		prepare: () => Promise<Outgoing>,
+	): Promise<string> {
+		const key = {id: makeMessageId(sendingId), fromMe: true};
+		const chat = this.getChat(threadId);
+		const isThere = () =>
+			this.store.findMessage(this.getChat(threadId), key) !== undefined;
+		try {
+			const outgoing = isThere() ? undefined : await prepare();
+			// It can turn out to be there while it gets ready
+			if (outgoing && !isThere()) {
+				await this.send(this.getChat(threadId), key.id, outgoing);
+			}
+		} catch (error) {
+			// What goes wrong now says nothing of the time before
+			if (!this.outbox.get(chat, key.id)?.isUncertain) throw error;
+			throw new Problem('uncertain', {cause: error});
+		}
+
+		return this.store.toShownId(this.getChat(threadId), key);
+	}
+
 	private async send(
 		chat: Chat,
 		id: string,
-		content: proto.IMessage | {readonly text: string},
-		quoted?: StoredMessage,
-	): Promise<string> {
+		{content, quoted}: Outgoing,
+	): Promise<void> {
 		const address = this.getRecipient(chat);
 		const {me} = this.keys.state.creds;
 		// Who is called by the hidden number has to find mine too in an answer
 		const isHidden =
 			isHiddenJid(address) || quoted?.raw.key.participant?.endsWith('@lid');
-		const message = generateWAMessageFromContent(
-			address,
-			'text' in content ? {extendedTextMessage: content} : content,
-			{
-				messageId: id,
-				userJid: (isHidden ? me?.lid : undefined) ?? me?.id ?? '',
-				// Never before what it answers to, whatever this clock says
-				timestamp: new Date(Math.max(Date.now(), chat.last?.time ?? 0)),
-				ephemeralExpiration: chat.timer?.[0],
-				quoted: quoted && {
-					...quoted.raw,
-					key: this.toKey(chat, quoted),
-					message: getQuotable(quoted.raw),
-				},
+		const message = generateWAMessageFromContent(address, content, {
+			messageId: id,
+			userJid: (isHidden ? me?.lid : undefined) ?? me?.id ?? '',
+			// Never before what it answers to, whatever this clock says
+			timestamp: new Date(Math.max(Date.now(), chat.last?.time ?? 0)),
+			ephemeralExpiration: chat.timer?.[0],
+			quoted: quoted && {
+				...quoted.raw,
+				key: this.toKey(chat, quoted),
+				message: getQuotable(quoted.raw),
 			},
-		);
+		});
 		const sending = this.outbox.add(chat, message);
 		const wasUncertain = sending.isUncertain;
 		sending.isUncertain = false;
@@ -593,7 +616,6 @@ export class Engine implements WorkerMethods {
 
 		this.outbox.delete(sending);
 		this.store.tell(this.store.addMessages([message], 'own', chat));
-		return this.store.toShownId(this.getChat(chat.id), id);
 	}
 
 	/** Over once the servers of WhatsApp have it. */
@@ -644,14 +666,13 @@ export class Engine implements WorkerMethods {
 
 	/** For who could not open a message, and asks for it once more. */
 	private findSent(key: WAMessageKey): proto.IMessage | undefined {
-		const id = key.id ?? '';
 		const chat = this.store.findByJid(key.remoteJid);
 		if (!chat) return undefined;
-		const raw =
-			this.store.findMessage(chat, id)?.raw ??
-			this.outbox.get(chat, id)?.message;
-		const isSame = raw?.key.fromMe === (key.fromMe === true);
-		return isSame ? (raw?.message ?? undefined) : undefined;
+		const stored = this.store.findMessage(chat, key);
+		const sending = key.fromMe
+			? this.outbox.get(chat, key.id ?? '')
+			: undefined;
+		return (stored?.raw ?? sending?.message)?.message ?? undefined;
 	}
 
 	/** @returns after how long, or `false` for never again */
@@ -792,7 +813,7 @@ export class Engine implements WorkerMethods {
 		});
 		events.on('messages.delete', deleted => {
 			if ('keys' in deleted) this.store.forget(deleted.keys);
-			else if (!this.isCatchingUp) this.store.empty(deleted.jid);
+			else if (!this.isCatchingUp) this.empty(deleted.jid);
 		});
 		this.listenToChats(events);
 	}
@@ -834,6 +855,14 @@ export class Engine implements WorkerMethods {
 		events.on('group-participants.update', ({id, participants, action}) => {
 			this.store.updateMembers(id, participants, action);
 		});
+	}
+
+	/** The user emptied a chat on the phone. */
+	private empty(jid: string): void {
+		const chat = this.store.findByJid(jid);
+		if (!chat) return;
+		this.history.cancel(chat);
+		this.store.empty(chat);
 	}
 
 	private learn(contacts: BaileysEventMap['contacts.update']): void {

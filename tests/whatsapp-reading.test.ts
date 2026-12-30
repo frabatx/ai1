@@ -15,6 +15,7 @@ import {
 	openEngine,
 	skipWaits,
 	start,
+	mineIn,
 } from './_whatsapp.js';
 
 const page = {limit: 20, isNextPage: false};
@@ -340,11 +341,11 @@ test('the last message seen by the others is told, also in the same second', asy
 	};
 
 	see('A');
-	t.deepEqual(await getSeen(), [inChat(anna, 'A'), start * 1000]);
+	t.deepEqual(await getSeen(), [mineIn(anna, 'A'), start * 1000]);
 	see('B');
-	t.deepEqual(await getSeen(), [inChat(anna, 'B'), start * 1000]);
+	t.deepEqual(await getSeen(), [mineIn(anna, 'B'), start * 1000]);
 	see('A');
-	t.deepEqual(await getSeen(), [inChat(anna, 'B'), start * 1000]);
+	t.deepEqual(await getSeen(), [mineIn(anna, 'B'), start * 1000]);
 });
 
 test('in a group too, what is read elsewhere and what is taken back count', async t => {

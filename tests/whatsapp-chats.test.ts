@@ -18,6 +18,7 @@ import {
 	openEngine,
 	settle,
 	start,
+	mineIn,
 } from './_whatsapp.js';
 
 const getText = (message: Message | undefined) =>
@@ -249,7 +250,7 @@ test('a message is taken back by who wrote it, or by who manages the group', asy
 	revoke('C', bruno);
 	t.deepEqual(
 		getLive('removal').map(({messageIds}) => messageIds),
-		[[inChat(group, 'A')], [inChat(group, 'C')]],
+		[[inChat(group, 'A')], [mineIn(group, 'C')]],
 	);
 });
 
@@ -277,7 +278,7 @@ test('reactions: a new one is told, one that changes is told with its message', 
 
 	react('👍');
 	t.deepEqual(getLive('reaction'), [
-		{threadId: anna, messageId: inChat(anna, 'A'), senderId: anna, emoji: '👍'},
+		{threadId: anna, messageId: mineIn(anna, 'A'), senderId: anna, emoji: '👍'},
 	]);
 	react('❤️');
 	t.deepEqual(getLive('change').at(-1)!.reactions, [
@@ -299,7 +300,7 @@ test('seen by the others: in a group only once all of them have', async t => {
 		{key: own, update: {status: WAMessageStatus.READ}},
 	]);
 	t.deepEqual(getLive('seen'), [
-		{threadId: anna, messageId: inChat(anna, 'A')},
+		{threadId: anna, messageId: mineIn(anna, 'A')},
 	]);
 
 	getSocket().emit('groups.update', [
@@ -318,7 +319,7 @@ test('seen by the others: in a group only once all of them have', async t => {
 	read(bruno);
 	t.deepEqual(getLive('seen').at(-1), {
 		threadId: group,
-		messageId: inChat(group, 'G'),
+		messageId: mineIn(group, 'G'),
 	});
 });
 

@@ -6,7 +6,6 @@ import {
 	type WAMessage,
 	type WAMessageKey,
 } from 'baileys';
-import zod from 'zod';
 import {getMessagePreviewText} from '../../../chat/thread-utils.js';
 import type {
 	Message,
@@ -14,7 +13,6 @@ import type {
 	RepliedToMessage,
 	Thread,
 } from '../../../chat/types.js';
-import {remember} from '../../../utils/remember.js';
 import {isSafeId, limits, type LiveEvent} from '../protocol.js';
 import {
 	isChatJid,
@@ -28,65 +26,19 @@ import {
 	getDownloadable,
 	parseContent,
 	type Content,
-	type FilePart,
 } from './message-parser.js';
 import type {Merge, People} from './people.js';
 import type {Maybe} from './maybe.js';
+import {makeRef, toName, splitName, type MessageKey} from './message-key.js';
+import {MessageNotes} from './message-notes.js';
+import {
+	savedChats,
+	type Anchor,
+	type LastMessage,
+	type Missed,
+	type SavedChat,
+} from './saved-chats.js';
 import {emptyViewOnce, protect, unwrap} from './unwrap.js';
-
-/** How WhatsApp calls a message, for when it has to be named again */
-const anchor = zod.object({
-	id: zod.string(),
-	fromMe: zod.boolean(),
-	participant: zod.string().optional(),
-	/** In milliseconds */
-	time: zod.number(),
-});
-export type Anchor = zod.infer<typeof anchor>;
-
-const lastMessage = anchor.extend({
-	/** When it disappears on its own */
-	expiresAt: zod.number().optional(),
-	/** Deleted, or taken back: it is only to know until when the chat goes */
-	isGone: zod.boolean().optional(),
-});
-
-/** Something others sent that is still to read, and is not in memory */
-const missedMessage = anchor.omit({fromMe: true}).extend({
-	/** How WhatsApp called the chat, if not as its last message */
-	remoteJid: zod.string().optional(),
-	expiresAt: zod.number().optional(),
-});
-type Missed = zod.infer<typeof missedMessage> & {
-	/** Its place among the others, as in `StoredMessage` */
-	readonly order: number;
-};
-
-/**
- * What is kept of a chat when the app closes: which one, and until when. No
- * names and no texts: those come again from WhatsApp and from the phone.
- */
-const savedChats = zod.array(
-	zod.object({
-		id: zod.string(),
-		/** The screen can still call it as before two chats became one */
-		formerIds: zod.array(zod.string()).optional(),
-		/** How to reach who it is with, or none if nobody knows it anymore */
-		jids: zod.array(zod.string()),
-		/** A number that was theirs, and is of someone else */
-		formerPhone: zod.string().optional(),
-		address: zod.string(),
-		/** Missing if it was only opened: nothing was ever written there */
-		last: lastMessage.optional(),
-		/** Which ones are to read, from the oldest */
-		missed: zod.array(missedMessage).optional(),
-		/** How many more there are before them, and after when */
-		unread: zod.tuple([zod.number(), zod.number()]).optional(),
-		isMarkedUnread: zod.boolean().optional(),
-		/** For how many seconds messages stay, and since when */
-		timer: zod.tuple([zod.number(), zod.number()]).optional(),
-	}),
-);
 
 export type StoredMessage = {
 	raw: WAMessage;
@@ -128,7 +80,7 @@ export type Chat = {
 	/** How the last message that came called it */
 	address: string;
 	messages: StoredMessage[];
-	last?: zod.infer<typeof lastMessage>;
+	last?: LastMessage;
 	/** What is to read and is not in memory, by id */
 	missed: Map<string, Missed>;
 	unread: Unread;
@@ -191,10 +143,19 @@ const toLast = ({raw, id, fromMe, time, expiresAt}: StoredMessage) => ({
 /** Where a message comes from: only the first two are news */
 export type Origin = 'live' | 'queue' | 'history' | 'own';
 
+/** Someone took a message back: whose it was, or who did if it is not known */
+type Removal = {readonly fromMe?: boolean; readonly by?: WAMessageKey};
+
+/** Something that was told of a message before it came here */
+type Early = {
+	readonly key: WAMessageKey;
+	readonly update?: Partial<WAMessage>;
+	readonly receipt?: proto.IUserReceipt;
+};
+
 type Emit = (event: LiveEvent) => void;
 
 const SECOND = 1000;
-const SEPARATOR = '/';
 /** `setTimeout` cannot wait for longer */
 const MAX_WAIT_MS = 24 * 60 * 60_000;
 const FOREVER = Infinity;
@@ -255,17 +216,6 @@ function splitMissed(all: readonly Missed[]): [Missed[], Unread] {
 const isShortId = (id: string): boolean =>
 	isSafeId(id) && id.length < limits.id / 2;
 
-/** To find something in memory: only this process has to understand it. */
-export const makeRef = (chatId: string, id: string, part: FilePart): string =>
-	JSON.stringify([chatId, id, part]);
-
-export function readRef(ref: string): [string, string, FilePart] | undefined {
-	const {data} = zod
-		.tuple([zod.string(), zod.string(), zod.enum(['file', 'still'])])
-		.safeParse(JSON.parse(ref));
-	return data;
-}
-
 /**
  * The chats, only in memory: nothing else in the app knows what WhatsApp says
  * of them. Everything that comes ends up here, and from here goes to the screen.
@@ -282,11 +232,12 @@ export class ChatStore {
 	private newest = 0;
 	private oldest = 0;
 	private uses = 0;
-	/**
-	 * What was opened stays so, also if it comes again from the phone, or as the
-	 * same message of a chat that becomes one with this: the chats of each id
-	 */
-	private readonly opened = new Map<string, readonly string[]>();
+	/** What was opened stays so, also if it comes again: by id, it is of others */
+	private readonly opened: MessageNotes<true>;
+	/** What was taken back does not come again: by id */
+	private readonly removed: MessageNotes<Removal>;
+	/** What to do with a message once it comes: by name */
+	private readonly early: MessageNotes<Early>;
 	private expiry: NodeJS.Timeout | undefined;
 	private isDirty = false;
 
@@ -302,6 +253,10 @@ export class ChatStore {
 		this.people = people;
 		this.emit = emit;
 		this.onDirty = onDirty;
+		const findId = (chatId: string) => this.people.findId(chatId) ?? chatId;
+		this.opened = new MessageNotes(findId);
+		this.removed = new MessageNotes(findId);
+		this.early = new MessageNotes(findId);
 	}
 
 	// What is kept on the disk
@@ -339,7 +294,7 @@ export class ChatStore {
 	public takeChanges(): string | undefined {
 		if (!this.isDirty) return undefined;
 		this.isDirty = false;
-		const saved: zod.infer<typeof savedChats> = [];
+		const saved: SavedChat[] = [];
 		for (const chat of this.chats.values()) {
 			const {id, address, last, timer} = chat;
 			// Of those never written to, only the ones the screen can have
@@ -443,25 +398,29 @@ export class ChatStore {
 		return !isPerson || this.people.getJids(chat.id).includes(known);
 	}
 
-	/** @param id - as WhatsApp calls it */
-	public findMessage(chat: Chat, id: string): StoredMessage | undefined {
-		return chat.messages.find(message => message.id === id);
+	public findMessage(chat: Chat, key: MessageKey): StoredMessage | undefined {
+		return this.findNamed(chat, toName(key));
+	}
+
+	/** @param name - as `toName` calls it */
+	public findNamed(chat: Chat, name: string): StoredMessage | undefined {
+		return chat.messages.find(message => toName(message) === name);
 	}
 
 	/**
 	 * How the screen calls a message. For WhatsApp the id is unique only in its
 	 * chat, and who writes chooses it: it could be the one of another chat.
 	 */
-	public toShownId(chat: Chat, id: string): string {
-		return `${chat.id}${SEPARATOR}${id}`;
+	public toShownId(chat: Chat, key: MessageKey): string {
+		return `${chat.id}${toName(key)}`;
 	}
 
 	/** @param shownId - as the screen calls it: of another chat it finds nothing */
 	public findShown(chat: Chat, shownId: string): StoredMessage | undefined {
-		const end = shownId.indexOf(SEPARATOR);
+		const [chatId, name] = splitName(shownId);
 		// It can have been given before it was known who the chat is with
-		const isHere = end > 0 && this.lookUp(shownId.slice(0, end)) === chat;
-		return isHere ? this.findMessage(chat, shownId.slice(end + 1)) : undefined;
+		const isHere = this.lookUp(chatId) === chat;
+		return isHere ? this.findNamed(chat, name) : undefined;
 	}
 
 	public search(query: string): Chat[] {
@@ -480,13 +439,13 @@ export class ChatStore {
 	}
 
 	public toMessage(chat: Chat, stored: StoredMessage): Message {
-		const {raw, content, id, fromMe, senderId, time, order} = stored;
+		const {raw, content, fromMe, senderId, time, order} = stored;
 		const reactions: Reaction[] = [...stored.reactions].map(
 			([sender, emoji]) => ({senderId: sender, emoji}),
 		);
 		return {
 			...this.parse(chat, raw, content),
-			id: this.toShownId(chat, id),
+			id: this.toShownId(chat, stored),
 			threadId: chat.id,
 			timestamp: new Date(time),
 			microseconds: order,
@@ -570,77 +529,35 @@ export class ChatStore {
 
 	/** Something changed about a message: its text, or who has read it. */
 	public updateMessage(key: WAMessageKey, update: Partial<WAMessage>): void {
-		const isRemoved =
-			update.message === null || update.messageStubType === Stub.REVOKE;
-		const edited = update.message?.editedMessage?.message;
 		const chat = this.findChatOf(key);
-		const stored = chat && this.findMessage(chat, key.id ?? '');
 		if (!chat) return;
-		if (!stored) {
-			if (isPlayed(key.fromMe === true, update.status)) {
-				this.setOpened(chat, key.id ?? '');
-			}
-
-			this.updateMissing(chat, key, {
-				isRemoved,
-				isRead: !key.fromMe && (update.status ?? 0) >= Status.READ,
-			});
-			// It can be on the screen, from before this process started
-			if (isRemoved || edited) {
-				this.emit({type: 'live', name: 'incomplete', value: chat.id});
-			}
-
-			return;
-		}
-
-		if (isRemoved) {
-			if (this.canRemove(chat, stored, key)) this.remove(chat, [stored]);
-		} else if (edited) {
-			if (this.isAuthor(chat, stored, key)) this.edit(chat, stored, edited);
-		} else if (update.message && !stored.raw.message) {
-			this.replace(chat, stored, {...stored.raw, ...update});
-		}
-
-		const status = update.status ?? 0;
-		if (status < Status.READ) return;
-		if (isPlayed(stored.fromMe, status) && !stored.isOpened) {
-			// On the phone: here it is no longer to open, or to listen to
-			this.setOpened(chat, stored.id);
-			this.tellChange(chat, stored);
-		}
-
-		if (stored.fromMe) this.setSeen(chat, stored);
-		else this.setReadElsewhere(chat, stored);
+		const isRemoval =
+			update.message === null || update.messageStubType === Stub.REVOKE;
+		const stored = this.findMessage(chat, key);
+		if (isRemoval) this.takeBack(chat, key);
+		else if (stored) this.update(chat, stored, {key, update});
+		else this.updateMissing(chat, key, update);
 	}
 
 	/** Someone, in a group, has read a message; or the user has, elsewhere. */
-	public addReader(
-		key: WAMessageKey,
-		{userJid, readTimestamp}: proto.IUserReceipt,
-	): void {
+	public addReader(key: WAMessageKey, receipt: proto.IUserReceipt): void {
 		const chat = this.findChatOf(key);
-		const stored = chat && this.findMessage(chat, key.id ?? '');
-		if (!chat || !toNumber(readTimestamp)) return;
-		if (this.people.isMe(userJid)) {
+		if (!chat || !toNumber(receipt.readTimestamp)) return;
+		const stored = this.findMessage(chat, key);
+		if (this.people.isMe(receipt.userJid)) {
 			if (stored) this.setReadElsewhere(chat, stored);
-			else this.updateMissing(chat, key, {isRead: true});
-			return;
+			else this.updateMissing(chat, key, {status: Status.READ});
+		} else if (stored) {
+			this.noteReader(chat, stored, receipt);
+		} else if (key.fromMe) {
+			const from = `reader ${receipt.userJid}`;
+			this.early.add(chat.id, toName(key), {key, receipt}, from);
 		}
-
-		if (!chat.isGroup || !stored?.fromMe) return;
-		stored.readers.add(this.people.getId(userJid));
-		// As on the phone: only once all of them have
-		const others = [...(chat.members?.keys() ?? [])].filter(
-			member => !this.people.isMe(member),
-		);
-		const isSeen =
-			others.length > 0 && others.every(id => stored.readers.has(id));
-		if (isSeen) this.setSeen(chat, stored);
 	}
 
 	public react(key: WAMessageKey, {text, key: from}: proto.IReaction): void {
 		const chat = this.findChatOf(key);
-		const stored = chat && this.findMessage(chat, key.id ?? '');
+		const stored = chat && this.findQuoted(chat, key);
 		if (!chat || !stored || !from) return;
 
 		const senderId = this.getSender(chat, from);
@@ -657,7 +574,7 @@ export class ChatStore {
 				name: 'reaction',
 				value: {
 					threadId: chat.id,
-					messageId: this.toShownId(chat, stored.id),
+					messageId: this.toShownId(chat, stored),
 					senderId,
 					emoji,
 				},
@@ -671,16 +588,14 @@ export class ChatStore {
 	public forget(keys: readonly WAMessageKey[]): void {
 		for (const key of keys) {
 			const chat = this.findChatOf(key);
-			const stored = chat && this.findMessage(chat, key.id ?? '');
+			const stored = chat && this.findMessage(chat, key);
 			if (chat && stored) this.remove(chat, [stored]);
 			else if (chat) this.loseMissing(chat, key);
 		}
 	}
 
 	/** The user emptied a chat on the phone. */
-	public empty(jid: string): void {
-		const chat = this.findByJid(jid);
-		if (!chat) return;
+	public empty(chat: Chat): void {
 		chat.missed.clear();
 		chat.unread = nothingUnread;
 		this.remove(chat, chat.messages);
@@ -704,6 +619,13 @@ export class ChatStore {
 	}
 
 	public removeChat(chat: Chat): void {
+		// The phone can still be sending what it was asked for before
+		for (const {id} of chat.missed.values()) {
+			this.noteRemoved(chat, {id, fromMe: false});
+		}
+
+		for (const stored of chat.messages) this.noteRemoved(chat, stored);
+		if (chat.last) this.noteRemoved(chat, chat.last);
 		this.chats.delete(chat.id);
 		this.markDirty();
 		if (this.told.delete(chat.id)) {
@@ -807,14 +729,21 @@ export class ChatStore {
 			return;
 		}
 
-		const messages = new Map(chat.messages.map(stored => [stored.id, stored]));
+		const messages = new Map(
+			chat.messages.map(stored => [toName(stored), stored]),
+		);
 		for (const stored of other.messages) {
-			const known = messages.get(stored.id);
-			messages.set(stored.id, known ? this.join(chat, known, stored) : stored);
+			const name = toName(stored);
+			const known = messages.get(name);
+			messages.set(name, known ? this.join(chat, known, stored) : stored);
 		}
 
-		chat.messages = [...messages.values()].sort((a, b) => a.order - b.order);
-		for (const {id, isOpened} of chat.messages) {
+		chat.messages = [...messages.values()]
+			// Taken back from only one of the two
+			.filter(stored => !this.wasRemoved(chat, stored))
+			.sort((a, b) => a.order - b.order);
+		for (const {id, fromMe, isOpened} of chat.messages) {
+			if (fromMe) continue;
 			if (isOpened || this.wasOpened(chat, id)) this.setOpened(chat, id);
 		}
 
@@ -824,13 +753,26 @@ export class ChatStore {
 		}
 
 		chat.missed = new Map(
-			[...chat.missed, ...other.missed].filter(([id]) => !messages.has(id)),
+			[...chat.missed, ...other.missed].filter(([id, {participant}]) => {
+				const key = {id, fromMe: false};
+				const senderId = this.getSender(chat, {participant}, 'history');
+				return (
+					!messages.has(toName(key)) &&
+					!this.wasRemoved(chat, {...key, senderId})
+				);
+			}),
 		);
 		chat.unread = addUnread(chat.unread, other.unread);
 		chat.isMarkedUnread ||= other.isMarkedUnread;
 		chat.timer ??= other.timer;
 		if ((other.seen?.order ?? 0) > (chat.seen?.order ?? 0)) {
 			chat.seen = other.seen;
+		}
+
+		const {last} = chat;
+		if (last && !this.findMessage(chat, last)) {
+			const senderId = this.getSender(chat, last, 'history');
+			if (this.wasRemoved(chat, {...last, senderId})) this.loseLast(chat);
 		}
 
 		// Each had only a part of what is before
@@ -894,7 +836,7 @@ export class ChatStore {
 	/** Whether the last message is still to be asked for. */
 	public isMissing(chat: Chat): boolean {
 		const {last} = chat;
-		return Boolean(last && !last.isGone && !this.findMessage(chat, last.id));
+		return Boolean(last && !last.isGone && !this.findMessage(chat, last));
 	}
 
 	public setMarkedUnread(chat: Chat, isMarked: boolean): void {
@@ -902,17 +844,19 @@ export class ChatStore {
 		this.change(chat);
 	}
 
-	/** A voice was heard, or view-once media opened: that does not open again. */
+	/**
+	 * A voice was heard, or view-once media opened: that does not open again.
+	 *
+	 * @param id - of something that others sent
+	 */
 	public setOpened(chat: Chat, id: string): void {
-		const chats = this.opened.get(id) ?? [];
-		remember(this.opened, id, [...new Set([...chats, chat.id])]);
-		const stored = this.findMessage(chat, id);
+		this.opened.add(chat.id, id, true);
+		const stored = this.findMessage(chat, {id});
 		if (stored) this.closeOpened(chat, stored);
 	}
 
 	public wasOpened(chat: Chat, id: string): boolean {
-		const chats = this.opened.get(id) ?? [];
-		return chats.some(chatId => this.lookUp(chatId) === chat);
+		return this.opened.get(chat.id, id).length > 0;
 	}
 
 	public close(): void {
@@ -988,30 +932,146 @@ export class ChatStore {
 		this.change(chat);
 	}
 
+	private update(
+		chat: Chat,
+		stored: StoredMessage,
+		{key, update = {}}: Early,
+	): void {
+		const edited = update.message?.editedMessage?.message;
+		if (edited) {
+			if (this.isAuthor(chat, stored, key)) this.edit(chat, stored, edited);
+		} else if (update.message && !stored.raw.message) {
+			this.replace(chat, stored, {...stored.raw, ...update});
+		}
+
+		const status = update.status ?? 0;
+		if (status < Status.READ) return;
+		if (isPlayed(stored.fromMe, status) && !stored.isOpened) {
+			// On the phone: here it is no longer to open, or to listen to
+			this.setOpened(chat, stored.id);
+			this.tellChange(chat, stored);
+		}
+
+		if (stored.fromMe) this.setSeen(chat, stored);
+		else this.setReadElsewhere(chat, stored);
+	}
+
 	/**
 	 * Something is told of a message that is not here: if it is to read, or the
-	 * last one, it is known.
+	 * last one, it is known. The rest waits for it to come.
 	 */
 	private updateMissing(
 		chat: Chat,
 		key: WAMessageKey,
-		{isRemoved = false, isRead = false},
+		update: Partial<WAMessage>,
 	): void {
-		const missed = key.fromMe ? undefined : chat.missed.get(key.id ?? '');
-		const last = this.isLast(chat, key) ? chat.last : undefined;
-		if (isRead && (missed ?? last)) this.setReadElsewhere(chat, missed);
-		const known = missed ?? last;
-		if (!isRemoved || !known) return;
-		const senderId = this.getSender(chat, known);
-		if (this.canRemove(chat, {senderId}, key)) this.loseMissing(chat, key);
+		const id = key.id ?? '';
+		const fromMe = key.fromMe === true;
+		const status = update.status ?? 0;
+		const isRead = status >= Status.READ;
+		if (isPlayed(fromMe, status)) this.setOpened(chat, id);
+		if (isRead && !fromMe) {
+			const missed = chat.missed.get(id);
+			if (missed ?? this.isLast(chat, key)) this.setReadElsewhere(chat, missed);
+		}
+
+		const isEdit = Boolean(update.message?.editedMessage?.message);
+		if (isEdit || (isRead && fromMe)) {
+			const from = `${isEdit ? 'text' : 'seen'} ${this.getSender(chat, key)}`;
+			this.early.add(chat.id, toName(key), {key, update}, from);
+		}
+
+		// It can be on the screen, from before this process started
+		if (isEdit) this.emit({type: 'live', name: 'incomplete', value: chat.id});
 	}
 
-	private isLast({last}: Chat, {id, fromMe}: WAMessageKey): boolean {
+	/** Does what was told of a message before it came. */
+	private catchUp(chatId: string, key: MessageKey): void {
+		const chat = this.lookUp(chatId);
+		const stored = chat && this.findMessage(chat, key);
+		if (!stored) return;
+		const early = this.early.get(chatId, toName(key));
+		this.early.delete(chatId, toName(key));
+		for (const one of early) {
+			if (one.receipt) this.noteReader(chat, stored, one.receipt);
+			else this.update(chat, stored, one);
+		}
+	}
+
+	private noteReader(
+		chat: Chat,
+		stored: StoredMessage,
+		{userJid}: proto.IUserReceipt,
+	): void {
+		if (!chat.isGroup || !stored.fromMe) return;
+		stored.readers.add(this.people.getId(userJid));
+		// As on the phone: only once all of them have
+		const others = [...(chat.members?.keys() ?? [])].filter(
+			member => !this.people.isMe(member),
+		);
+		const isSeen =
+			others.length > 0 && others.every(id => stored.readers.has(id));
+		if (isSeen) this.setSeen(chat, stored);
+	}
+
+	/**
+	 * Someone takes a message back.
+	 *
+	 * @param by - it has the id of the message, but it says who takes it back and
+	 * not who wrote it: who runs a group can do it for the others
+	 */
+	private takeBack(chat: Chat, by: WAMessageKey): void {
+		const id = by.id ?? '';
+		const isMine = by.fromMe === true;
+		const here = [isMine, !isMine]
+			.map(fromMe => this.findMessage(chat, {id, fromMe}))
+			.filter(stored => stored !== undefined);
+		const stored = here.find(one => this.canRemove(chat, one, by));
+		if (stored) {
+			this.remove(chat, [stored]);
+			return;
+		}
+
+		// Whose it was is known if it comes
+		const from = `by ${this.getSender(chat, by)}`;
+		this.removed.add(chat.id, id, {by}, from);
+		const missed = chat.missed.get(id);
+		const last = chat.last?.id === id ? chat.last : undefined;
+		const known = missed ? {...missed, fromMe: false} : last;
+		if (known) {
+			const senderId = this.getSender(chat, known);
+			if (this.canRemove(chat, {senderId}, by)) this.loseMissing(chat, known);
+		}
+
+		// It can be on the screen, from before this process started
+		if (here.length === 0) {
+			this.emit({type: 'live', name: 'incomplete', value: chat.id});
+		}
+	}
+
+	private noteRemoved(chat: Chat, {id, fromMe}: MessageKey): void {
+		const isMine = fromMe === true;
+		this.removed.add(chat.id, id ?? '', {fromMe: isMine}, toName({fromMe}));
+	}
+
+	private wasRemoved(
+		chat: Chat,
+		{id, fromMe, senderId}: Pick<StoredMessage, 'id' | 'fromMe' | 'senderId'>,
+	): boolean {
+		return this.removed
+			.get(chat.id, id)
+			.some(({by, fromMe: isMine}) =>
+				by ? this.canRemove(chat, {senderId}, by) : isMine === fromMe,
+			);
+	}
+
+	private isLast({last}: Chat, {id, fromMe}: MessageKey): boolean {
 		return last?.id === id && last?.fromMe === (fromMe === true);
 	}
 
 	/** A message that is not here is gone. */
-	private loseMissing(chat: Chat, key: WAMessageKey): void {
+	private loseMissing(chat: Chat, key: MessageKey): void {
+		this.noteRemoved(chat, key);
 		const wasToRead = !key.fromMe && chat.missed.delete(key.id ?? '');
 		if (this.isLast(chat, key)) this.loseLast(chat);
 		else if (wasToRead) this.change(chat);
@@ -1021,6 +1081,7 @@ export class ChatStore {
 	private loseLast(chat: Chat): void {
 		const {last} = chat;
 		if (!last || last.isGone) return;
+		this.noteRemoved(chat, last);
 		chat.last = {...last, isGone: true};
 		if (!last.fromMe) chat.missed.delete(last.id);
 		this.change(chat);
@@ -1170,7 +1231,7 @@ export class ChatStore {
 				chat.hasLeft || (chat.isAnnouncement && !me?.[1].isAdmin) || undefined,
 			isGroup: isGroup || undefined,
 			seenAt: seen && new Date(seen.time),
-			seenId: seen && this.toShownId(chat, seen.id),
+			seenId: seen && this.toShownId(chat, {id: seen.id, fromMe: true}),
 		};
 	}
 
@@ -1276,7 +1337,7 @@ export class ChatStore {
 			this.people.setOwnName(senderId, raw.pushName);
 		}
 
-		const known = this.findMessage(chat, id);
+		const known = this.findMessage(chat, {id, fromMe});
 		if (known) {
 			// Not from someone else, who would write in the place of another
 			const isMissing =
@@ -1293,6 +1354,7 @@ export class ChatStore {
 			return chat;
 		}
 
+		if (this.wasRemoved(chat, {id, fromMe, senderId})) return undefined;
 		const content = this.parse(chat, raw);
 		const time = toMs(raw.messageTimestamp);
 		const expiration = getContextInfo(raw)?.expiration ?? raw.ephemeralDuration;
@@ -1326,7 +1388,8 @@ export class ChatStore {
 			readers: new Set(),
 			expiresAt,
 			isEdited: Boolean(raw.message?.editedMessage),
-			isOpened: isPlayed(fromMe, raw.status) || this.wasOpened(chat, id),
+			isOpened:
+				!fromMe && (isPlayed(fromMe, raw.status) || this.wasOpened(chat, id)),
 		};
 		for (const {text, key: from} of raw.reactions ?? []) {
 			if (text && from) {
@@ -1350,6 +1413,13 @@ export class ChatStore {
 			}
 		}
 
+		const catchUp = () => {
+			this.catchUp(chat.id, {id, fromMe});
+		};
+
+		// Who sent it from here gets its id first
+		if (origin === 'own') setImmediate(catchUp);
+		else catchUp();
 		return chat;
 	}
 
@@ -1419,7 +1489,7 @@ export class ChatStore {
 		return (
 			parseContent(raw, {
 				getName: jid => this.people.getNameOf(jid),
-				makeRef: part => makeRef(chat.id, raw.key.id ?? '', part),
+				makeRef: part => makeRef(chat.id, raw.key, part),
 			}) ?? known
 		);
 	}
@@ -1432,7 +1502,8 @@ export class ChatStore {
 		if (!stanzaId || !isShortId(stanzaId) || !quotedMessage) return undefined;
 
 		// Who answers sends its text too, and could change it
-		const known = this.findMessage(chat, stanzaId);
+		const fromMe = this.people.isMe(participant);
+		const known = this.findQuoted(chat, {id: stanzaId, fromMe});
 		const userId = known?.senderId ?? this.people.getPastId(participant);
 		const quoted: WAMessage = {
 			key: {remoteJid: chat.id, id: stanzaId, participant},
@@ -1441,12 +1512,20 @@ export class ChatStore {
 		const content = this.parse(chat, known?.raw ?? quoted);
 		if (!content || !isSafeId(userId)) return undefined;
 		return {
-			id: this.toShownId(chat, stanzaId),
+			id: this.toShownId(chat, known ?? {id: stanzaId, fromMe}),
 			userId,
 			username: this.getName(userId),
 			text: getMessagePreviewText(content as Message).slice(0, limits.text),
 			itemType: content.itemType,
 		};
+	}
+
+	/** What someone talks about: whose it is, they could say wrong. */
+	private findQuoted(chat: Chat, key: MessageKey): StoredMessage | undefined {
+		return (
+			this.findMessage(chat, key) ??
+			this.findMessage(chat, {id: key.id, fromMe: !key.fromMe})
+		);
 	}
 
 	/** Only who wrote it can correct it. */
@@ -1507,6 +1586,7 @@ export class ChatStore {
 	}
 
 	private remove(chat: Chat, removed: readonly StoredMessage[]): void {
+		for (const stored of removed) this.noteRemoved(chat, stored);
 		const gone = new Set(removed);
 		chat.messages = chat.messages.filter(message => !gone.has(message));
 		this.emit({
@@ -1514,11 +1594,11 @@ export class ChatStore {
 			name: 'removal',
 			value: {
 				threadId: chat.id,
-				messageIds: removed.map(({id}) => this.toShownId(chat, id)),
+				messageIds: removed.map(stored => this.toShownId(chat, stored)),
 			},
 		});
 		const {last} = chat;
-		if (last && removed.some(({id}) => id === last.id)) {
+		if (last && removed.some(stored => this.isLast(chat, stored))) {
 			const latest = chat.messages.at(-1);
 			chat.last = latest ? toLast(latest) : {...last, isGone: true};
 		}
@@ -1543,7 +1623,7 @@ export class ChatStore {
 			name: 'seen',
 			value: {
 				threadId: chat.id,
-				messageId: this.toShownId(chat, stored.id),
+				messageId: this.toShownId(chat, stored),
 			},
 		});
 	}

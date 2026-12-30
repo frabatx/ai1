@@ -21,6 +21,7 @@ import {
 	me,
 	openEngine,
 	toBytes,
+	mineIn,
 } from './_whatsapp.js';
 
 const mediaKey = Buffer.alloc(32, 7);
@@ -219,16 +220,16 @@ test('a small copy of it is not given before it is opened', async t => {
 	t.is(message?.itemType, 'view_once');
 	if (message?.itemType !== 'view_once') return;
 	t.deepEqual(message.media?.photos, []);
-	const still = JSON.stringify([anna, 'A', 'still']);
+	const still = JSON.stringify([anna, '/A', 'still']);
 	await t.throwsAsync(engine.download(still).next(), {message: 'gone'});
 });
 
 test('one of mine does not open again', async t => {
 	const {engine, receive} = await openEngine();
 	receive(makeMessage({id: 'A', fromMe: true}, wrappings['first']));
-	const message = await engine.getMessage(anna, inChat(anna, 'A'));
+	const message = await engine.getMessage(anna, mineIn(anna, 'A'));
 	t.like(message, {itemType: 'view_once', media: undefined});
-	const file = JSON.stringify([anna, 'A', 'file']);
+	const file = JSON.stringify([anna, '|A', 'file']);
 	await t.throwsAsync(engine.download(file).next(), {message: 'gone'});
 });
 
@@ -287,9 +288,9 @@ test('the status of a group is not a message of the chat', async t => {
 	const {messages} = await engine.getMessages(group, {limit: 2});
 	t.deepEqual(
 		messages.map(({id}) => id),
-		[inChat(group, 'A'), inChat(group, 'B')],
+		[inChat(group, 'A'), mineIn(group, 'B')],
 	);
-	await engine.markAsSeen(group, inChat(group, 'B'));
+	await engine.markAsSeen(group, mineIn(group, 'B'));
 	t.deepEqual(
 		getSocket()
 			.read.map(({id}) => id)

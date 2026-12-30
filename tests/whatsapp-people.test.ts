@@ -15,6 +15,7 @@ import {
 	makeSavedChat,
 	openEngine,
 	settle,
+	mineIn,
 } from './_whatsapp.js';
 
 const page = {limit: 50, isNextPage: false};
@@ -303,7 +304,7 @@ test('a late confirmation goes in the chat where the message was written', async
 		length: 1,
 	});
 	t.is(
-		await engine.getMessage(brunoHidden, inChat(brunoHidden, messageId!)),
+		await engine.getMessage(brunoHidden, mineIn(brunoHidden, messageId!)),
 		undefined,
 	);
 });
@@ -317,7 +318,7 @@ test('what was sent stays in its chat if the number passes in the meantime', asy
 	};
 
 	const id = await engine.sendText(anna, 'For Anna', options);
-	t.true(id.startsWith(`${anna}/`));
+	t.true(id.startsWith(mineIn(anna, '')));
 	t.truthy(await engine.getMessage(anna, id));
 	t.is(await engine.getMessage(brunoHidden, id), undefined);
 });
