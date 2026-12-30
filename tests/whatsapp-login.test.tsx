@@ -143,6 +143,64 @@ serial(
 	},
 );
 
+/** Nothing more fits on the disk, but what is there can be deleted */
+function fillDisk(t: ExecutionContext) {
+	const {rename} = fs;
+	Object.assign(fs, {
+		async rename(from: string, to: string) {
+			if (!to.endsWith('account')) return rename(from, to);
+			throw Object.assign(new Error('Made up'), {code: 'ENOSPC'});
+		},
+	});
+	t.teardown(() => {
+		Object.assign(fs, {rename});
+	});
+}
+
+for (const [when, change] of [
+	['before it is over', {credentials: 'the last ones'}],
+	['before it is over, also the chats', {chats: '["x"]'}],
+	['while it closes', {keys: [['key', 'the last one']]}],
+] as const) {
+	serial(`a login is good only if the last save is: ${when}`, async t => {
+		const {answer, getFrame, processes, getLast} = open(t);
+		await answer('yes');
+		await until(() => processes.length === 1);
+		const child = getLast();
+		child.answers['logOut'] = undefined;
+		child.say({type: 'save', id: 1, change: {credentials: 'mine'}});
+		child.say({type: 'linked'});
+		await until(() => getFrame().includes('getting your chats'));
+		await until(() => child.received.some(({type}) => type === 'saved'));
+		t.true(await hasSavedAccount());
+
+		if (when === 'while it closes') {
+			delete child.answers['finish'];
+			child.say({type: 'settled'});
+			await until(() => child.getCall('finish') !== undefined);
+			fillDisk(t);
+			child.say({type: 'save', id: 2, change});
+			const {id} = child.getCall('finish')!;
+			child.say({type: 'answer', id, value: undefined});
+		} else {
+			fillDisk(t);
+			child.say({type: 'save', id: 2, change});
+			child.say({type: 'settled'});
+		}
+
+		await until(() => getFrame().includes('Not logged in'));
+		t.regex(getFrame().replaceAll(/\s+/g, ' '), /could not be saved/);
+		t.false(await hasSavedAccount());
+		t.true(child.isKilled);
+		if (when === 'while it closes') {
+			// Too late to do it from here
+			t.regex(getFrame().replaceAll(/\s+/g, ' '), /on your phone/i);
+		} else {
+			t.is(child.getCall('logOut')?.method, 'logOut');
+		}
+	});
+}
+
 serial('a computer already linked does not link again', async t => {
 	await new AccountStore().save({credentials: 'made up'});
 	const {getFrame, processes} = open(t);

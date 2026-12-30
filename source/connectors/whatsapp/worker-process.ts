@@ -124,13 +124,19 @@ export class WorkerProcess {
 	private readonly downloads = new Map<number, Download>();
 	/** Without an answer it is stuck: another one may do better */
 	private readonly startTimer: NodeJS.Timeout;
+	/** Once it really is over */
+	private readonly gone: Promise<void>;
 	private lastId = 0;
 	/** Nothing is asked to it anymore, and nothing it says counts */
 	private isOver = false;
 	private isStopped = false;
+	private setGone!: () => void;
 
 	constructor(options: WorkerOptions) {
 		this.options = options;
+		this.gone = new Promise(resolve => {
+			this.setGone = resolve;
+		});
 		const {start = startProcess, code = findWorkerCode()} = options;
 		this.child = start(code);
 		this.startTimer = setTimeout(() => {
@@ -214,10 +220,15 @@ export class WorkerProcess {
 		}
 	}
 
-	/** Ends it for good, whatever it is doing. */
-	public stop(): void {
+	/**
+	 * Ends it for good, whatever it is doing.
+	 *
+	 * @returns once it is no longer there, and another one can start
+	 */
+	public async stop(): Promise<void> {
 		this.isStopped = true;
 		this.fail();
+		return this.gone;
 	}
 
 	private send(message: AppMessage): void {
@@ -328,6 +339,7 @@ export class WorkerProcess {
 	private end(): void {
 		this.isOver = true;
 		this.settle();
+		this.setGone();
 		if (this.isStopped) return;
 		this.isStopped = true;
 		this.options.onGone();

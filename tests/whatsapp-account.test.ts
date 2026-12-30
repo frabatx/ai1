@@ -5,7 +5,7 @@ import {Buffer} from 'node:buffer';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import test from 'ava';
+import test, {type ExecutionContext} from 'ava';
 import type {AccountChange} from '../source/connectors/whatsapp/protocol.js';
 import {dataDir} from './_temporary-home.js';
 import {skipWaits} from './_whatsapp.js';
@@ -448,6 +448,174 @@ serial('a photo leaves with a small one, unless it disappears', async t => {
 	t.is(getMedia()['thumbnail'], undefined);
 	await t.throwsAsync(client.sendMedia('a@lid', [photo, photo], 'keep'));
 	await client.close();
+});
+
+/** Nothing more fits on the disk, but what is there can be deleted */
+function fillDisk(t: ExecutionContext) {
+	const {rename} = fs;
+	const empty = () => {
+		Object.assign(fs, {rename});
+	};
+
+	Object.assign(fs, {
+		async rename(from: string, to: string) {
+			if (to !== accountFile) return rename(from, to);
+			throw Object.assign(new Error('Made up'), {code: 'ENOSPC'});
+		},
+	});
+	t.teardown(empty);
+	return empty;
+}
+
+/** Opens the chats, with a process that is connected */
+async function openClient() {
+	await save();
+	const starter = makeStarter();
+	const client = new WhatsAppClient(starter.options);
+	const problems: string[] = [];
+	client.on('problem', problem => {
+		problems.push(problem);
+	});
+	const opening = client.open();
+	await until(() => starter.processes.length === 1);
+	starter.getLast().say({type: 'status', status: 'connected'});
+	await opening;
+	return {...starter, client, problems};
+}
+
+const pause = async (ms: number) =>
+	new Promise<void>(resolve => {
+		setTimeout(resolve, ms);
+	});
+
+serial(
+	'two reconnections together are one, once the old one ended',
+	async t => {
+		const {client, processes, getLast} = await openClient();
+		const [first] = processes;
+		first!.isSlow = true;
+		first!.say({type: 'over', reason: 'replaced'});
+		const both = Promise.all([client.reconnect(), client.reconnect()]);
+		await until(() => first!.isKilled);
+		await pause(50);
+		// It still has the keys, and the place is still of this window
+		t.is(processes.length, 1);
+		t.true(await exists(windowFile));
+		first!.exit();
+		await both;
+		t.is(processes.length, 2);
+		t.false(getLast().isKilled);
+		getLast().say({type: 'status', status: 'connected'});
+		t.is(client.getStatus(), 'connected');
+		await client.close();
+		t.true(processes.every(({isKilled}) => isKilled));
+		t.false(await exists(windowFile));
+	},
+);
+
+serial('closing while it reconnects leaves nothing on', async t => {
+	const {client, processes} = await openClient();
+	const [first] = processes;
+	first!.isSlow = true;
+	first!.say({type: 'over', reason: 'replaced'});
+	const again = client.reconnect();
+	await until(() => first!.isKilled);
+	const closing = client.close();
+	first!.exit();
+	await Promise.all([again, closing]);
+	await pause(50);
+	t.true(processes.every(({isKilled}) => isKilled));
+	t.is(processes.length, 1);
+	t.false(await exists(windowFile));
+	// Nor does it open again later
+	await client.reconnect();
+	t.is(processes.length, 1);
+});
+
+serial('a window closes only once its process ended', async t => {
+	const {client, processes} = await openClient();
+	const [first] = processes;
+	first!.isSlow = true;
+	const closing = client.close();
+	await until(() => first!.isKilled);
+	await pause(50);
+	const other = openAccount();
+	await t.throwsAsync(other.account.open(), {name: 'OtherWindowError'});
+	first!.exit();
+	await closing;
+	t.true(await other.account.open());
+	await other.account.close();
+});
+
+serial('one that does not end lets no other start', async t => {
+	const {client, processes} = await openClient();
+	const [first] = processes;
+	first!.isSlow = true;
+	first!.say({type: 'over', reason: 'replaced'});
+	skipWaits(t);
+	await t.throwsAsync(client.reconnect());
+	t.is(processes.length, 1);
+	t.true(await exists(windowFile));
+	t.is(client.getStatus(), 'error');
+	// It can be tried again, once it did
+	first!.exit();
+	await client.reconnect();
+	t.is(processes.length, 2);
+	await client.close();
+});
+
+serial('a key lost right before the process ends stops the app', async t => {
+	const {client, processes, problems, getLast} = await openClient();
+	const empty = fillDisk(t);
+	skipWaits(t);
+	getLast().say({type: 'save', id: 1, change: {keys: [['key', 'new']]}});
+	getLast().exit();
+	await until(() => problems.length > 0);
+	t.regex(problems[0]!, /could not be saved/);
+	await pause(100);
+	// It would have gone on with the old ones, without a word
+	t.is(processes.length, 1);
+	t.is(problems.length, 1);
+	empty();
+	await client.reconnect();
+	t.is(processes.length, 2);
+	await client.close();
+});
+
+serial('what another window linked afterwards is not deleted', async t => {
+	for (const end of ['discard', 'remove'] as const) {
+		const {account, news, getLast} = openAccount();
+		/* eslint-disable no-await-in-loop -- one after the other */
+		await account.openNew();
+		getLast().say({type: 'save', id: 1, change: {credentials: 'mine'}});
+		await account.keep();
+		t.true(await hasSavedAccount());
+		getLast().say({type: 'over', reason: 'logged-out'});
+		await until(() => news.some(({type}) => type === 'over'));
+		t.false(await hasSavedAccount());
+
+		await save();
+		await account[end]();
+		t.true(await hasSavedAccount(), `After ${end}`);
+		await new AccountStore().remove();
+		/* eslint-enable no-await-in-loop */
+	}
+});
+
+serial('nor what took the place of its own keys', async t => {
+	const {account, news, getLast} = openAccount();
+	await account.openNew();
+	getLast().say({type: 'save', id: 1, change: {credentials: 'mine'}});
+	await account.keep();
+	const other = new AccountStore();
+	await other.load();
+	await other.save({credentials: 'of the other'});
+	getLast().say({type: 'save', id: 2, change: {credentials: 'mine too'}});
+	await until(() => news.length > 0);
+	t.like(news[0], {reason: 'replaced'});
+	await account.discard();
+	const found = await new AccountStore().load();
+	t.is(found?.credentials, 'of the other');
 });
 
 serial('the logs never say who, what or with which key', async t => {

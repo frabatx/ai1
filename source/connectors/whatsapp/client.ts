@@ -82,6 +82,7 @@ export class WhatsAppClient
 	private startedAt = 0;
 	private failures = 0;
 	private restartTimer: NodeJS.Timeout | undefined;
+	private reconnecting: Promise<void> | undefined;
 
 	constructor(options?: AccountOptions) {
 		super();
@@ -135,7 +136,12 @@ export class WhatsAppClient
 	public async close(): Promise<void> {
 		this.isClosed = true;
 		clearTimeout(this.restartTimer);
-		await this.account.close();
+		try {
+			await this.account.close();
+		} catch (error) {
+			// The place stays taken for as long as it is there
+			this.logger.error('The process did not end', error);
+		}
 	}
 
 	public getStatus(): ConnectionStatus {
@@ -152,20 +158,11 @@ export class WhatsAppClient
 	}
 
 	public async reconnect(): Promise<void> {
-		const {end} = this;
-		if (this.isClosed || !end) return;
-		if (!TEMPORARY_ENDS.has(end)) throw new Error(endTexts[end]);
-
-		await this.account.close();
-		this.end = undefined;
-		this.failures = 0;
-		this.startedAt = Date.now();
-		this.setStatus('connecting');
+		this.reconnecting ??= this.openAgain();
 		try {
-			if (!(await this.account.open())) this.finish('logged-out');
-		} catch (error) {
-			this.finish(end);
-			throw error;
+			await this.reconnecting;
+		} finally {
+			this.reconnecting = undefined;
 		}
 	}
 
@@ -362,9 +359,29 @@ export class WhatsAppClient
 	private finish(end: EndCode): void {
 		if (this.end) return;
 		this.end = end;
+		clearTimeout(this.restartTimer);
 		this.logger.error(`It does not open again on its own: ${end}`);
 		this.setStatus('error');
 		if (!this.isClosed) this.emit('problem', endTexts[end]);
+	}
+
+	private async openAgain(): Promise<void> {
+		const {end} = this;
+		if (this.isClosed || !end) return;
+		if (!TEMPORARY_ENDS.has(end)) throw new Error(endTexts[end]);
+
+		await this.account.close();
+		if (this.isClosed) return;
+		this.end = undefined;
+		this.failures = 0;
+		this.startedAt = Date.now();
+		this.setStatus('connecting');
+		try {
+			if (!(await this.account.open())) this.finish('logged-out');
+		} catch (error) {
+			this.finish(end);
+			throw error;
+		}
 	}
 
 	private planRestart(): void {
@@ -378,6 +395,7 @@ export class WhatsAppClient
 		}
 
 		this.setStatus('disconnected', stoppedText);
+		clearTimeout(this.restartTimer);
 		this.restartTimer = setTimeout(async () => {
 			this.startedAt = Date.now();
 			this.setStatus('connecting');

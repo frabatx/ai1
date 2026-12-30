@@ -9,10 +9,24 @@ import {
 	type WorkerNews,
 	type WorkerOptions,
 } from './worker-process.js';
-import {WindowLock} from './window-lock.js';
+import {OtherWindowError, WindowLock} from './window-lock.js';
 
 const logger = createContextualLogger('WhatsApp');
 const FINISH_TIMEOUT_MS = 5000;
+/** It is told to end by the system: more than this is not a slow computer */
+const END_TIMEOUT_MS = 5000;
+
+/** @returns whether it was over in time */
+const isDoneIn = async (ms: number, work: Promise<unknown>): Promise<boolean> =>
+	new Promise(resolve => {
+		const timer = setTimeout(resolve, ms, false);
+		const finish = () => {
+			clearTimeout(timer);
+			resolve(true);
+		};
+
+		work.then(finish, finish);
+	});
 
 export class AlreadyLinkedError extends Error {
 	override name = 'AlreadyLinkedError';
@@ -20,6 +34,18 @@ export class AlreadyLinkedError extends Error {
 	constructor() {
 		super(
 			'WhatsApp is already linked to this computer. To change number: ai1 logout whatsapp, then log in again',
+		);
+	}
+}
+
+/** Only in memory they are of no use: the login did not work */
+export class NotSavedError extends Error {
+	override name = 'NotSavedError';
+
+	constructor(options?: ErrorOptions) {
+		super(
+			'The keys of WhatsApp could not be saved: check the space on the disk, then try again',
+			options,
 		);
 	}
 }
@@ -39,7 +65,8 @@ export type AccountOptions = Pick<WorkerOptions, 'code' | 'start'> & {
 
 /**
  * The account of this computer: its keys on the disk, and the process that uses
- * them. Only one window at a time, and only one process.
+ * them. Only one window at a time, and only one process: another one starts, or
+ * another window gets in, only once the last one really is over.
  */
 export class WhatsAppAccount {
 	private readonly events: AccountEvents;
@@ -47,7 +74,14 @@ export class WhatsAppAccount {
 	private readonly store: AccountStore;
 	private readonly window: WindowLock;
 	private process: WorkerProcess | undefined;
+	/** The last one that started, that can still be there */
+	private last: WorkerProcess | undefined;
 	private isOpen = false;
+	/** Whether it is a login: the phone is still to be told, if it goes wrong */
+	private isLinking = false;
+	private hasGivenUp = false;
+	/** One thing at a time, in the order they were asked for */
+	private turn: Promise<unknown> = Promise.resolve();
 
 	constructor(events: AccountEvents, options: AccountOptions = {}) {
 		this.events = events;
@@ -58,17 +92,21 @@ export class WhatsAppAccount {
 
 	/** @returns whether there is an account */
 	public async open(): Promise<boolean> {
-		await this.window.take();
-		this.isOpen = true;
-		try {
-			const account = await this.store.load();
-			if (account) this.start(account);
-			else await this.window.leave();
-			return account !== undefined;
-		} catch (error) {
-			await this.window.leave();
-			throw error;
-		}
+		return this.inTurn(async () => {
+			// Someone asked before
+			if (this.process) return true;
+			await this.window.take();
+			try {
+				await this.endLast();
+				const account = await this.store.load();
+				if (account) this.start(account);
+				else await this.window.leave();
+				return account !== undefined;
+			} catch (error) {
+				await this.window.leave();
+				throw error;
+			}
+		});
 	}
 
 	/**
@@ -77,15 +115,17 @@ export class WhatsAppAccount {
 	 * @throws AlreadyLinkedError if there is an account, also from a moment ago
 	 */
 	public async openNew(): Promise<void> {
-		this.store.hold();
-		await this.window.take();
-		if (await hasSavedAccount()) {
-			await this.window.leave();
-			throw new AlreadyLinkedError();
-		}
+		return this.inTurn(async () => {
+			this.store.hold();
+			await this.window.take();
+			if (await hasSavedAccount()) {
+				await this.window.leave();
+				throw new AlreadyLinkedError();
+			}
 
-		this.isOpen = true;
-		this.start();
+			this.isLinking = true;
+			this.start();
+		});
 	}
 
 	/** From now on the keys are the ones of a computer that is linked. */
@@ -93,15 +133,34 @@ export class WhatsAppAccount {
 		await this.store.release();
 	}
 
+	/**
+	 * Closes after a login, that worked only if everything is on the disk.
+	 *
+	 * @throws NotSavedError if it is not, and there is still what to `discard`
+	 */
+	public async complete(): Promise<void> {
+		return this.inTurn(async () => {
+			// Now the phone can still be told
+			await this.checkKept();
+			await this.endProcess();
+			await this.checkKept();
+			await this.window.leave();
+		});
+	}
+
 	/** Starts the process again, after it stopped. */
 	public async restart(): Promise<void> {
-		this.process?.stop();
-		// The file is the only place where its keys surely are
-		const account = await this.store.load();
-		// Someone may have left in the meantime
-		if (!this.isOpen) return;
-		if (!account) throw new Error(endTexts['logged-out']);
-		this.start(account);
+		return this.inTurn(async () => {
+			await this.endLast();
+			await this.store.whenWritten();
+			// Without a key it does not go on, and who asked is told by `giveUp`
+			if (!this.isOpen || this.store.hasFailed()) return;
+			// The file is the only place where its keys surely are
+			const account = await this.store.load();
+			if (!account) throw new Error(endTexts['logged-out']);
+			// Someone may have left in the meantime
+			if (this.isOpen) this.start(account);
+		});
 	}
 
 	/** @throws if there is no process to ask to */
@@ -112,22 +171,12 @@ export class WhatsAppAccount {
 
 	/** Closes everything, leaving the keys for the next time. */
 	public async close(): Promise<void> {
-		const {process} = this;
 		this.isOpen = false;
-		this.process = undefined;
-		if (process) {
-			const timeout = new Promise(resolve => {
-				setTimeout(resolve, FINISH_TIMEOUT_MS).unref();
-			});
-			await Promise.race([
-				process.call('finish').catch(() => undefined),
-				timeout,
-			]);
-			process.stop();
-		}
-
-		await this.store.whenWritten();
-		await this.window.leave();
+		return this.inTurn(async () => {
+			await this.endProcess();
+			await this.store.whenWritten();
+			await this.window.leave();
+		});
 	}
 
 	/**
@@ -137,20 +186,60 @@ export class WhatsAppAccount {
 	 */
 	public async remove(): Promise<void> {
 		this.isOpen = false;
-		this.process?.stop();
-		this.process = undefined;
-		await this.window.take();
-		await this.store.remove();
-		await this.window.leave();
+		return this.inTurn(async () => {
+			this.process = undefined;
+			void this.last?.stop();
+			await this.window.take();
+			await this.store.remove();
+			await this.endLast();
+			await this.window.leave();
+		});
 	}
 
 	/** Closes everything, with nothing left of a login that failed. */
 	public async discard(): Promise<void> {
+		try {
+			await this.remove();
+		} catch (error) {
+			// What is there is not of this login
+			if (!(error instanceof OtherWindowError)) throw error;
+		}
+	}
+
+	private async inTurn<T>(work: () => Promise<T>): Promise<T> {
+		const turn = this.turn.then(work);
+		this.turn = turn.catch(() => undefined);
+		return turn;
+	}
+
+	/** Lets it say what it has to, then ends it. */
+	private async endProcess(): Promise<void> {
+		const {process} = this;
 		this.isOpen = false;
-		this.process?.stop();
 		this.process = undefined;
-		await this.store.remove();
-		await this.window.leave();
+		if (process) await isDoneIn(FINISH_TIMEOUT_MS, process.call('finish'));
+
+		await this.endLast();
+	}
+
+	/** @throws if it is still there: another one would use the same keys */
+	private async endLast(): Promise<void> {
+		const {last} = this;
+		if (!last) return;
+		if (!(await isDoneIn(END_TIMEOUT_MS, last.stop()))) {
+			throw new WhatsAppError('failed');
+		}
+
+		this.last = undefined;
+	}
+
+	private async checkKept(): Promise<void> {
+		try {
+			await this.store.whenKept();
+		} catch (error) {
+			logger.error('The keys were not saved', error);
+			throw new NotSavedError({cause: error});
+		}
 	}
 
 	private start(account?: SavedAccount): void {
@@ -168,6 +257,9 @@ export class WhatsAppAccount {
 			},
 		});
 		this.process = process;
+		this.last = process;
+		this.isOpen = true;
+		this.hasGivenUp = false;
 	}
 
 	private async pass(news: AccountNews): Promise<void> {
@@ -191,20 +283,28 @@ export class WhatsAppAccount {
 			await this.store.save(change);
 			process.confirm(id, true);
 		} catch (error) {
-			// Many were waiting for the same one
-			if (this.process !== process) return;
-			logger.error('The keys were not saved', error);
 			// Another window has written its own, or has logged out
-			if (error instanceof ChangedFileError) this.giveUp('replaced');
-			else if (this.store.hasFailed()) this.giveUp('not-saved');
-			else process.confirm(id, false);
+			const isChanged = error instanceof ChangedFileError;
+			if (!isChanged && !this.store.hasFailed()) process.confirm(id, false);
+			// Many were waiting for the same one, and who closes finds out there
+			else if (this.isOpen && !this.hasGivenUp) {
+				logger.error('The keys were not saved', error);
+				this.giveUp(isChanged ? 'replaced' : 'not-saved');
+			}
 		}
 	}
 
-	/** Stops at once: without its place, or its keys, it would do damage. */
+	/**
+	 * Stops at once: without its place, or its keys, it would do damage. Also if
+	 * the process ended on its own, or it would start again with the old ones.
+	 */
 	private giveUp(reason: EndCode): void {
-		this.process?.stop();
-		this.process = undefined;
+		this.hasGivenUp = true;
+		if (!this.isLinking) {
+			void this.process?.stop();
+			this.process = undefined;
+		}
+
 		this.events.onNews({type: 'over', reason});
 	}
 }

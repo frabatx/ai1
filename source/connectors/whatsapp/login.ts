@@ -1,8 +1,10 @@
 import type {LoginScreen} from '../../ui/components/qr-login.js';
+import {getErrorText} from '../../utils/error-text.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import {hasSavedAccount} from './account-store.js';
 import {
 	AlreadyLinkedError,
+	NotSavedError,
 	WhatsAppAccount,
 	type AccountNews,
 	type AccountOptions,
@@ -53,7 +55,10 @@ class Waiter {
 const loginEndTexts: Readonly<Partial<Record<EndCode, string>>> = {
 	// To who is logging in it cannot say to log in
 	'logged-out': 'WhatsApp did not accept this computer: try again',
+	'not-saved': new NotSavedError().message,
 };
+const stillOnPhone =
+	'Your phone may still have this computer among the linked devices: on your phone, remove it from there';
 
 /**
  * Links this computer to the phone of who frames the code. Only who has written
@@ -77,6 +82,7 @@ export async function logIn(
 	}, CODE_TIMEOUT_MS);
 	let failures = 0;
 	let keeping: Promise<void> | undefined;
+	let isOut = false;
 	const account = new WhatsAppAccount(
 		{
 			onNews(news: AccountNews) {
@@ -107,6 +113,7 @@ export async function logIn(
 
 					case 'over': {
 						const {reason} = news;
+						isOut = reason === 'logged-out';
 						const text = loginEndTexts[reason] ?? endTexts[reason];
 						waiter.finish(new Error(text));
 						return;
@@ -142,17 +149,19 @@ export async function logIn(
 		await account.openNew();
 		await waiter.wait();
 		await keeping;
+		await account.complete();
 	} catch (error) {
 		// Without the yes of the phone, or half way, the keys are of no use
-		if (keeping) await tellPhone(account);
+		const isTold = !keeping || isOut || (await tellPhone(account));
 		await account.discard();
-		throw error;
+		if (isTold) throw error;
+		const text = `${getErrorText(error)}. ${stillOnPhone}`;
+		throw new Error(text, {cause: error});
 	} finally {
 		clearTimeout(timer);
 		screen.signal.removeEventListener('abort', leave);
 	}
 
-	await account.close();
 	return 'WhatsApp is linked to this computer. Open the chats with: ai1';
 }
 

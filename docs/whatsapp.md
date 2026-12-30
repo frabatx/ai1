@@ -40,7 +40,10 @@ The library runs in another process (`worker/`), started with the permissions of
 
 Each message changes the keys that open the next ones, so an old copy of them is of no use, and a lost key is a message that doesn't open anymore.
 
-- WhatsApp is told that a message has arrived only after its keys are on the disk. The first time one can't be saved, the app stops WhatsApp and says why, rather than going on with keys that are not the ones on the disk. It starts again from those.
+- WhatsApp is told that a message has arrived only after its keys are on the disk. The first time one can't be saved, the app stops WhatsApp and says why, rather than going on with keys that are not the ones on the disk. It starts again from those, and only if you ask: not on its own, also when the process ended right after.
+- A login is good only once the last save is on the disk. If it isn't, the phone is told to forget this computer and nothing is left.
+- Everything the account does (open, close, reconnect, log out) goes one at a time (`WhatsAppAccount.inTurn`). A new process starts, and another window gets in, only once the last process has really ended.
+- A login that failed deletes only what it has written, and only once: what is there later can be of another window.
 - Two programs with the same keys would spoil them, so only one window at a time has WhatsApp. The others say so, and the rest of the chats work there. A window that is only suspended, or left open while the computer slept, keeps its place: it is free again only when that program is over (`storage/with-lock.ts`).
 - Of your profile only the number and the hidden id are kept, which WhatsApp needs to let this computer in. The name and the username are not.
 

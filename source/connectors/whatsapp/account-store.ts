@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import zod from 'zod';
 import {ConfigManager} from '../../config.js';
-import {SecretFile} from '../../storage/secret-file.js';
+import {ChangedFileError, SecretFile} from '../../storage/secret-file.js';
 import type {getSecretKey} from '../../storage/secret-key.js';
 import type {AccountChange, SavedAccount} from './protocol.js';
 
@@ -67,7 +67,10 @@ export class AccountStore {
 	private kept = empty;
 	/** What is not there yet */
 	private waiting: AccountChange[] = [];
+	/** A key that was lost: nothing is written anymore */
 	private failure: Error | undefined;
+	/** How the last write went wrong, also for what can wait */
+	private lastProblem: Error | undefined;
 	private isHeld = false;
 	/** Whether the file on the disk, if there is one, is of someone else */
 	private isNew = false;
@@ -85,6 +88,8 @@ export class AccountStore {
 		const text = await this.file.read();
 		this.waiting = [];
 		this.failure = undefined;
+		this.lastProblem = undefined;
+		this.isHeld = false;
 		this.kept = empty;
 		this.isNew = false;
 		if (text === undefined) return undefined;
@@ -125,11 +130,20 @@ export class AccountStore {
 		await this.writing;
 	}
 
-	/** Of a new account, only what was written from here. */
+	/** @throws if something of what was saved is not on the disk */
+	public async whenKept(): Promise<void> {
+		await this.whenWritten();
+		const problem = this.failure ?? this.lastProblem;
+		if (problem) throw problem;
+	}
+
+	/** Only what is of this account, and once: then it can be of another one. */
 	public async remove(): Promise<void> {
 		this.isHeld = true;
 		await this.writing;
-		if (!this.isNew) await this.file.remove();
+		if (this.isNew) return;
+		await this.file.remove();
+		this.isNew = true;
 	}
 
 	private async writeAfter(previous: Promise<void>): Promise<void> {
@@ -146,6 +160,8 @@ export class AccountStore {
 					JSON.stringify({version: 1, ...content, keys: [...content.keys]}),
 				);
 			} catch (error) {
+				this.lastProblem = error as Error;
+				if (error instanceof ChangedFileError) this.isNew = true;
 				if (changes.some(change => isVital(change))) {
 					this.failure = error as Error;
 				}
@@ -155,6 +171,7 @@ export class AccountStore {
 
 			this.kept = content;
 			this.isNew = false;
+			this.lastProblem = undefined;
 		})();
 		// The one after goes on also if this one fails
 		this.writing = writing.catch(() => undefined);
