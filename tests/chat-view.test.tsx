@@ -1022,8 +1022,10 @@ test.serial(
 test.serial(
 	'pasting a handle or typing an email never tags a person',
 	async t => {
-		const {connector, press} = await openAlice(t);
-		await press('me@alice ', paste('@alice'), ENTER);
+		const {connector, press, waitFor} = await openAlice(t);
+		await press('me@alice ', paste('@alice'));
+		await waitFor('> me@alice @alice');
+		await press(ENTER);
 		await connector.waitForCall('send alice me@alice @alice');
 		t.is(connector.textOptions[0]?.mentions, undefined);
 	},

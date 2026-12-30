@@ -439,22 +439,23 @@ test.serial(
 		await press(ENTER);
 		await connector.waitForCall('photo');
 		await waitFor('not sent to alice');
-		const changes: string[][] = [[TAB], [PASTE, BACKSPACE], [`#${other!} too`]];
-		for (const [index, keys] of changes.entries()) {
-			for (const key of keys) {
-				// eslint-disable-next-line no-await-in-loop -- one after the other
-				await press(key);
-				// eslint-disable-next-line no-await-in-loop -- the photo gets ready
-				await delay(300);
-			}
-
-			// eslint-disable-next-line no-await-in-loop
+		const retry = async (count: number) => {
 			await press(ENTER);
-			// eslint-disable-next-line no-await-in-loop
-			await connector.waitForCall('photo', index + 2);
-			// eslint-disable-next-line no-await-in-loop
+			await connector.waitForCall('photo', count);
 			await waitFor('40×30');
-		}
+		};
+
+		await press(TAB);
+		await waitFor('● View once');
+		await retry(2);
+		await press(PASTE);
+		await waitFor('2 photos 40×30, 40×30');
+		await press(BACKSPACE);
+		await waitFor('Photo 40×30');
+		await retry(3);
+		await press(`#${other!} too`);
+		await waitFor('> #');
+		await retry(4);
 
 		t.is(new Set(ids).size, 4);
 	},

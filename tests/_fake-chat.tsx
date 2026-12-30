@@ -59,7 +59,8 @@ export const delay = async (ms: number) =>
 		setTimeout(resolve, ms);
 	});
 
-let clock = Date.now() - 3_600_000;
+// Chats labelled "Today" must stay on the current day just after midnight.
+let clock = Math.max(Date.now() - 3_600_000, new Date().setHours(0, 0, 0, 0));
 const getNextTime = () => {
 	clock += 1000;
 	return new Date(clock);
