@@ -86,7 +86,7 @@ While writing:
 | `:upload <path>`           | Sends a photo, or an MP4 or MOV video                                            |
 | `:accept`                  | Accepts a request, which can't be answered before                                |
 | `:settings`                | Changes the settings without leaving the app                                     |
-| `#path/to/photo` in a text | Sends that photo, and then the text                                              |
+| `#path/to/photo` in a text | Sends that photo, one for each text, and then the text                           |
 
 ## Settings
 
@@ -118,11 +118,11 @@ What the app does with your messages is in [docs/privacy.md](docs/privacy.md). I
 - Every connection must reach a server of the service whose certificate really belongs to it: a proxy that reads the traffic is refused before anything of yours is sent.
 - There is no telemetry, and no server of this project: the app talks only to the services you log in to.
 
-| What                                         | Where                       |
-| -------------------------------------------- | --------------------------- |
-| Settings                                     | `~/.config/ai1/config.yaml` |
-| Encrypted sessions, and downloads            | `~/.local/share/ai1`        |
-| Logs, without messages, deleted in two weeks | `~/.local/state/ai1/logs`   |
+| What                                       | Where                       |
+| ------------------------------------------ | --------------------------- |
+| Settings                                   | `~/.config/ai1/config.yaml` |
+| Encrypted sessions, and downloads          | `~/.local/share/ai1`        |
+| Logs, without messages, kept for two weeks | `~/.local/state/ai1/logs`   |
 
 `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` are respected.
 

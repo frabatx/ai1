@@ -609,16 +609,13 @@ export class CaaLogin {
 			};
 		}
 
-		const markers = strings.filter(
-			text => text.startsWith('CAA_') && text.includes(':'),
-		);
 		this.warnResponse(
 			'login returned no session or supported verification',
 			result,
 		);
 		return {
 			status: 'error',
-			error: markers.some(marker => marker.startsWith('CAA_LOGIN_FALLBACK:'))
+			error: strings.some(text => text.startsWith('CAA_LOGIN_FALLBACK:'))
 				? 'Instagram rejected this login (check your username and password, or try again later).'
 				: 'Instagram did not return a session. If you are sure your credentials are correct, wait a while before retrying; repeated attempts get rate limited.',
 		};

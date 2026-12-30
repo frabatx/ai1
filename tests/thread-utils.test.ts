@@ -61,6 +61,16 @@ test('catching up adds what was missed and removes what was unsent', t => {
 	t.deepEqual(toIds(messages), ['a', 'b', 'c', 'd', 'live']);
 });
 
+test('nothing is left of a chat that was emptied elsewhere', t => {
+	const mine = {...at('mine', 6), delivery: 'sent'} as const;
+	const open = [at('a', 1), mine, at('live', 9)];
+	const before = new Set(['a', 'mine']);
+	const left = catchUpMessages(open, [], before).messages;
+	t.deepEqual(toIds(left), ['mine', 'live']);
+	// Not known to be the whole chat
+	t.deepEqual(catchUpMessages(open, []).messages, open);
+});
+
 test('after missing more than a page the chat starts again from the latest', t => {
 	const sending = {...at('mine', 6), delivery: 'sending'} as const;
 	const {messages, hasGap} = catchUpMessages(

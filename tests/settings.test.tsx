@@ -120,6 +120,17 @@ test.serial('the config command changes only what it knows', async t => {
 		t.false(getChatSettings().viewOnce);
 	}
 
+	for (const key of ['chat.previews', 'chat.sound', 'chat.voiceAutoplay']) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await config.set(key, 'false');
+	}
+
+	t.like(getChatSettings(), {
+		previews: 'off',
+		sound: false,
+		voiceAutoplay: false,
+	});
+
 	for (const wrong of ['true', 'false', 1, []]) {
 		// eslint-disable-next-line no-await-in-loop -- one at a time
 		await config.set('instagram.gifs', wrong);

@@ -12,6 +12,7 @@ import {UncertainSendError} from '../source/chat/send-problem.js';
 import {
 	ENTER,
 	ESCAPE,
+	FakeConnector,
 	PASTE,
 	TAB,
 	delay,
@@ -121,12 +122,15 @@ test('the text goes after its photo, and both come back if refused', async t => 
 
 test('a photo stays in its chat', async t => {
 	const connector = makeConnector();
+	connector.photoTime = 1000;
 	connector.clipboard = {picture: await picture()};
 	const {waitFor, press, getFrame} = await open(t, connector);
 	await waitFor('hello from alice');
 	await press(ENTER, PASTE);
 	await waitFor('40×30');
-	await press(ENTER, ESCAPE);
+	await press(ENTER);
+	await waitFor('Sending the photo');
+	await press(ESCAPE);
 	await waitFor('hello from bob');
 	await press('j', ENTER);
 	await waitFor(/^bob /);
@@ -430,34 +434,54 @@ test('a photo in the text does not go with the one attached', async t => {
 test('what is left of a text cannot send another photo by itself', async t => {
 	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ai1-photo-'));
 	t.teardown(async () => fs.rm(directory, {recursive: true}));
-	const file = path.join(directory, 'late.png');
+	const [first, second] = ['a.png', 'b.png'].map(name =>
+		path.join(directory, name),
+	);
+	await fs.writeFile(first!, await picture());
+	await fs.writeFile(second!, await picture(50));
+
 	const connector = makeConnector();
-	connector.photoTime = 1000;
-	const attached = await picture();
-	connector.clipboard = {picture: attached};
 	const {waitFor, press} = await open(t, connector);
 	await waitFor('hello from alice');
-	await press(ENTER, PASTE);
-	await waitFor('40×30');
-	await press(TAB, `#${file} look`, ENTER);
-	await waitFor('Sending the photo');
-	// It was not there when it was checked
-	await fs.writeFile(file, attached);
-	await waitFor('Only the photo was sent to alice');
-	await press(ENTER);
-	await delay(200);
-	const getSent = () =>
-		connector.names().filter(name => /^(photo|send)/.test(String(name)));
-	t.deepEqual(getSent(), ['photo alice 40x30 once']);
+	connector.sendText = async () => {
+		throw new Error('Refused');
+	};
 
-	// Changing it means wanting it
-	connector.photoTime = 100;
-	await press('!', ENTER);
-	await delay(800);
-	t.deepEqual(getSent().slice(1), [
-		'photo alice 40x30 keep',
-		'send alice look!',
-	]);
+	await press(ENTER, `#${first} ${second}`, ENTER);
+	await waitFor('Only the photo was sent to alice');
+
+	// Alone, the path of a photo is that photo, dropped there: not this one
+	Object.assign(connector, {sendText: FakeConnector.prototype.sendText});
+	await press(ENTER);
+	await connector.waitForCall('send');
+	t.deepEqual(
+		connector.names().filter(name => /^(photo|send)/.test(String(name))),
+		['photo alice 40x30 keep', `send alice ${second}`],
+	);
+});
+
+test('no other photo goes with an answer while one is attached', async t => {
+	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ai1-photo-'));
+	t.teardown(async () => fs.rm(directory, {recursive: true}));
+	const file = path.join(directory, 'a.png');
+	await fs.writeFile(file, await picture());
+
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	await press(TAB);
+	await press(':');
+	connector.clipboard = {picture: await picture(50)};
+	await press('reply ', PASTE);
+	await waitFor('50×30');
+	await press(`#${file} look`, ENTER);
+	await waitFor('One photo at a time');
+	await waitFor('50×30');
+	t.false(
+		connector.names().some(name => /^(photo|send|reply)/.test(String(name))),
+	);
 });
 
 test('Enter counts only for the photo that was there', async t => {

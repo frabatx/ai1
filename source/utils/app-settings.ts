@@ -8,7 +8,10 @@ export type AppSetting = {
 	readonly label: string;
 	readonly help: string;
 	readonly defaultValue: SettingValue;
-	/** What a value that makes no sense means, if not the default */
+	/**
+	 * What a value that makes no sense means, if not the default: never more
+	 * shown, played or told than what the user may have wanted
+	 */
 	readonly safeValue?: SettingValue;
 	readonly options: ReadonlyArray<{value: SettingValue; label: string}>;
 	/** The numbers that can be written by hand, also in between the options */
@@ -27,6 +30,7 @@ export const appSettings: readonly AppSetting[] = [
 		label: 'Thumbnails',
 		help: 'Size of photos and videos inside a conversation.',
 		defaultValue: 'small',
+		safeValue: 'off',
 		options: [
 			{value: 'off', label: 'off'},
 			{value: 'small', label: 'small'},
@@ -53,6 +57,7 @@ export const appSettings: readonly AppSetting[] = [
 		label: 'Video sound',
 		help: 'Videos start with sound. Press m while watching to change it just once.',
 		defaultValue: true,
+		safeValue: false,
 		options: onOff,
 	},
 	{
@@ -72,6 +77,7 @@ export const appSettings: readonly AppSetting[] = [
 		label: 'Voice autoplay',
 		help: 'When a voice message ends, the one the same person sent right after it starts on its own.',
 		defaultValue: true,
+		safeValue: false,
 		options: onOff,
 	},
 	{

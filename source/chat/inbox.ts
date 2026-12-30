@@ -116,9 +116,10 @@ export class Inbox {
 	/** Takes note of the latest messages of a chat. */
 	public addPage(
 		threadId: string,
-		{messages, activity, cursor}: MessagePage,
+		{messages, activity, cursor, isRequest}: MessagePage,
 		askedAt: number,
 	): void {
+		if (isRequest !== undefined) this.setRequest(threadId, isRequest);
 		const items = activity ? [...messages, activity] : messages;
 		this.readState.addPage(threadId, items, {askedAt, isWhole: !cursor});
 	}
@@ -184,7 +185,18 @@ export class Inbox {
 
 		this.accepted.set(thread.id, {at: this.now(), clock: Date.now()});
 		this.expireOthers(folder);
-		this.others.set(thread.id, {...thread, isRequest: false});
+		this.others.set(thread.id, thread);
+		this.setRequest(thread.id, false);
+	}
+
+	/** The list may not know, or not anymore. */
+	private setRequest(threadId: string, isRequest: boolean): void {
+		if (Boolean(this.getThread(threadId)?.isRequest) === isRequest) return;
+		this.change(threadId, threads =>
+			threads.map(thread =>
+				thread.id === threadId ? {...thread, isRequest} : thread,
+			),
+		);
 	}
 
 	/** Takes out of the requests those accepted, which can still be there. */

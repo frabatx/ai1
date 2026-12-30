@@ -1,3 +1,4 @@
+import {getSystemErrorMap} from 'node:util';
 import {sanitizeText} from './safe-content.js';
 
 // The computer does not find the way to the service
@@ -60,8 +61,24 @@ export function getErrorText(error: unknown): string {
 export const noBrowserMessage = 'The browser did not open';
 export const notLoadedMessage = 'Not sent: this chat is not loaded yet.';
 
-/** `IgResponseError 400`, without the message: it can say who and what. */
-export function describeError(error: unknown): string {
+// An error can go around in circles, one the cause of the other
+const MAX_CAUSES = 3;
+const SYSTEM_CODES = new Set(
+	[...getSystemErrorMap().values()].map(([name]) => name),
+);
+
+/** Whether a code is of the system or of Node, and not of a service */
+const isKnownCode = (code: unknown): code is string =>
+	typeof code === 'string' &&
+	(SYSTEM_CODES.has(code) ||
+		[...OFFLINE_CODES, ...INTERRUPTED_CODES].includes(code) ||
+		/^(?:UND_)?ERR_[A-Z\d_]{1,60}$/.test(code));
+
+/**
+ * `IgResponseError 400`, with nothing that a service or a file can have written:
+ * not the message, that says who and what, nor the name, that can be changed.
+ */
+export function describeError(error: unknown, depth = 0): string {
 	if (!(error instanceof Error)) return typeof error;
 
 	const {code, status, response} = error as {
@@ -69,14 +86,13 @@ export function describeError(error: unknown): string {
 		status?: unknown;
 		response?: {statusCode?: unknown};
 	};
-	const kind = [error.name, code, status ?? response?.statusCode]
-		.filter(
-			part =>
-				typeof part === 'number' ||
-				(typeof part === 'string' && /^\w{1,40}$/.test(part)),
-		)
-		.join(' ');
-	return error.cause instanceof Error
-		? `${kind}, because of ${describeError(error.cause)}`
+	const {constructor} = Object.getPrototypeOf(error) as Error;
+	const parts = [constructor.name];
+	if (isKnownCode(code)) parts.push(code);
+	const number = response?.statusCode ?? status;
+	if (typeof number === 'number') parts.push(String(number));
+	const kind = parts.join(' ');
+	return error.cause instanceof Error && depth < MAX_CAUSES
+		? `${kind}, because of ${describeError(error.cause, depth + 1)}`
 		: kind;
 }

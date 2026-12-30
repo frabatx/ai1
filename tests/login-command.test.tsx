@@ -20,13 +20,14 @@ const {SessionStore} =
 	await import('../source/connectors/instagram/session.js');
 const {default: LogoutInstagram} =
 	await import('../source/commands/logout/instagram.js');
+const {ConfigManager} = await import('../source/config.js');
 const {openInstagram} = await import('../source/connectors/instagram/open.js');
 const {createContextualLogger} = await import('../source/utils/logger.js');
 
 type Fakes = Partial<
 	Pick<
 		InstanceType<typeof InstagramAccount>,
-		'login' | 'submitLoginCode' | 'imitateOpening' | 'startChallenge'
+		'login' | 'submitLoginCode' | 'imitateOpening'
 	>
 >;
 
@@ -138,13 +139,19 @@ test.serial('a login that cannot be kept is not a login', async t => {
 	const logIn = async () => {
 		const account = new InstagramAccount('erin');
 		account.ig.state.generateDevice('erin');
-		Object.assign(account.ig.challenge, {
-			async sendSecurityCode() {
-				// Whatever it is, it is right
-			},
+		// The code is the right one, whatever it is
+		Object.assign(account, {
+			caaLogin: {submitCode: async () => ({status: 'success'})},
 		});
-		return account.sendChallengeCode('123456');
+		return account.submitLoginCode('123456');
 	};
+
+	const file = path.join(dataDir, 'instagram/erin/session');
+	const isThere = async () =>
+		fs.access(file).then(
+			() => true,
+			() => false,
+		);
 
 	// Not a file: the key cannot be there
 	process.env['AI1_KEY_FILE'] = dataDir;
@@ -157,8 +164,37 @@ test.serial('a login that cannot be kept is not a login', async t => {
 	process.env['AI1_KEY_FILE'] = keyFile;
 	t.deepEqual(await logIn(), {success: true, username: 'erin'});
 	t.is(getSavedUsername(), 'erin');
+
+	// One that ends at once does not take the place of the one that works
+	const good = await fs.readFile(file);
 	isWorking = false;
 	t.like(await logIn(), {success: false});
+	t.deepEqual(await fs.readFile(file), good);
+	isWorking = true;
+
+	// Whoever comes after leaves nothing of the one before
+	await keepSession();
+	await saveUsername('alice');
+	t.like(await logIn(), {success: true});
+	await t.throwsAsync(
+		fs.access(path.join(dataDir, 'instagram/alice/session')),
+		{code: 'ENOENT'},
+	);
+
+	// Nor does a session that nobody could find again stay there
+	await fs.rm(file);
+	await saveUsername('alice');
+	const settings = ConfigManager.getInstance();
+	const {set} = settings;
+	settings.set = async () => {
+		throw new Error('The disk is full');
+	};
+
+	t.like(await logIn(), {success: false});
+	settings.set = set;
+	t.false(await isThere());
+	await saveUsername('erin');
+	t.like(await logIn(), {success: true});
 
 	// Without its key it cannot be opened, and a new one would not help
 	await fs.rm(keyFile);
@@ -167,6 +203,27 @@ test.serial('a login that cannot be kept is not a login', async t => {
 	});
 	await t.throwsAsync(fs.access(keyFile), {code: 'ENOENT'});
 	await saveUsername(undefined);
+});
+
+test.serial('once it is over nothing keeps the app open', async t => {
+	const signals: unknown[] = [];
+	const {kill} = process;
+	t.teardown(() => {
+		process.kill = kill;
+	});
+	process.kill = (_pid, signal) => {
+		signals.push(signal);
+		return true;
+	};
+
+	const {getFrame, press} = await open(t, {login: async () => loggedIn});
+	await press('\u0003');
+	t.deepEqual(signals, ['SIGINT']);
+	await press('alice', ENTER, 'hidden', ENTER);
+	t.true(getFrame().includes('Logged in as @alice'));
+	// The keys are the ones of the terminal again
+	await press('\u0003');
+	t.is(signals.length, 1);
 });
 
 test.serial('a session that works is not replaced', async t => {

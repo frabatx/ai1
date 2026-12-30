@@ -14,8 +14,6 @@ const SHOWN_LOGS = 10;
 type Step = {
 	readonly name: 'working' | 'password' | 'code' | 'done' | 'failed';
 	readonly message?: string;
-	/** What to do with the code Instagram asks for */
-	readonly sendCode?: (code: string) => Promise<LoginResult>;
 };
 
 type LoginViewProperties = {
@@ -37,10 +35,14 @@ export default function LoginView({
 	const [step, setStep] = useState<Step>({name: 'working'});
 	const [code, setCode] = useState('');
 
-	useInput((input, key) => {
-		// While the app listens to the keys, the terminal does not do it
-		if (key.ctrl && input === 'c') process.kill(process.pid, 'SIGINT');
-	});
+	useInput(
+		(input, key) => {
+			// While the app listens to the keys, the terminal does not do it
+			if (key.ctrl && input === 'c') process.kill(process.pid, 'SIGINT');
+		},
+		// Listening keeps the app open
+		{isActive: step.name !== 'done' && step.name !== 'failed'},
+	);
 
 	useEffect(() => {
 		if (step.name === 'failed') process.exitCode = 1;
@@ -56,14 +58,6 @@ export default function LoginView({
 				setStep({
 					name: 'code',
 					message: result.verificationMessage,
-					sendCode: async code => account.submitLoginCode(code),
-				});
-			} else if (result.checkpointError) {
-				await account.startChallenge();
-				setStep({
-					name: 'code',
-					message: 'Instagram has sent you a code to check that it is you.',
-					sendCode: async code => account.sendChallengeCode(code),
 				});
 			} else {
 				setStep({name: 'failed', message: `Not logged in: ${result.error}`});
@@ -129,7 +123,7 @@ export default function LoginView({
 							onSubmit={() => {
 								if (!code.trim()) return;
 								setStep({name: 'working', message: 'Checking the code...'});
-								void follow(async () => step.sendCode!(code.trim()));
+								void follow(async () => account.submitLoginCode(code.trim()));
 								setCode('');
 							}}
 						/>

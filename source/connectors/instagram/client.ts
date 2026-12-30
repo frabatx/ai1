@@ -110,9 +110,15 @@ export class InstagramClient
 	private isClosed = false;
 	private problem: string | undefined;
 
-	// Chats whose sender must not notice anything until the user accepts
-	private readonly requestThreadIds = new Set<string>();
-	private readonly acceptedAt = new Map<string, number>();
+	/**
+	 * Whether a chat is a request, by its id: who wrote it must not notice
+	 * anything until the user accepts. Older answers than `since` do not count
+	 */
+	private readonly requests = new Map<
+		string,
+		{readonly isRequest: boolean; readonly since: number}
+	>();
+
 	/** The numbers of the photos that may have arrived, by chat and content */
 	private readonly unconfirmedPhotos = new Map<string, string>();
 	/** How many times each view-once photo or video was opened from here */
@@ -241,7 +247,7 @@ export class InstagramClient
 			});
 			return fuse
 				.search(query, {limit: MAX_SEARCH_RESULTS})
-				.map(({item}) => item);
+				.map(({item}) => ({...item, isRequest: this.isRequest(item.id)}));
 		});
 	}
 
@@ -273,11 +279,10 @@ export class InstagramClient
 			const {thread} = await this.ig.directThread.getByParticipants([personId]);
 			if (!thread) throw new Error('This chat cannot be opened');
 
-			const found = this.toThread(
+			return this.toThread(
 				thread as unknown as DirectInboxFeedResponseThreadsItem,
+				askedAt,
 			);
-			this.noteRequest(found, askedAt);
-			return found;
 		});
 	}
 
@@ -285,12 +290,16 @@ export class InstagramClient
 		threadId: string,
 		cursor?: string,
 	): Promise<MessagePage> {
+		const askedAt = Date.now();
 		return this.attempt('load the messages', async () => {
-			const thread = this.ig.feed.directThread({
+			const feed = this.ig.feed.directThread({
 				thread_id: threadId,
 				oldest_cursor: cursor ?? '',
 			});
-			const items = await thread.items();
+			const {thread} = await feed.request();
+			// The list does not always say it
+			this.noteRequest(threadId, thread.pending, askedAt);
+			const {items} = thread;
 			const parse = (item: (typeof items)[number], isPreview = false) =>
 				this.parseItem(item, threadId, isPreview);
 			const messages = items
@@ -303,8 +312,9 @@ export class InstagramClient
 
 			return {
 				messages: messages.reverse(),
-				cursor: thread.cursor,
+				cursor: feed.cursor,
 				activity,
+				isRequest: this.isRequest(threadId),
 			};
 		});
 	}
@@ -377,8 +387,9 @@ export class InstagramClient
 				form: this.getForm(),
 			}),
 		);
-		this.requestThreadIds.delete(threadId);
-		this.acceptedAt.set(threadId, Date.now());
+		// For a while an answer can still have it among the requests
+		const since = Date.now() + SETTLE_MS;
+		this.requests.set(threadId, {isRequest: false, since});
 	}
 
 	public async markAsOpened(
@@ -543,11 +554,12 @@ export class InstagramClient
 			this.usernames.set(String(user.pk), getName(user));
 		}
 
-		const threads = inbox.map(thread =>
-			this.toThread({...thread, pending: isRequests || thread.pending}),
+		return inbox.map(thread =>
+			this.toThread(
+				{...thread, pending: isRequests || thread.pending},
+				askedAt,
+			),
 		);
-		for (const thread of threads) this.noteRequest(thread, askedAt);
-		return threads;
 	}
 
 	/** The latest chats of all the folders, but for the requests. */
@@ -563,18 +575,24 @@ export class InstagramClient
 		return threads;
 	}
 
-	/** An answer can still have among the requests one that was accepted. */
-	private noteRequest({id, isRequest}: Thread, askedAt: number): void {
-		if (!isRequest) {
-			this.requestThreadIds.delete(id);
-		} else if (askedAt > (this.acceptedAt.get(id) ?? 0) + SETTLE_MS) {
-			this.requestThreadIds.add(id);
-		}
+	/** An answer that says nothing, or came late, changes nothing. */
+	private noteRequest(
+		threadId: string,
+		isRequest: boolean | undefined,
+		askedAt: number,
+	): void {
+		const {since = 0} = this.requests.get(threadId) ?? {};
+		if (isRequest === undefined || askedAt < since) return;
+		this.requests.set(threadId, {isRequest, since: askedAt});
+	}
+
+	private isRequest(threadId: string): boolean {
+		return this.requests.get(threadId)?.isRequest ?? false;
 	}
 
 	/** Whatever the interface does, a request gets no sign of life. */
 	private assertAccepted(threadId: string): void {
-		if (this.requestThreadIds.has(threadId)) {
+		if (this.isRequest(threadId)) {
 			throw new Error('Accept the request first with :accept');
 		}
 	}
@@ -790,7 +808,11 @@ export class InstagramClient
 		return others.map(user => getName(user)).join(', ') || 'You';
 	}
 
-	private toThread(thread: DirectInboxFeedResponseThreadsItem): Thread {
+	private toThread(
+		thread: DirectInboxFeedResponseThreadsItem,
+		askedAt: number,
+	): Thread {
+		this.noteRequest(thread.thread_id, thread.pending, askedAt);
 		return {
 			id: thread.thread_id,
 			title: sanitizeText(this.getThreadTitle(thread)),
@@ -807,7 +829,7 @@ export class InstagramClient
 			isMarkedUnread: (thread as any).marked_as_unread === true,
 			muted: Boolean(thread.muted),
 			// Whichever the list: who is only asking must not notice anything
-			isRequest: thread.pending ?? this.requestThreadIds.has(thread.thread_id),
+			isRequest: this.isRequest(thread.thread_id),
 			isGroup: thread.is_group,
 			seenAt: getSeenByOthersAt(
 				thread.last_seen_at as unknown,

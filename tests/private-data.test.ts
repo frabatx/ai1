@@ -5,6 +5,7 @@ import http from 'node:http';
 import type {AddressInfo} from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
+import {setTimeout as wait} from 'node:timers/promises';
 import test, {type ExecutionContext} from 'ava';
 import debugModule from 'debug';
 import {Jimp} from 'jimp';
@@ -271,6 +272,36 @@ test('a request that was accepted stays so, whatever an older answer says', asyn
 	await t.notThrowsAsync(client.markAsUnread('9'));
 });
 
+test('an answer that comes late does not make a request less of one', async t => {
+	const {client, ig} = makeClient();
+	const getAnswer = (pending: boolean) => ({
+		body: {
+			inbox: {
+				threads: [{thread_id: '9', thread_title: 'Someone', pending}],
+				has_older: false,
+			},
+		},
+	});
+	const answers: Array<(value: unknown) => void> = [];
+	ig['request']!['send'] = async () =>
+		new Promise(resolve => {
+			answers.push(resolve);
+		});
+
+	const early = client.searchThreads('Someone');
+	await wait(5);
+	const late = client.getThreads('general');
+	await wait(5);
+	answers[1]!(getAnswer(true));
+	await late;
+	answers[0]!(getAnswer(false));
+	const [found] = await early;
+	t.true(found!.isRequest);
+	await t.throwsAsync(client.markAsSeen('9', '1', false), {
+		message: /:accept/,
+	});
+});
+
 test('a photo that may have arrived is sent again with the same number', async t => {
 	const {account, client, ig} = makeClient();
 	account.ig.state.generateDevice('someone');
@@ -321,7 +352,11 @@ test('of a request the logs say where it goes and why it was refused', t => {
 		),
 		'GET /api/v1/users/#/usernameinfo/ failed: login_required',
 	);
-	for (const answer of ['<html>\nzelda</html>', '{"message":"Hi zelda"}']) {
+	for (const answer of [
+		'<html>\nzelda</html>',
+		'{"message":"Hi zelda"}',
+		'{"item":{"message":"zelda_loves_link"}}',
+	]) {
 		t.is(
 			describeRequest(`Request GET /api/v1/x/ failed: ${answer}`),
 			'GET /api/v1/x/ failed: (answer not kept)',
@@ -349,11 +384,19 @@ test.serial('nothing private ends in the files of the logs', async t => {
 	const left = await fs.readdir(directory);
 	t.deepEqual(left.sort(), ['other.log', 'session-notes.log']);
 
+	const cause: Error = Object.assign(new TypeError('zelda'), {
+		name: 'zelda',
+		code: 'ECONNRESET',
+	});
+	// They can go around in circles
+	cause.cause = cause;
 	const problem = Object.assign(new Error('zelda wrote this'), {
-		code: 'EXAMPLE',
+		name: 'zelda',
+		code: 'ZELDA',
+		status: 'zelda',
 		stack: 'zelda',
 		response: {statusCode: 400, body: {user: 'zelda'}},
-		cause: new TypeError('zelda'),
+		cause,
 	});
 	const logger = createContextualLogger('Test');
 	for (const error of [problem, 'zelda', {name: 'zelda'}, ['zelda']]) {
@@ -394,7 +437,7 @@ test.serial('nothing private ends in the files of the logs', async t => {
 
 	t.regex(
 		written,
-		/ERROR \[Test]: It failed: Error EXAMPLE 400, because of TypeError\n/,
+		/ERROR \[Test]: It failed: Error 400, because of TypeError ECONNRESET(?:, because of TypeError ECONNRESET)*\n/,
 	);
 	t.regex(written, /GET \/api\/v1\/users\/#\/\n/);
 	t.regex(written, /\[InstagramClient]: Failed to /);

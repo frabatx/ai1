@@ -1,3 +1,4 @@
+import {globalAgent} from 'node:https';
 import process from 'node:process';
 import tls, {type PeerCertificate} from 'node:tls';
 import {isGifHost, isInstagramHost} from './known-servers.js';
@@ -50,6 +51,17 @@ export function describeServers(servers = getVerifiedServers()): string {
 
 const oldNodeMessage =
 	'The checks on who answers need Node.js 22.19, 24.5 or later: update it, or run "ai1 config instagram.strictConnection false"';
+
+const proxyMessage =
+	'Node.js is told to send everything through a proxy, which would see who you talk to: open the app without NODE_USE_ENV_PROXY and --use-env-proxy';
+
+/** Whether Node was started to use the proxies of the environment, if any. */
+const isProxyInUse = () => {
+	const {proxyEnv} = globalAgent.options as {proxyEnv?: NodeJS.ProcessEnv};
+	return Object.entries(proxyEnv ?? {}).some(
+		([name, value]) => /^https?_proxy$/i.test(name) && value,
+	);
+};
 
 let isActive = false;
 
@@ -124,7 +136,7 @@ export function checkServer(
 
 /**
  * Makes every connection of the app, whichever library opens it, refuse a
- * server that cannot prove who it is.
+ * server that cannot prove who it is, and go straight to it.
  *
  * When strict, a certificate added to this computer is not enough either, as
  * company proxies and antivirus programs do to read the traffic: it must come
@@ -135,6 +147,7 @@ export function secureConnections({isStrict}: {isStrict: boolean}): void {
 	// Setting it to 0 turns every check off
 	delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
 	tls.DEFAULT_MIN_VERSION = 'TLSv1.2';
+	if (isProxyInUse()) throw new Error(proxyMessage);
 	if (!isStrict || isActive) return;
 
 	// Without it the certificates added to this computer would still be accepted

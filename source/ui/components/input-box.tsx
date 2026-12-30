@@ -185,13 +185,7 @@ export default function InputBox({
 			changeMessage(newMessage);
 		} else if (autocomplete.type === 'filePath') {
 			const textBefore = message.slice(0, autocomplete.triggerIndex);
-			// If triggerIndex is 0, we're at the start of the message
-			// added auto append of quots.
-			const newMessage =
-				autocomplete.triggerIndex === 0
-					? `#"${suggestion}"`
-					: `${textBefore}#"${suggestion}"`;
-			changeMessage(newMessage);
+			changeMessage(`${textBefore}#"${suggestion}"`);
 		}
 
 		setAutocomplete(initialAutocompleteState);

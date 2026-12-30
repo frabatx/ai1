@@ -1,4 +1,3 @@
-import {IgCheckpointError} from 'instagram-private-api';
 import {IgApiClientExt} from 'instagram_mqtt';
 import {ChangedFileError} from '../../storage/secret-file.js';
 import {getErrorText} from '../../utils/error-text.js';
@@ -14,7 +13,11 @@ import {
 	secureRequestOptions,
 } from './secure-connections.js';
 import {SessionStore} from './session.js';
-import {getBackgroundLimit, saveUsername} from './settings.js';
+import {
+	getBackgroundLimit,
+	getSavedUsername,
+	saveUsername,
+} from './settings.js';
 
 const PRE_LOGIN_TIMEOUT_MS = 15_000;
 
@@ -24,7 +27,6 @@ export type LoginResult = {
 	success: boolean;
 	error?: string;
 	username?: string;
-	checkpointError?: IgCheckpointError;
 	/** Set when Instagram asks for a verification code; pass it to `submitLoginCode` */
 	verificationMessage?: string;
 };
@@ -37,10 +39,6 @@ async function toResult(
 	try {
 		return await step();
 	} catch (error) {
-		if (error instanceof IgCheckpointError) {
-			return {success: false, checkpointError: error};
-		}
-
 		logger.error(`Failed: ${what}`, error);
 		return {success: false, error: getErrorText(error)};
 	}
@@ -144,17 +142,6 @@ export class InstagramAccount {
 		);
 	}
 
-	public async startChallenge(): Promise<void> {
-		await this.ig.challenge.auto(true);
-	}
-
-	public async sendChallengeCode(code: string): Promise<LoginResult> {
-		return toResult('answering the challenge', async () => {
-			await this.ig.challenge.sendSecurityCode(code);
-			return this.finishLogin();
-		});
-	}
-
 	/**
 	 * Asks for what the official app asks for when it opens.
 	 *
@@ -244,9 +231,14 @@ export class InstagramAccount {
 	private async finishLogin(): Promise<LoginResult> {
 		const {username} = this;
 		this.caaLogin = undefined;
+		// Before it takes the place of one that may still work
+		if (!(await this.imitateOpening())) {
+			return {success: false, error: 'Instagram ended the session at once'};
+		}
+
 		try {
 			await this.saveSession();
-			await saveUsername(username);
+			await this.becomeSavedUser();
 		} catch (error) {
 			logger.error('The new session was not saved', error);
 			return {
@@ -256,8 +248,22 @@ export class InstagramAccount {
 		}
 
 		this.keepSession();
-		return (await this.imitateOpening())
-			? {success: true, username}
-			: {success: false, error: 'Instagram ended the session at once'};
+		return {success: true, username};
+	}
+
+	/** A session of anyone but the saved user could be neither used nor removed. */
+	private async becomeSavedUser(): Promise<void> {
+		const {username, store} = this;
+		const previous = getSavedUsername();
+		// Some disks take two names for the same if only the capitals change
+		const isSame = previous?.toLowerCase() === username?.toLowerCase();
+		try {
+			await saveUsername(username);
+		} catch (error) {
+			if (!isSame) await store?.deleteSession();
+			throw error;
+		}
+
+		if (previous && !isSame) await new SessionStore(previous).deleteSession();
 	}
 }

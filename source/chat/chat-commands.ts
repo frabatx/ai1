@@ -52,6 +52,15 @@ export type ChatCommand = {
 const selectFirstMessage = 'Select a message first';
 export const acceptFirstMessage = 'Accept the request first with :accept';
 
+/** Why nothing can be sent in a chat now, if so */
+const getSendProblem = ({
+	chatState,
+	isReady,
+}: ChatCommandContext): string | undefined => {
+	if (chatState.currentThread?.isRequest) return acceptFirstMessage;
+	return isReady ? undefined : notLoadedMessage;
+};
+
 /** The selected message, unless it is still on its way. */
 const getSelected = ({
 	messages,
@@ -293,10 +302,11 @@ export const chatCommands: Record<string, ChatCommand> = {
 
 export type ChatCommandResult = {
 	isCommand: boolean;
-	/** Whether what was typed was used, and can be forgotten */
+	/** Whether what was typed was used, or can be: if not, it is given back */
 	isDone: boolean;
 	systemMessage: string | undefined;
-	processedText?: string;
+	/** What is not a command, as the other person has to read it */
+	textToSend?: string;
 };
 
 const isSettings = (text: string) => text.trim().toLowerCase() === '/settings';
@@ -314,13 +324,13 @@ export async function parseAndDispatchChatCommand(
 	}
 
 	if (!isChatCommand(text)) {
+		const systemMessage = getSendProblem(context);
 		return {
 			isCommand: false,
-			isDone: true,
-			systemMessage: undefined,
-			// Allow sending a literal ':' by escaping with '::'
-			// Convert '::text' to ':text' and treat as a regular message
-			...(text.startsWith('::') && {processedText: text.slice(1)}),
+			isDone: systemMessage === undefined,
+			systemMessage,
+			// '::' is for a text that starts with a ':'
+			textToSend: text.startsWith('::') ? text.slice(1) : text,
 		};
 	}
 
@@ -335,13 +345,8 @@ export async function parseAndDispatchChatCommand(
 	});
 
 	if (!command) return refuse(`Unknown command: :${cmd}`);
-	if (!command.isQuiet) {
-		if (context.chatState.currentThread?.isRequest) {
-			return refuse(acceptFirstMessage);
-		}
-
-		if (!context.isReady) return refuse(notLoadedMessage);
-	}
+	const problem = command.isQuiet ? undefined : getSendProblem(context);
+	if (problem) return refuse(problem);
 
 	logger.debug(`Executing chat command: ${cmd}`);
 	try {

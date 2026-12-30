@@ -7,7 +7,11 @@ import {Buffer} from 'node:buffer';
 const HEADER_LENGTH = 8;
 const LONG_HEADER_LENGTH = 16;
 /** Those that lead from the index to the lists of positions */
-const CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl']);
+const CONTAINERS = ['moov', 'trak', 'mdia', 'minf', 'stbl'];
+/** Before the index or the content there are only a few, and small */
+const MAX_START_LENGTH = 1024 * 1024;
+/** Far more than any video has, one next to the other */
+const MAX_BOXES = 1000;
 
 type Box = {
 	readonly name: string;
@@ -38,24 +42,38 @@ function readBox(data: Uint8Array, start: number): Box | undefined {
 	return {name, start, contentStart, end};
 }
 
+/** Throws if they make no sense: then the player says what is wrong. */
 function readBoxes(data: Uint8Array, start: number, end: number): Box[] {
 	const boxes: Box[] = [];
-	for (let at = start; at < end; ) {
+	// A few bytes can be left after the last one
+	for (let at = start; at + HEADER_LENGTH <= end; ) {
 		const box = readBox(data, at);
-		if (!box || box.end < box.contentStart) break;
-		boxes.push({...box, end: Math.min(box.end, end)});
-		at = box.end;
+		const boxEnd = box?.end === Infinity ? end : box?.end;
+		const isBroken =
+			!box || !boxEnd || boxEnd < box.contentStart || boxEnd > end;
+		if (isBroken || boxes.length === MAX_BOXES) {
+			throw new RangeError(`Not a box at ${at}`);
+		}
+
+		boxes.push({...box, end: boxEnd});
+		at = boxEnd;
 	}
 
 	return boxes;
 }
 
-/** Whether the index is at the end, or nothing if more is needed to know. */
-function isIndexLast(data: Uint8Array): boolean | undefined {
+/**
+ * Whether the index is at the end.
+ *
+ * @returns how much of the file is needed to know, when what is here is not
+ * enough
+ */
+function isIndexLast(data: Uint8Array): boolean | number {
 	for (let at = 0; ; ) {
-		const box = readBox(data, at);
-		if (!box) return undefined;
 		// Not an MP4, or one that makes no sense: the player says so
+		if (at > MAX_START_LENGTH) return false;
+		const box = readBox(data, at);
+		if (!box) return at + LONG_HEADER_LENGTH;
 		if (at === 0 && box.name !== 'ftyp') return false;
 		if (box.name === 'moov' || box.end < box.contentStart) return false;
 		if (box.name === 'mdat') return true;
@@ -63,15 +81,20 @@ function isIndexLast(data: Uint8Array): boolean | undefined {
 	}
 }
 
-/** Changes, in an index, the positions of what moves with it. */
+/**
+ * Changes, in an index, the positions of what moves with it.
+ *
+ * @param depth - How many boxes it is in: each kind has its own place
+ */
 function movePositions(
 	index: Uint8Array,
 	{start, contentStart, end, name}: Box,
 	move: (position: number) => number,
+	depth = 0,
 ): void {
-	if (CONTAINERS.has(name)) {
+	if (name === CONTAINERS[depth]) {
 		for (const box of readBoxes(index, contentStart, end)) {
-			movePositions(index, box, move);
+			movePositions(index, box, move, depth + 1);
 		}
 	}
 
@@ -94,24 +117,30 @@ function movePositions(
 
 /** The same video with its index before what it is about. */
 export function moveIndexFirst(data: Uint8Array): Uint8Array {
+	try {
+		return moveIndex(data);
+	} catch (error) {
+		// It is broken: the player says so
+		if (error instanceof RangeError) return data;
+		throw error;
+	}
+}
+
+function moveIndex(data: Uint8Array): Uint8Array {
 	const boxes = readBoxes(data, 0, data.length);
 	const index = boxes.find(({name}) => name === 'moov');
 	const content = boxes.find(({name}) => name === 'mdat');
 	if (!index || !content || index.start < content.start) return data;
 
 	const moved = data.slice(index.start, index.end);
+	// Up to the end of the file is no longer true
+	if (view(moved).getUint32(0) === 0) view(moved).setUint32(0, moved.length);
 	const [box] = readBoxes(moved, 0, moved.length);
-	try {
-		movePositions(moved, box!, position =>
-			position >= content.start && position < index.start
-				? position + moved.length
-				: position,
-		);
-	} catch {
-		// It is broken: the player says so
-		return data;
-	}
-
+	movePositions(moved, box!, position =>
+		position >= content.start && position < index.start
+			? position + moved.length
+			: position,
+	);
 	return Buffer.concat([
 		data.subarray(0, content.start),
 		moved,
@@ -129,7 +158,9 @@ export async function* readForPlayer(
 	chunks: AsyncIterable<Uint8Array>,
 ): AsyncGenerator<Uint8Array> {
 	let waiting: Uint8Array[] = [];
-	let isLast: boolean | undefined;
+	let length = 0;
+	// Until it is known, how much is needed to know it
+	let isLast: boolean | number = HEADER_LENGTH;
 	for await (const chunk of chunks) {
 		if (isLast === false) {
 			yield chunk;
@@ -137,7 +168,8 @@ export async function* readForPlayer(
 		}
 
 		waiting.push(chunk);
-		if (isLast) continue;
+		length += chunk.length;
+		if (isLast === true || length < isLast) continue;
 		const start = Buffer.concat(waiting);
 		waiting = [start];
 		isLast = isIndexLast(start);

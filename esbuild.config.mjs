@@ -33,6 +33,8 @@ async function runBuild() {
 		outdir: 'dist',
 		outbase: 'source',
 		minify: values.production,
+		// The logs say the class of the errors
+		keepNames: true,
 		packages: 'external',
 		external: ['react-devtools-core'],
 	};

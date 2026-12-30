@@ -40,9 +40,10 @@ import FullScreen from '../components/full-screen.js';
 import {
 	hasPhotoPath,
 	onePhotoMessage,
-	preprocessMessage,
+	prepareText,
 } from '../../chat/preprocess.js';
 import {describeSendProblem} from '../../chat/send-problem.js';
+import {expandEmojis} from '../../utils/emoji.js';
 import SearchInput from '../components/search-input.js';
 import SinglePostView from '../components/single-post-view.js';
 import MediaViewer from '../components/media-viewer.js';
@@ -82,11 +83,7 @@ import {
 } from '../../chat/thread-utils.js';
 import {readClipboard as readSystemClipboard} from '../../media/clipboard.js';
 import {sendDesktopNotification} from '../../utils/desktop-notifier.js';
-import {
-	getErrorText,
-	isConnectionProblem,
-	notLoadedMessage,
-} from '../../utils/error-text.js';
+import {getErrorText, isConnectionProblem} from '../../utils/error-text.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
 import {Inbox} from '../../chat/inbox.js';
 import {getKeyHints, getSelectionStep} from '../../utils/key-hints.js';
@@ -115,6 +112,13 @@ const emptyChatTexts = {
 /** Commands are not worth keeping, unless they carry a text for someone. */
 const isDraft = (text: string) =>
 	text.trim() !== '' && !/^:(?!:|reply\s)/.test(text);
+
+type SendOptions = {
+	/** The message it answers */
+	readonly original?: Message;
+	/** Whether its photo was already sent */
+	readonly isAfterPhoto?: boolean;
+};
 
 type ChatViewProps = {
 	readonly readClipboard?: typeof readSystemClipboard;
@@ -539,16 +543,19 @@ export default function ChatView({
 
 		const visit = visitRef.current;
 		const askedAt = inbox.now();
+		const before = new Set(messagesRef.current.map(({id}) => id));
 		const page = await connector.getMessages(thread.id);
 		if (visitRef.current !== visit) return false;
 
 		const {messages: latest, cursor} = page;
 		const known = new Set(messagesRef.current.map(({id}) => id));
-		const {hasGap} = catchUpMessages(messagesRef.current, latest);
+		const catchUp = (current: Message[]) =>
+			catchUpMessages(current, latest, cursor ? undefined : before);
+		const {hasGap} = catchUp(messagesRef.current);
 		inbox.addPage(thread.id, page, askedAt);
 		setChatState(previous => ({
 			...previous,
-			messages: catchUpMessages(previous.messages, latest).messages,
+			messages: catchUp(previous.messages).messages,
 			messageCursor: hasGap ? cursor : previous.messageCursor,
 		}));
 		showInbox();
@@ -749,22 +756,24 @@ export default function ChatView({
 		onError: showError,
 	});
 
+	// What is left to send of texts whose photo was sent, by chat: only words,
+	// even if they look like the path of another photo
+	const restsRef = useRef(new Map<string, string>());
 	/** A text that was not sent goes back to where it was written */
-	const giveBack = (threadId: string, text: string) => {
+	const giveBack = (threadId: string, text: string, isAfterPhoto = false) => {
 		const typed = drafts.get(threadId);
 		drafts.set(threadId, typed ? `${text} ${typed}` : text);
+		if (isAfterPhoto) restsRef.current.set(threadId, text);
 		setComposerVersion(version => version + 1);
 	};
 
-	// What was left of a text whose photo was sent: until it changes, it cannot
-	// send another photo
-	const photoTextRef = useRef<string | undefined>(undefined);
 	const sendText = async (
 		thread: Thread,
 		text: string,
-		{original, hasPhoto}: {original?: Message; hasPhoto: boolean},
+		{original, isAfterPhoto = false}: SendOptions = {},
 	) => {
 		const threadId = thread.id;
+		let isPhotoSent = isAfterPhoto;
 		const sendingId = `sending_${++sendingCountRef.current}`;
 		let unsent = text;
 		showOwnMessage({
@@ -784,17 +793,19 @@ export default function ChatView({
 		};
 
 		try {
-			// What is given back is always the text as it was written, or a second
-			// attempt could take for a path something that is only in it
-			const finalText = await preprocessMessage(text, {
-				connector,
-				threadId,
-				hasPhoto,
-				onPhotoSent(rest) {
-					// Trying again must not send the same photo twice
-					unsent = rest;
-				},
-			});
+			const {photo: found, rest} = isAfterPhoto
+				? {photo: undefined, rest: text}
+				: await prepareText(text);
+			if (found) {
+				// It would stay in the chat, whatever was chosen for the other one
+				if (photo.getDraft()) throw new Error(onePhotoMessage);
+				await connector.sendPhoto(threadId, found, 'keep');
+				// Trying again must not send the same photo twice
+				isPhotoSent = true;
+				unsent = rest;
+			}
+
+			const finalText = expandEmojis(rest);
 			if (!finalText) {
 				removeSending();
 				showMessage('Sent');
@@ -809,25 +820,19 @@ export default function ChatView({
 		} catch (error) {
 			removeSending();
 			const text = unsent.startsWith(':') ? `:${unsent}` : unsent;
-			giveBack(threadId, text);
-			if (hasPhoto) photoTextRef.current = text;
+			giveBack(threadId, text, isPhotoSent);
 			if (original && currentThreadRef.current?.id === threadId) {
 				setReplyTo(original);
 			}
 
-			const what = hasPhoto ? 'Only the photo was sent to' : 'Not sent to';
+			const what = isPhotoSent ? 'Only the photo was sent to' : 'Not sent to';
 			showError(describeSendProblem(`${what} ${thread.title}`, error));
 		}
 	};
 
-	const handleSend = async (text: string, hasPhoto = false) => {
+	const handleSend = async (text: string, isAfterPhoto = false) => {
 		const thread = currentThread;
 		if (!thread) return;
-
-		const refuse = (reason: string) => {
-			giveBack(thread.id, text);
-			showError(reason);
-		};
 
 		const result = await parseAndDispatchChatCommand(text, {
 			connector,
@@ -847,22 +852,21 @@ export default function ChatView({
 				}
 			},
 			async onReply(reply, original) {
-				await sendText(thread, reply, {original, hasPhoto: false});
+				await sendText(thread, reply, {original});
 			},
 		});
 
-		if (result.isCommand && result.isDone) {
-			if (result.systemMessage) showMessage(result.systemMessage);
-		} else if (result.isCommand) {
-			refuse(result.systemMessage ?? 'Not done');
-		} else if (thread.isRequest) {
-			refuse(acceptFirstMessage);
-		} else if (chatStatus === 'ready') {
+		if (!result.isDone) {
+			giveBack(thread.id, text, isAfterPhoto);
+			showError(result.systemMessage ?? 'Not done');
+		} else if (result.textToSend !== undefined) {
 			setReplyTo(undefined);
-			const finalText = result.processedText ?? text;
-			await sendText(thread, finalText, {original: replyTo, hasPhoto});
-		} else {
-			refuse(notLoadedMessage);
+			await sendText(thread, result.textToSend, {
+				original: replyTo,
+				isAfterPhoto,
+			});
+		} else if (result.systemMessage) {
+			showMessage(result.systemMessage);
 		}
 	};
 
@@ -874,6 +878,7 @@ export default function ChatView({
 		}
 
 		const threadId = currentThread!.id;
+		const isRest = restsRef.current.get(threadId) === text;
 		const keep = (reason?: string) => {
 			if (text) giveBack(threadId, text);
 			if (reason) showError(reason);
@@ -886,7 +891,7 @@ export default function ChatView({
 
 		const draft = photo.getDraft();
 		if (draft) {
-			if (text && (await hasPhotoPath(text))) {
+			if (text && !isRest && (await hasPhotoPath(text))) {
 				keep(onePhotoMessage);
 				return;
 			}
@@ -897,8 +902,9 @@ export default function ChatView({
 			}
 		}
 
-		const isWithPhoto = draft !== undefined || text === photoTextRef.current;
-		if (text) await handleSend(text, isWithPhoto);
+		if (!text) return;
+		restsRef.current.delete(threadId);
+		await handleSend(text, draft !== undefined || isRest);
 	};
 
 	const handleDraftChange = (text: string) => {

@@ -5,6 +5,21 @@ import {describeEndpoint} from './shape.js';
 
 const logger = createContextualLogger('instagram-private-api');
 
+/** Why Instagram refuses something. Any other word can be about someone */
+const KNOWN_REASONS = [
+	'bad_password',
+	'challenge_required',
+	'checkpoint_required',
+	'consent_required',
+	'feedback_required',
+	'login_required',
+	'needs_upgrade',
+	'rate_limit_error',
+	'two_factor_required',
+	'unsupported_version',
+	'user_has_logged_out',
+];
+
 /**
  * Of what the library says, only what it asks for and why it was refused:
  * `GET /api/v1/direct_v2/threads/#/ failed: login_required`.
@@ -19,8 +34,9 @@ export function describeRequest(text: string): string | undefined {
 	const what = `${method} ${describeEndpoint(address!)}`;
 	if (answer === undefined) return what;
 
-	// A reason is a code. Anything else can be about someone
-	const reason = /"message":"([a-z]+(?:_[a-z]+)+)"/.exec(answer)?.[1];
+	const reason = KNOWN_REASONS.find(word =>
+		answer.includes(`"message":"${word}"`),
+	);
 	return `${what} failed: ${reason ?? '(answer not kept)'}`;
 }
 

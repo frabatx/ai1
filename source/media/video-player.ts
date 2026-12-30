@@ -4,6 +4,7 @@ import process from 'node:process';
 import {Readable, type Writable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {getErrorText} from '../utils/error-text.js';
+import {sanitizeText} from '../utils/safe-content.js';
 import type {MediaDownload} from './media-download.js';
 import {readForPlayer} from './mp4-index.js';
 
@@ -120,10 +121,16 @@ export const clearFrames = FRAME_IDS.map(
 export const missingPlayerMessage =
 	'Playing this needs ffmpeg (brew install ffmpeg)';
 
+/** With this set, ffmpeg would write on the disk what it does */
+const getPlayerEnvironment = () => ({...process.env, FFREPORT: undefined});
+
 /** Whether ffmpeg is there and starts. */
 export async function isPlayerInstalled(): Promise<boolean> {
 	return new Promise(resolve => {
-		const child = spawn('ffmpeg', ['-version'], {stdio: 'ignore'});
+		const child = spawn('ffmpeg', ['-version'], {
+			stdio: 'ignore',
+			env: getPlayerEnvironment(),
+		});
 		child.once('error', () => {
 			resolve(false);
 		});
@@ -298,8 +305,7 @@ export function startPlayback(options: PlaybackOptions): () => void {
 			getFfmpegArguments({...options, hasSound}),
 			{
 				stdio: ['pipe', 'pipe', 'pipe'],
-				// It would write a report on the disk
-				env: {...process.env, FFREPORT: undefined},
+				env: getPlayerEnvironment(),
 			},
 		);
 		child = current;
@@ -342,7 +348,7 @@ export function startPlayback(options: PlaybackOptions): () => void {
 			onError(
 				(error as NodeJS.ErrnoException).code === 'ENOENT'
 					? missingPlayerMessage
-					: error.message,
+					: getErrorText(error),
 			);
 		});
 		current.on('close', code => {
@@ -364,7 +370,8 @@ export function startPlayback(options: PlaybackOptions): () => void {
 				onEnd();
 			} else {
 				const lines = errorOutput.split('\n').filter(line => line.trim());
-				onError(lines.at(-1) ?? 'Playback failed');
+				// It can repeat what is written in the video
+				onError(sanitizeText(lines.at(-1) ?? 'Playback failed'));
 			}
 		});
 	};
@@ -374,7 +381,7 @@ export function startPlayback(options: PlaybackOptions): () => void {
 		run(options.hasSound);
 	} catch (error) {
 		stop();
-		onError(error instanceof Error ? error.message : String(error));
+		onError(getErrorText(error));
 	}
 
 	return stop;

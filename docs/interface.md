@@ -86,7 +86,7 @@ A pasted photo stays above the composer until it is sent, one for each chat. `Ta
 
 ### Requests and view-once media
 
-- Nothing can be sent to who wrote a request until it is accepted with `:accept`.
+- Nothing can be sent to who wrote a request until it is accepted with `:accept`. The messages of a chat can tell that it is one (`isRequest` of `MessagePage`) when the list did not.
 - View-once media asks for a confirmation with `o`, so pressing `Enter` twice doesn't open it: the question stays there, with the key to press. The app first downloads all of it in memory and checks that this terminal can show it, asking for the message once more if its address is missing or has expired, and only then tells the sender (`chat/view-once.ts`). If it can't be shown, the screen and the logs say why; if it turns out to be something else, such as a video instead of a photo, it asks again. Leaving meanwhile stops everything, and the sender is not told.
 - What was opened here stays opened while the app is on, even if the service still gives it as new for a while.
 - When the live connection says too little about something new (`incomplete`), `useIncompleteNews` loads the chat, or the list, again, after what is already loading; if it fails it tries a few more times, waiting longer each time.
@@ -107,7 +107,7 @@ A pasted photo stays above the composer until it is sent, one for each chat. `Ta
 
 `:` and `#` open the suggestions for commands and paths, chosen with the arrows and `Tab` or `Enter`. A complete command is sent by `Enter` at once.
 
-Before a text is sent, `chat/preprocess.ts` looks for `#path` and `:emoji:` in it. A photo is sent on its own, before the rest of the text; other files are refused. If a photo can't be sent nothing else is, and the text goes back to the composer as it was written. A text that is only the path of a file, as when a file is dropped on the terminal, counts as `#path`.
+Before a text is sent, `chat/preprocess.ts` looks for `#path` in it. A photo is sent on its own, before the rest of the text; more than one, or other files, are refused before anything leaves. If the photo can't be sent nothing else is, and the text goes back to the composer as it was written. If only the photo was sent, what is left goes back, and trying again sends it as it is: until it is changed, no path in it counts. A text that is only the path of a file, as when a file is dropped on the terminal, counts as `#path`.
 
 ### Mouse
 

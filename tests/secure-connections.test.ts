@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 
 import fs from 'node:fs';
+import {globalAgent} from 'node:https';
 import process from 'node:process';
 import tls, {type PeerCertificate} from 'node:tls';
 import test from 'ava';
@@ -99,6 +100,20 @@ test.serial('every connection of the app goes through the checks', async t => {
 	t.is(process.env['NODE_TLS_REJECT_UNAUTHORIZED'], undefined);
 	t.is(tls.DEFAULT_MIN_VERSION, 'TLSv1.2');
 	t.false(isConnectionStrict());
+
+	// As with NODE_USE_ENV_PROXY=1, that is read before the app starts
+	const agent = globalAgent.options as {proxyEnv?: Record<string, string>};
+	const {proxyEnv} = agent;
+	agent.proxyEnv = {https_proxy: 'http://127.0.0.1:9'};
+	t.throws(
+		() => {
+			secureConnections({isStrict: false});
+		},
+		{message: /told to send everything through a proxy/},
+	);
+	agent.proxyEnv = {HTTPS_PROXY: '', HOME: '/'};
+	secureConnections({isStrict: false});
+	agent.proxyEnv = proxyEnv;
 
 	// Older versions of Node cannot leave out the certificates of the computer
 	const {setDefaultCACertificates} = tls;

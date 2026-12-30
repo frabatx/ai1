@@ -5,12 +5,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'ava';
-import type {Photo} from '../source/media/photo.js';
 import {normalizeDroppedPath} from '../source/utils/path-utils.js';
 import {
 	hasPhotoPath,
 	onePhotoMessage,
-	preprocessMessage,
+	prepareText,
 } from '../source/chat/preprocess.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -35,19 +34,6 @@ test.before(async () => {
 test.after.always(async () => {
 	await fs.rm(directory, {recursive: true, force: true});
 });
-
-function makeConnector() {
-	const photos: string[] = [];
-	return {
-		photos,
-		connector: {
-			async sendPhoto(_threadId: string, {width, height}: Photo) {
-				photos.push(`${width}x${height}`);
-				return 'sent';
-			},
-		},
-	};
-}
 
 // Mirrors how Ghostty / Terminal.app insert a dropped file.
 const dropped = (name: string) =>
@@ -155,109 +141,57 @@ test('backslashes inside quotes are taken literally', async t => {
 	t.is(await normalizeDroppedPath(text), text);
 });
 
-// ── preprocessMessage ────────────────────────────────────────────────────────
+// ── prepareText ──────────────────────────────────────────────────────────────
 
-test('a text that goes with its own photo sends no other', async t => {
-	const {connector, photos} = makeConnector();
-	const text = `look #"${path.join(directory, 'photo one.png')}"`;
-	await t.throwsAsync(
-		preprocessMessage(text, {connector, threadId: 'thread', hasPhoto: true}),
-		{message: onePhotoMessage},
-	);
-	t.deepEqual(photos, []);
+const prepare = async (text: string) => {
+	const {photo, rest} = await prepareText(text);
+	return {photo: photo && `${photo.width}x${photo.height}`, rest};
+};
 
-	t.true(await hasPhotoPath(text));
-	t.false(await hasPhotoPath(`#${path.join(directory, 'notes.txt')} hi`));
+test('a photo named in a text goes before the rest of it', async t => {
+	const photo = `#"${directory}/photo one.png"`;
+	for (const [text, rest] of [
+		[dropped('photo one.png'), ''],
+		[quoted('photo one.png'), ''],
+		[`${photo} and :heart:`, 'and :heart:'],
+		[`look ${photo} here`, 'look here'],
+		// Only that one, and not the same words in an address
+		[`https://example.com/${photo} ${photo}`, `https://example.com/${photo}`],
+	] as const) {
+		// eslint-disable-next-line no-await-in-loop
+		t.deepEqual(await prepare(text), {photo: '1x1', rest});
+		// eslint-disable-next-line no-await-in-loop
+		t.true(await hasPhotoPath(text));
+	}
 });
 
-test('dropped image path is uploaded and removed from the message', async t => {
-	const {connector, photos} = makeConnector();
-	const result = await preprocessMessage(dropped('photo one.png'), {
-		connector,
-		threadId: 'thread_1',
-	});
-	t.deepEqual(photos, ['1x1']);
-	t.is(result, '');
-});
-
-test('single-quoted dropped image is uploaded and removed from the message', async t => {
-	const {connector, photos} = makeConnector();
-	const result = await preprocessMessage(quoted('photo one.png'), {
-		connector,
-		threadId: 'thread_1',
-	});
-	t.deepEqual(photos, ['1x1']);
-	t.is(result, '');
+test('with a text goes only one photo', async t => {
+	const photo = `#"${directory}/photo one.png"`;
+	await t.throwsAsync(prepare(`${photo} ${photo}`), {message: onePhotoMessage});
 });
 
 test('no other file is read, wherever its path comes from', async t => {
-	const {connector, photos} = makeConnector();
-	const send = async (text: string) =>
-		preprocessMessage(text, {connector, threadId: 'thread_1'});
-
 	// What was sent by mistake must not leave with what is in it
 	for (const text of [
 		dropped('drop test.txt'),
-		dropped('say "hi".txt'),
 		`see #"${directory}/drop test.txt"`,
 		`(#${directory}/notes.txt)`,
 		`#"${directory}/photo one.png" and #${directory}/notes.txt`,
 	]) {
 		// eslint-disable-next-line no-await-in-loop
-		await t.throwsAsync(send(text), {message: /^With # only photos/});
+		await t.throwsAsync(prepare(text), {message: /^With # only photos/});
 	}
 
-	t.deepEqual(photos, []);
-
+	// Part of an address, or only a # in a text
 	for (const text of [
 		`https://example.com/#${directory}/notes.txt`,
 		String.raw`https://example.com/#${directory}/photo\ one.png`,
 		'it is #1.5 or #no.such.file',
+		`check ${directory}/notes.txt`,
 	]) {
 		// eslint-disable-next-line no-await-in-loop
-		t.is(await send(text), text);
+		t.deepEqual(await prepare(text), {photo: undefined, rest: text});
 	}
 
-	t.deepEqual(photos, []);
-});
-
-test('path inside normal text is only text', async t => {
-	const {connector, photos} = makeConnector();
-	const text = `check ${directory}/notes.txt`;
-	const result = await preprocessMessage(text, {
-		connector,
-		threadId: 'thread_1',
-	});
-	t.deepEqual(photos, []);
-	t.is(result, text);
-});
-
-test('a photo that cannot be uploaded does not become a message', async t => {
-	const connector = {
-		async sendPhoto(): Promise<string> {
-			throw new Error('No connection');
-		},
-	};
-	await t.throwsAsync(
-		preprocessMessage(`look #"${directory}/photo one.png"`, {
-			connector,
-			threadId: 't',
-		}),
-		{message: 'No connection'},
-	);
-});
-
-test('what is left to send is known after each photo, as it was written', async t => {
-	const left: string[] = [];
-	const {connector} = makeConnector();
-	const photo = `#"${directory}/photo one.png"`;
-	const sent = await preprocessMessage(`${photo} and ${photo} :heart:`, {
-		connector,
-		threadId: 't',
-		onPhotoSent(rest) {
-			left.push(rest);
-		},
-	});
-	t.deepEqual(left, [`and ${photo} :heart:`, 'and :heart:']);
-	t.is(sent, 'and ❤️');
+	t.false(await hasPhotoPath(`#${path.join(directory, 'notes.txt')} hi`));
 });

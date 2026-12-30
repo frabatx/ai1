@@ -2,6 +2,7 @@ import {Buffer} from 'node:buffer';
 import {createCipheriv, createDecipheriv, randomBytes} from 'node:crypto';
 import fs from 'node:fs/promises';
 import {getSecretKey} from './secret-key.js';
+import {withLock} from './with-lock.js';
 import {readIfThere, writeWhole} from './write-whole.js';
 
 const ALGORITHM = 'aes-256-gcm';
@@ -100,21 +101,25 @@ export class SecretFile {
 	public async remove(): Promise<void> {
 		await this.pending;
 		this.seen = undefined;
-		await fs.rm(this.filePath, {force: true});
+		await withLock(this.filePath, async () =>
+			fs.rm(this.filePath, {force: true}),
+		);
 	}
 
 	private async replace(text: string): Promise<void> {
 		const {seen} = this;
 		if (text === seen?.text) return;
 
+		// The Keychain can ask the user something: not while the others wait
 		this.key ??= await this.getKey({isNew: true});
 		const data = lock(this.key, this.name, text);
-		await writeWhole(this.filePath, data, async () => {
-			if (!seen) return;
-			const current = await readIfThere(this.filePath);
-			if (!current || !Buffer.from(seen.data).equals(current)) {
+		await withLock(this.filePath, async () => {
+			const current = seen && (await readIfThere(this.filePath));
+			if (seen && !(current && Buffer.from(seen.data).equals(current))) {
 				throw new ChangedFileError('Another window has changed this file');
 			}
+
+			await writeWhole(this.filePath, data);
 		});
 		this.seen = {text, data};
 	}

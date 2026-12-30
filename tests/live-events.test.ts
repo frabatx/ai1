@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
+import {IgResponseError} from 'instagram-private-api';
 import type {Message} from '../source/chat/types.js';
 import type {LiveConnection} from '../source/connectors/instagram/live-connection.js';
 import {
@@ -35,8 +36,9 @@ const makeClient = () => {
 		handleLiveEvent: (wrapper: unknown) => void;
 	};
 	let items: unknown[] = [];
+	let pending: boolean | undefined;
 	ig['feed'] = {
-		directThread: () => ({items: async () => items, cursor: undefined}),
+		directThread: () => ({request: async () => ({thread: {items, pending}})}),
 	};
 	ig['request'] = {
 		async send(options: Record<string, unknown>) {
@@ -52,11 +54,29 @@ const makeClient = () => {
 		setItems(newItems: unknown[]) {
 			items = newItems;
 		},
+		setPending(value: boolean) {
+			pending = value;
+		},
 		receive(delta_type: string, message: unknown) {
 			inner.handleLiveEvent({delta_type, message});
 		},
 	};
 };
+
+test('a request is told as such by its messages, whatever the list says', async t => {
+	const {client, requests, setPending} = makeClient();
+	setPending(true);
+	const {isRequest} = await client.getMessages('7');
+	t.true(isRequest);
+	await t.throwsAsync(client.markAsSeen('7', '1', false), {message: /:accept/});
+	t.deepEqual(requests, []);
+
+	// Accepted from the phone
+	setPending(false);
+	const page = await client.getMessages('7');
+	t.false(page.isRequest);
+	await t.notThrowsAsync(client.markAsUnread('7'));
+});
 
 test('a like comes with the messages, but not among them', async t => {
 	const {client, setItems} = makeClient();
@@ -325,10 +345,11 @@ test('the logs say what something looks like, not what it says', t => {
 	);
 	t.is(
 		describeError(
-			Object.assign(new Error('alice wrote hello'), {
-				name: 'IgResponseError',
-				response: {statusCode: 400, body: {message: 'alice'}},
-			}),
+			new IgResponseError({
+				statusCode: 400,
+				body: {message: 'alice'},
+				request: {method: 'GET', uri: {path: '/alice'}},
+			} as ConstructorParameters<typeof IgResponseError>[0]),
 		),
 		'IgResponseError 400',
 	);

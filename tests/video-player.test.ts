@@ -143,11 +143,28 @@ test('a video whose index is at the end is given with the index first', async t 
 		t.deepEqual(Buffer.concat(pieces), other);
 	}
 
+	// "Up to the end" is no longer true once it is first
+	const endless = Buffer.concat([before, index]);
+	endless.writeUInt32BE(0, before.length);
+	const [whole] = await readInPieces(endless, 1000);
+	const place = start.length;
+	t.is(Buffer.from(whole!).readUInt32BE(place), index.length);
+	t.is(at(whole!, 'mdat'), place + index.length + 4);
+
+	// Nobody waits for a start that never ends
+	const enormous = makeBox('ftyp', Buffer.alloc(100));
+	enormous.writeUInt32BE(0xff_ff_ff_00);
+	const given = await readInPieces(enormous, 20);
+	t.is(given.length, 6);
+
 	// Broken ones are for the player to refuse
 	const wrong = makePositions('stco', [1]);
 	wrong.writeUInt32BE(1000, 12);
+	const many = Array.from({length: 2000}, () => makeBox('free'));
 	for (const broken of [
 		video.subarray(0, start.length + 4),
+		video.subarray(0, before.length + index.length - 4),
+		Buffer.concat([before, makeBox('moov', ...many)]),
 		Buffer.concat([before, makeIndex(wrong)]),
 		before,
 	]) {

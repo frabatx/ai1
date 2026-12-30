@@ -66,3 +66,10 @@ export function getEmojiByName(
 
 	return result[0].item.emoji;
 }
+
+/** Puts the emojis in place of their names, as in `:heart:`. */
+export const expandEmojis = (text: string): string =>
+	text.replaceAll(
+		/:(\w+):/g,
+		(tag, emojiName: string) => getEmojiByName(emojiName) ?? tag,
+	);

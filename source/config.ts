@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import yaml from 'js-yaml';
+import {withLock} from './storage/with-lock.js';
 import {readIfThere, writeWhole} from './storage/write-whole.js';
 import {expandTilde} from './utils/path-utils.js';
 
@@ -92,10 +93,12 @@ export class ConfigManager {
 		const place = this.split(key);
 		this.content = change(this.content, place, value);
 		// One at a time, on what is there now: another window can have changed it
-		const saving = this.pendingSave.then(async () => {
-			const latest = change(await this.read(), place, value);
-			await writeWhole(await this.findFile(), yaml.dump(latest));
-		});
+		const saving = this.pendingSave.then(async () =>
+			withLock(this.paths.configFile, async () => {
+				const latest = change(await this.read(), place, value);
+				await writeWhole(await this.findFile(), yaml.dump(latest));
+			}),
+		);
 		this.pendingSave = saving.catch(() => undefined);
 		return saving;
 	}

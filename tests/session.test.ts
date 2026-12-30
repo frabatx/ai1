@@ -3,6 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
+import {setTimeout} from 'node:timers/promises';
 import test from 'ava';
 import {dataDir} from './_temporary-home.js';
 
@@ -10,6 +11,7 @@ const {SessionStore} =
 	await import('../source/connectors/instagram/session.js');
 const {lock, SecretFile, unlock} =
 	await import('../source/storage/secret-file.js');
+const {withLock} = await import('../source/storage/with-lock.js');
 const {getSecretKey, makeKeyFile} =
 	await import('../source/storage/secret-key.js');
 
@@ -162,6 +164,40 @@ test('a session ended in another window does not come back', async t => {
 		name: 'ChangedFileError',
 	});
 	t.deepEqual(await third.loadSession(), {cookies: '4'});
+});
+
+test('ending a session wins over saving it, whichever comes first', async t => {
+	for (let turn = 0; turn < 40; turn++) {
+		const first = new SessionStore('frank');
+		const second = new SessionStore('frank');
+		/* eslint-disable no-await-in-loop -- one race at a time */
+		await first.saveSession({cookies: '1'});
+		await Promise.allSettled([
+			first.saveSession({cookies: '2'}),
+			second.deleteSession(),
+		]);
+		t.is(await new SessionStore('frank').loadSession(), undefined);
+		/* eslint-enable no-await-in-loop */
+	}
+});
+
+test('who crashed while working on a file does not stop the others', async t => {
+	const filePath = path.join(dataDir, 'locked');
+	const order: string[] = [];
+	const work = async (name: string) =>
+		withLock(filePath, async () => {
+			order.push(name);
+			await setTimeout(30);
+			order.push(name);
+			if (name === 'b') throw new Error('It failed');
+		});
+	await fs.mkdir(`${filePath}.lock`, {recursive: true});
+	await fs.utimes(`${filePath}.lock`, 1, 1);
+	await Promise.allSettled(['a', 'b', 'c'].map(async name => work(name)));
+	t.is(order.length, 6);
+	// Never two together
+	for (const at of [0, 2, 4]) t.is(order[at], order[at + 1]);
+	await t.throwsAsync(fs.access(`${filePath}.lock`), {code: 'ENOENT'});
 });
 
 test('a pause of the requests outlives the app', async t => {

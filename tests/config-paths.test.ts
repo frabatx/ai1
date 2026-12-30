@@ -93,6 +93,29 @@ test.serial('what another window has changed stays', async t => {
 	t.deepEqual(await fs.readdir(path.dirname(configFile)), []);
 });
 
+test.serial('two windows that change something at once keep both', async t => {
+	const open = (): ConfigManager => {
+		const window: unknown = Reflect.construct(ConfigManager, []);
+		return window as ConfigManager;
+	};
+
+	for (let turn = 0; turn < 20; turn++) {
+		const [first, second] = [open(), open()];
+		/* eslint-disable no-await-in-loop -- one race at a time */
+		await fs.mkdir(path.dirname(configFile), {recursive: true});
+		await fs.writeFile(configFile, 'instagram:\n  username: alice\n');
+		await Promise.all([first.initialize(), second.initialize()]);
+		await Promise.all([
+			first.set('chat.voiceSpeed', 2),
+			second.set('instagram.username', undefined),
+		]);
+		t.is(await fs.readFile(configFile, 'utf8'), 'chat:\n  voiceSpeed: 2\n');
+		/* eslint-enable no-await-in-loop */
+	}
+
+	await fs.rm(configFile);
+});
+
 test.serial('a file that cannot be read is not written over', async t => {
 	const config = ConfigManager.getInstance();
 	await fs.mkdir(path.dirname(configFile), {recursive: true});

@@ -126,6 +126,8 @@ export type MessagePage = {
 	readonly cursor: string | undefined;
 	/** Last thing the others did without writing, such as a like */
 	readonly activity?: Message;
+	/** Whether who writes still waits for a yes, if the service says it here */
+	readonly isRequest?: boolean;
 };
 
 export type User = {
