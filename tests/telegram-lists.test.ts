@@ -25,6 +25,7 @@ import {
 	SELF,
 	toPeer,
 	users,
+	until,
 } from './_telegram.js';
 
 test('chats have their name, and say what they are', async t => {
@@ -257,6 +258,46 @@ test('a folder of the user has the chats that follow its rules', async t => {
 	});
 	t.deepEqual(ids(next.threads), [bob]);
 	t.false(next.hasMore);
+});
+
+test('folders changed on the phone change here too', async t => {
+	const {client, server, getEvents} = await open(t);
+	const getLabels = () => client.folders.map(({label}) => label);
+	const count = () => getEvents('folders').length;
+	t.is(count(), 0);
+	t.deepEqual(getLabels(), ['Chats', 'Archived']);
+
+	const title = {_: 'textWithEntities' as const, text: 'Walks', entities: []};
+	const walks = makeFolder({groups: true, title});
+	const {id} = walks;
+	server.push({_: 'updateDialogFilter', id, filter: walks});
+	await until(() => count() === 1);
+	t.deepEqual(getLabels(), ['Chats', 'Walks', 'Archived']);
+
+	// Which chats go in it is not its name
+	const others = {...walks, groups: false, contacts: true};
+	server.push({_: 'updateDialogFilter', id, filter: others});
+	const news = {...walks, id: 7, title: {...title, text: 'News'}};
+	server.push({_: 'updateDialogFilter', id: 7, filter: news});
+	await until(() => count() === 2);
+	server.push({_: 'updateDialogFilterOrder', order: [0, 7, id]});
+	await until(() => count() === 3);
+	t.deepEqual(getLabels(), ['Chats', 'News', 'Walks', 'Archived']);
+	const before = server.getAsked('messages.getDialogFilters').length;
+	t.is(before, 1);
+
+	// When it does not say what, it has to be asked
+	server.answer('messages.getDialogFilters', () => ({
+		_: 'messages.dialogFilters',
+		filters: [{_: 'dialogFilterDefault'}, news],
+	}));
+	server.push({_: 'updateDialogFilters'}, {_: 'updateDialogFilters'});
+	await until(() => count() === 4);
+	server.push({_: 'updateDialogFilter', id: 7});
+	await until(() => count() === 5);
+	t.deepEqual(getLabels(), ['Chats', 'Archived']);
+	await t.throwsAsync(client.getThreads('folder_7', {limit: 5}));
+	t.is(server.getAsked('messages.getDialogs').length, 0);
 });
 
 test('a folder of chats chosen one by one asks only for those', async t => {

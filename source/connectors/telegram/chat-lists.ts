@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import type {tl} from '@mtcute/core';
 import Long from 'long';
 import type {Folder, PageOptions} from '../../chat/connector.js';
@@ -5,11 +6,14 @@ import type {Thread, ThreadPage} from '../../chat/types.js';
 import {ARCHIVE} from './chats.js';
 import {
 	archive,
+	changeFilter,
 	everything,
 	getPeerId,
 	isOfFolder,
+	orderFilters,
 	parseFolders,
 	type FolderRules,
+	type FoldersUpdate,
 } from './folders.js';
 import {toId} from './people.js';
 import {getPeer, type Access} from './requests.js';
@@ -238,14 +242,19 @@ class FolderPager implements Pager {
 /** The lists of chats, each with its folder. */
 export class ChatLists {
 	public folders: readonly Folder[] = [everything, archive];
+	/** Those the user made, as Telegram tells them */
+	private filters: readonly tl.TypeDialogFilter[] = [];
 	private rules = new Map<string, FolderRules>();
 	private readonly pagers = new Map<string, Pager>();
 	/** The one on screen */
 	private current = everything.id;
 	private readonly access: Access;
+	private readonly onFolders: () => void;
 
-	constructor(access: Access) {
+	/** @param onFolders - Called when the folders are no longer the same */
+	constructor(access: Access, onFolders: () => void) {
 		this.access = access;
+		this.onFolders = onFolders;
 	}
 
 	/** Asks for the folders the user made. */
@@ -253,9 +262,27 @@ export class ChatLists {
 		const {filters} = await this.access.library.call({
 			_: 'messages.getDialogFilters',
 		});
-		const made = parseFolders(filters);
-		this.rules = new Map(made.map(({folder, rules}) => [folder.id, rules]));
-		this.folders = [everything, ...made.map(({folder}) => folder), archive];
+		this.setFilters(filters);
+	}
+
+	/** Takes note of what the user changed on another device. */
+	public async changeFolders(update: FoldersUpdate): Promise<void> {
+		switch (update._) {
+			case 'updateDialogFilter': {
+				this.setFilters(changeFilter(this.filters, update));
+				break;
+			}
+
+			case 'updateDialogFilterOrder': {
+				this.setFilters(orderFilters(this.filters, update));
+				break;
+			}
+
+			case 'updateDialogFilters': {
+				// Something changed, without saying what
+				await this.loadFolders();
+			}
+		}
 	}
 
 	public async load(
@@ -288,10 +315,22 @@ export class ChatLists {
 		return {...thread, isPinned};
 	}
 
+	private setFilters(filters: readonly tl.TypeDialogFilter[]): void {
+		this.filters = filters;
+		const made = parseFolders(filters);
+		this.rules = new Map(made.map(({folder, rules}) => [folder.id, rules]));
+		const folders = [everything, ...made.map(({folder}) => folder), archive];
+		if (isDeepStrictEqual(folders, this.folders)) return;
+		this.folders = folders;
+		this.onFolders();
+	}
+
 	private makePager(folder: string): Pager {
+		if (folder === everything.id) return new WholePager(this.access, 0);
+		if (folder === archive.id) return new WholePager(this.access, ARCHIVE);
 		const rules = this.rules.get(folder);
 		if (rules) return new FolderPager(this.access, rules);
-		return new WholePager(this.access, folder === archive.id ? ARCHIVE : 0);
+		throw new Error('This folder is no longer there');
 	}
 }
 

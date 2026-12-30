@@ -35,7 +35,7 @@ import {loadHistory} from './history.js';
 import {makeLibrary} from './library.js';
 import {LiveUpdates} from './live-updates.js';
 import {Memory} from './memory.js';
-import {getNumber} from './message-parser.js';
+import {getNumber, toHeard} from './message-parser.js';
 import {isChannelId, toChannelId} from './people.js';
 import {RequestGuard, RequestLimitError} from './request-guard.js';
 import {
@@ -137,7 +137,7 @@ export class TelegramClient
 		);
 		const {library, connection} = this;
 		this.access = {library, connection, memory};
-		this.lists = new ChatLists(this.access);
+		this.lists = new ChatLists(this.access, () => this.emit('folders'));
 		this.sender = new Sender(this.access);
 		this.live = new LiveUpdates({
 			memory,
@@ -145,6 +145,11 @@ export class TelegramClient
 			emit: (name, ...values) => this.emit(name, ...(values as never)),
 			onSent: (randomId, number) => {
 				this.sender.noteSent(randomId, number);
+			},
+			onFolders: update => {
+				void this.tryInBackground('read the folders again', async () =>
+					this.lists.changeFolders(update),
+				);
 			},
 		});
 	}
@@ -348,6 +353,8 @@ export class TelegramClient
 		const message = memory.getMessage(messageId);
 		if (message?.itemType === 'view_once') {
 			memory.replaceMessage(withOpenCount(message, message.openCount + 1));
+		} else if (message?.itemType === 'voice') {
+			memory.replaceMessage(toHeard(message));
 		}
 	}
 
@@ -478,15 +485,22 @@ export class TelegramClient
 			}),
 		];
 		await Promise.all(
-			parts.map(async part => {
-				try {
-					await this.guard.runInBackground(part);
-				} catch (error) {
-					// The chats can be read all the same
-					this.log('ask for something at the beginning', error);
-				}
-			}),
+			parts.map(async part =>
+				this.tryInBackground('ask for something at the beginning', part),
+			),
 		);
+	}
+
+	/** For what the chats can also be read without. */
+	private async tryInBackground(
+		what: string,
+		work: () => Promise<void>,
+	): Promise<void> {
+		try {
+			await this.guard.runInBackground(work);
+		} catch (error) {
+			this.log(what, error);
+		}
 	}
 
 	/** So much happened in a channel that Telegram gives only the end of it. */

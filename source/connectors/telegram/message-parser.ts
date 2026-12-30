@@ -7,6 +7,7 @@ import type {
 	Reaction,
 	RepliedToMessage,
 	TextMessage,
+	VoiceMessage,
 } from '../../chat/types.js';
 import {getMessagePreviewText} from '../../chat/thread-utils.js';
 import {formatDuration} from '../../utils/dates.js';
@@ -442,6 +443,10 @@ export const getThreadId = ({
 }: tl.RawMessage | tl.RawMessageService): string =>
 	String(getMarkedPeerId(peerId));
 
+/** The same message, once it was heard here or on another device */
+export const toHeard = ({isUnheard, ...message}: VoiceMessage): VoiceMessage =>
+	message;
+
 /** A message of Telegram as the screen wants it. */
 export function parseMessage(
 	raw: tl.TypeMessage,
@@ -467,8 +472,15 @@ export function parseMessage(
 				context.keepFile(ref, file);
 				return ref;
 			});
+	// In a channel nobody can see who has heard
+	const isUnheard =
+		content.itemType === 'voice' &&
+		raw.mediaUnread === true &&
+		!isOutgoing &&
+		people.get(threadId)?.kind !== 'channel';
 	return sanitizeDeep<Message>({
 		...content,
+		...(isUnheard && {isUnheard}),
 		id,
 		threadId,
 		timestamp: new Date(raw.date * 1000),

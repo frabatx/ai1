@@ -269,6 +269,7 @@ const NAMES: ReadonlyArray<keyof ConnectorEvents> = [
 	'thread',
 	'incomplete',
 	'reaction',
+	'folders',
 ];
 
 /** An app connected to the made up server, with what it tells the screen. */

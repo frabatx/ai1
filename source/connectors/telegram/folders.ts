@@ -17,6 +17,41 @@ export type FolderRules = {
 export const everything: Folder = {id: 'main', label: 'Chats'};
 export const archive: Folder = {id: 'archive', label: 'Archived'};
 
+/** What Telegram tells when the user changes them on another device */
+export type FoldersUpdate =
+	| tl.RawUpdateDialogFilter
+	| tl.RawUpdateDialogFilterOrder
+	| tl.RawUpdateDialogFilters;
+
+/** That of "all the chats" has no number, and Telegram calls it 0 */
+const getFilterId = (filter: tl.TypeDialogFilter): number =>
+	filter._ === 'dialogFilterDefault' ? 0 : filter.id;
+
+/** The folders after one was made, changed or taken away. */
+export function changeFilter(
+	filters: readonly tl.TypeDialogFilter[],
+	{id, filter}: tl.RawUpdateDialogFilter,
+): tl.TypeDialogFilter[] {
+	const isKnown = filters.some(one => getFilterId(one) === id);
+	if (filter && !isKnown) return [...filters, filter];
+	return filters.flatMap(one =>
+		getFilterId(one) === id ? (filter ?? []) : one,
+	);
+}
+
+/** Those that are not in the order stay where they were, after the others. */
+export function orderFilters(
+	filters: readonly tl.TypeDialogFilter[],
+	{order}: tl.RawUpdateDialogFilterOrder,
+): tl.TypeDialogFilter[] {
+	const getPlace = (filter: tl.TypeDialogFilter) => {
+		const place = order.indexOf(getFilterId(filter));
+		return place === -1 ? order.length : place;
+	};
+
+	return [...filters].sort((a, b) => getPlace(a) - getPlace(b));
+}
+
 const hasKinds = (filter: tl.RawDialogFilter): boolean =>
 	[
 		filter.contacts,

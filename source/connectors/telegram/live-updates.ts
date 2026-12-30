@@ -4,7 +4,8 @@ import type {Message, Thread} from '../../chat/types.js';
 import {withOpenCount} from '../../chat/view-once.js';
 import {ARCHIVE, type ChatGroup} from './chats.js';
 import type {Memory} from './memory.js';
-import {parseReactions, toMessageId} from './message-parser.js';
+import {parseReactions, toHeard, toMessageId} from './message-parser.js';
+import type {FoldersUpdate} from './folders.js';
 import {toChannelId, toId} from './people.js';
 
 type LiveOptions = {
@@ -17,6 +18,8 @@ type LiveOptions = {
 	) => unknown;
 	/** Which message became what was sent with a number made here */
 	readonly onSent: (randomId: string, number: number) => void;
+	/** The user changed the folders on another device */
+	readonly onFolders: (update: FoldersUpdate) => void;
 };
 
 /** Tells the screen what happens, once and in order as the library gives it. */
@@ -54,7 +57,19 @@ export class LiveUpdates {
 			}
 
 			case 'updateReadMessagesContents': {
-				this.noteOpened(update.messages);
+				this.noteOpened(this.options.memory.findByNumbers(update.messages));
+				break;
+			}
+
+			case 'updateChannelReadMessagesContents': {
+				const threadId = toChannelId(update.channelId);
+				this.noteOpened(
+					update.messages
+						.map(number =>
+							this.options.memory.getMessage(toMessageId(threadId, number)),
+						)
+						.filter(message => message !== undefined),
+				);
 				break;
 			}
 
@@ -169,6 +184,13 @@ export class LiveUpdates {
 				break;
 			}
 
+			case 'updateDialogFilter':
+			case 'updateDialogFilterOrder':
+			case 'updateDialogFilters': {
+				this.options.onFolders(update);
+				break;
+			}
+
 			case 'updateUserName': {
 				memory.people.rename(update);
 				this.tellThread(String(update.userId));
@@ -211,11 +233,15 @@ export class LiveUpdates {
 		});
 	}
 
-	/** What can be opened once and was opened from another device is over. */
-	private noteOpened(numbers: readonly number[]): void {
-		for (const message of this.options.memory.findByNumbers(numbers)) {
-			if (message.itemType !== 'view_once' || message.isOutgoing) continue;
-			if (!message.isOver) this.replace(withOpenCount(message, 1));
+	/** From another device: what can be opened once is over, a voice was heard. */
+	private noteOpened(messages: readonly Message[]): void {
+		for (const message of messages) {
+			if (message.isOutgoing) continue;
+			if (message.itemType === 'voice' && message.isUnheard) {
+				this.replace(toHeard(message));
+			} else if (message.itemType === 'view_once' && !message.isOver) {
+				this.replace(withOpenCount(message, 1));
+			}
 		}
 	}
 

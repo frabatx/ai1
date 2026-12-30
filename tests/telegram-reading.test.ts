@@ -2,18 +2,25 @@
 
 import test, {type ExecutionContext} from 'ava';
 import {Long, type tl} from '@mtcute/core';
+import type {Message} from '../source/chat/types.js';
 import {readAll} from '../source/media/media-download.js';
 import {
+	aMoment,
 	alice,
 	ALICE,
 	bigGroup,
 	BIG_GROUP,
+	channel,
+	CHANNEL,
 	chats,
 	type FakeServer,
+	group,
+	GROUP,
 	makeDialog,
 	makeMessage,
 	openWith,
 	refuse,
+	toPeer,
 	until,
 	users,
 } from './_telegram.js';
@@ -130,6 +137,107 @@ test('who sent it knows that it was opened only when told', async t => {
 	await client.markAsOpened(alice, message.id, false);
 	const [asked] = server.getAsked('messages.readMessageContents');
 	t.deepEqual(asked!['id'], [11]);
+});
+
+const voice: tl.RawMessageMediaDocument = {
+	_: 'messageMediaDocument',
+	voice: true,
+	document: {
+		_: 'document',
+		id: Long.fromNumber(78),
+		accessHash: Long.ONE,
+		fileReference: new Uint8Array([1]),
+		date: 0,
+		dcId: 2,
+		mimeType: 'audio/ogg',
+		size: 5,
+		attributes: [{_: 'documentAttributeAudio', voice: true, duration: 3}],
+	},
+};
+
+test('a voice message is to hear until someone listens to it', async t => {
+	const {client, server, getEvents} = await openUnread(t);
+	const more = {message: '', media: voice, mediaUnread: true};
+	server.pushMessage(makeMessage(11, ALICE, more));
+	server.pushMessage(makeMessage(12, ALICE, {...more, mediaUnread: false}));
+	// Alice has not heard it: that is not something to do here
+	server.pushMessage(makeMessage(13, ALICE, {...more, out: true}));
+	server.pushMessage(makeMessage(14, GROUP, more));
+	await until(() => getEvents('message').length === 4);
+	const isUnheard = (message?: Message) =>
+		message?.itemType === 'voice' && 'isUnheard' in message;
+	t.deepEqual(
+		getEvents('message').map(message => isUnheard(message)),
+		[true, false, false, true],
+	);
+	t.is(server.getAsked('messages.readMessageContents').length, 0);
+
+	// From the phone
+	server.push({
+		_: 'updateReadMessagesContents',
+		messages: [11, 12, 13],
+		...server.count(),
+	});
+	await until(() => getEvents('change').length > 0);
+	await aMoment();
+	t.deepEqual(
+		getEvents('change').map(({id}) => id),
+		[`${alice}/11`],
+	);
+	t.false(isUnheard(getEvents('change')[0]));
+
+	// From here
+	await client.markAsOpened(group, `${group}/14`, false);
+	const asked = server.getAsked('messages.readMessageContents');
+	t.deepEqual(
+		asked.map(({id}) => id as number[]),
+		[[14]],
+	);
+	// Nothing that changes later can bring it back
+	server.push({
+		_: 'updateMessageReactions',
+		peer: toPeer(GROUP),
+		msgId: 14,
+		reactions: {_: 'messageReactions', results: []},
+	});
+	await until(() => getEvents('change').length === 2);
+	t.false(isUnheard(getEvents('change')[1]));
+});
+
+test('in a big group too a voice heard on the phone is heard here', async t => {
+	const {server, getEvents} = await openWith(
+		t,
+		[makeDialog(BIG_GROUP, 9, {pts: 50}), makeDialog(CHANNEL, 5, {pts: 50})],
+		[makeMessage(9, BIG_GROUP), makeMessage(5, CHANNEL)],
+	);
+	const more = {message: '', media: voice, mediaUnread: true};
+	for (const [index, id] of [BIG_GROUP, CHANNEL].entries()) {
+		server.push({
+			_: 'updateNewChannelMessage',
+			message: makeMessage(10 + index, id, more),
+			pts: 51,
+			ptsCount: 1,
+		});
+	}
+
+	await until(() => getEvents('message').length === 2);
+	t.like(
+		getEvents('message').find(({threadId}) => threadId === bigGroup),
+		{isUnheard: true},
+	);
+	// Who writes in a channel cannot see who has heard
+	t.like(
+		getEvents('message').find(({threadId}) => threadId === channel),
+		{itemType: 'voice', isUnheard: undefined},
+	);
+	server.push({
+		_: 'updateChannelReadMessagesContents',
+		channelId: BIG_GROUP,
+		messages: [10],
+	});
+	await until(() => getEvents('change').length === 1);
+	t.is(getEvents('change')[0]?.id, `${bigGroup}/10`);
+	t.false('isUnheard' in getEvents('change')[0]!);
 });
 
 const givePiece = (bytes: number[]) => ({
