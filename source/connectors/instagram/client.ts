@@ -439,12 +439,30 @@ export class InstagramClient
 		this.openCounts.set(messageId, isReplay ? 2 : 1);
 	}
 
+	public getMentionUsers(users: readonly User[]): readonly User[] {
+		return users.filter(
+			({id, username}) =>
+				id !== this.ig.state.cookieUserId && /^[\w.]+$/.test(username),
+		);
+	}
+
 	public async sendText(
 		threadId: string,
 		text: string,
-		{replyTo}: TextOptions,
+		{replyTo, mentions}: TextOptions,
 	): Promise<string> {
 		this.assertAccepted(threadId);
+		// Instagram identifies people by @username in the DM itself. A dotted
+		// handle must not be sent as a web link by the library.
+		for (const {offset, length, userId} of mentions ?? []) {
+			const name = this.usernames.get(userId);
+			if (name && text.slice(offset, offset + length) !== '@' + name) {
+				throw new Error(
+					'This Instagram username changed. Select the person again',
+				);
+			}
+		}
+
 		return this.broadcast('The message', async () => {
 			// These two are all it uses of the message
 			const original = replyTo && {
@@ -456,6 +474,7 @@ export class InstagramClient
 				.broadcastText(
 					text,
 					original as unknown as DirectThreadFeedResponseItemsItem | undefined,
+					Boolean(mentions?.length),
 				);
 		});
 	}

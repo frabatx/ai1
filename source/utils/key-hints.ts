@@ -15,6 +15,7 @@ type KeyHintsState = {
 	readonly isSelectedUnread: boolean;
 	readonly isRequest: boolean;
 	readonly isReplying: boolean;
+	readonly isMentioning?: boolean;
 	/** What will leave with the text, such as `3 photos` */
 	readonly attached?: string;
 	/** Whether it can disappear after a while */
@@ -98,6 +99,16 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 		return {hints, back: ['Esc', hasVimKeys ? 'inbox' : 'write']};
 	}
 
+	if (state.isMentioning) {
+		return {
+			hints: [
+				['↑↓', 'choose'],
+				['Tab/Enter', 'mention'],
+			],
+			back: ['Esc', 'cancel'],
+		};
+	}
+
 	const toMessages: KeyHint = [hasVimKeys ? 'Esc' : 'Tab', 'messages'];
 	if (isRequest) {
 		return hasVimKeys
@@ -126,6 +137,7 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 			...(hasVimKeys && !isReplying ? [] : [['Tab', 'messages'] as const]),
 			[':', 'commands'],
 			['^V', 'photo'],
+			['@', 'mention'],
 		],
 		back: isReplying
 			? ['Esc', 'no reply']

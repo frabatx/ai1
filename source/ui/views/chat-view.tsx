@@ -38,7 +38,8 @@ import {
 	isChatCommand,
 	parseAndDispatchChatCommand,
 } from '../../chat/chat-commands.js';
-import {Drafts} from '../../chat/drafts.js';
+import {Drafts, type Draft} from '../../chat/drafts.js';
+import {sliceMentions} from '../../chat/mentions.js';
 import FullScreen from '../components/full-screen.js';
 import StartScreen from '../components/start-screen.js';
 import SearchInput from '../components/search-input.js';
@@ -146,6 +147,7 @@ export default function ChatView({
 	const [isSelecting, setIsSelecting] = useState(false);
 
 	const drafts = useMemo(() => new Drafts(), []);
+	const [isMentioning, setIsMentioning] = useState(false);
 	const [isReacting, setIsReacting] = useState(false);
 
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -186,13 +188,16 @@ export default function ChatView({
 		onError: showError,
 	});
 	const {thread: currentThread, status: chatStatus} = chat;
-	const {replyTo} = drafts.get(currentThread?.id ?? '');
+	const {replyTo: originalReply} = drafts.get(currentThread?.id ?? '');
 	const changeReply = (threadId: string, original: Message | undefined) => {
 		drafts.answer(threadId, original);
 		showChanges();
 	};
 
 	const messages = history.getShown(currentThread?.id);
+	const replyTo =
+		originalReply &&
+		(messages.find(({id}) => id === originalReply.id) ?? originalReply);
 	const selectedMessage = messages.find(({id}) => id === selectedId);
 	const openService = currentThread && hub.getService(currentThread.id);
 	const openConnection = currentThread && getConnection(currentThread.id);
@@ -504,7 +509,11 @@ export default function ChatView({
 	};
 
 	/** Runs a command, or says what is not one as it has to be sent. */
-	const dispatch = async (thread: Thread, typed: string) =>
+	const dispatch = async (
+		thread: Thread,
+		typed: string,
+		original: Draft = drafts.get(thread.id),
+	) =>
 		parseAndDispatchChatCommand(typed, {
 			hub,
 			thread,
@@ -548,7 +557,13 @@ export default function ChatView({
 				// What is attached goes with it
 				const attached = drafts.get(thread.id).attachments;
 				drafts.attach(thread.id, undefined);
-				await outbox.send({thread, text, replyTo, attachments: attached});
+				await outbox.send({
+					thread,
+					text,
+					mentions: sliceMentions(original, text),
+					replyTo,
+					attachments: attached,
+				});
 			},
 			async onUpload(readMore) {
 				await outbox.send({thread, text: '', readMore});
@@ -569,16 +584,28 @@ export default function ChatView({
 		}
 
 		// From now on something else can be written
+		const original = drafts.get(thread.id);
 		const draft = isCommand ? undefined : drafts.take(thread.id);
 		if (isCommand) drafts.takeText(thread.id);
-		const {isDone, systemMessage, textToSend} = await dispatch(thread, typed);
+		const {isDone, systemMessage, textToSend} = await dispatch(
+			thread,
+			typed,
+			original,
+		);
 		if (!isDone) {
 			if (draft) drafts.giveBack(thread.id, draft);
-			else drafts.giveBackText(thread.id, typed);
+			else
+				drafts.giveBackText(thread.id, typed, sliceMentions(original, typed));
 			showError(systemMessage ?? 'Not done');
 		} else if (draft && textToSend !== undefined) {
 			showChanges();
-			await outbox.send({...draft, thread, text: textToSend});
+			await outbox.send({
+				...draft,
+				replyTo: draft.replyTo?.id === replyTo?.id ? replyTo : draft.replyTo,
+				thread,
+				text: textToSend,
+				mentions: sliceMentions(draft, textToSend),
+			});
 		} else if (systemMessage) {
 			showMessage(systemMessage);
 		}
@@ -1000,8 +1027,11 @@ export default function ChatView({
 					isDisabled={isSelecting}
 					isAltEscape={settings.vimKeys}
 					placeholder={getPlaceholder(thread)}
-					onChange={text => {
-						drafts.write(thread.id, text);
+					getMentionUsers={() => hub.getMentionUsers(thread, messages)}
+					getMentions={() => drafts.get(thread.id).mentions}
+					onMentionMenu={setIsMentioning}
+					onChange={(text, cursor, added) => {
+						drafts.write(thread.id, text, cursor, added);
 						if (isTextUncertain) showChanges();
 					}}
 					onSend={text => {
@@ -1009,6 +1039,7 @@ export default function ChatView({
 					}}
 					onEmptySend={handleEmptySend}
 					onPaste={attachments.paste}
+					onChangeQuality={attachments.changeQuality}
 					onDrop={attachments.drop}
 					onRemoveAttachment={attachments.removeLast}
 					onQuit={quit}
@@ -1105,7 +1136,7 @@ export default function ChatView({
 		if (!currentThread) return list.problem ?? liveProblem;
 
 		if (history.isIncomplete(currentThread.id)) {
-			return 'Some messages may be missing. Reopen this chat to retry.';
+			return 'Some messages may be missing. Type :check to retry.';
 		}
 
 		// Something may have arrived all the same: then the text is not there
@@ -1208,6 +1239,7 @@ export default function ChatView({
 		),
 		isRequest: Boolean(currentThread?.isRequest),
 		isReplying: replyTo !== undefined,
+		isMentioning,
 		attached: attachments.current && describeMedia(attachments.current.media),
 		canChangeView: attachments.views.length > 1,
 		isReacting,

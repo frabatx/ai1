@@ -277,6 +277,29 @@ test('chats and messages come all together, however few Instagram gives', async 
 	t.false(next.hasMore);
 });
 
+test('a dotted Instagram handle is sent as the selected username in a DM', async t => {
+	const {client, ig} = makeClient();
+	const users = client.getMentionUsers([
+		{id: '1001', username: 'me', fullName: 'Me'},
+		{id: '1002', username: 'example.it', fullName: 'Alice'},
+	]);
+	t.deepEqual(
+		users.map(({id}) => id),
+		['1002'],
+	);
+	let sent: unknown;
+	ig['request']!['send'] = async ({form}: {form: unknown}) => {
+		sent = form;
+		return {body: {payload: {item_id: '1'}}};
+	};
+
+	await client.sendText('7', 'Hi @example.it', {
+		sendingId: '1',
+		mentions: [{userId: '1002', offset: 3, length: 11}],
+	});
+	t.like(sent, {text: 'Hi @example.it'});
+});
+
 test('what Instagram says of a text that was sent', async t => {
 	const {client, ig} = makeClient();
 	const forms: Array<Record<string, unknown>> = [];

@@ -3,7 +3,12 @@ import path from 'node:path';
 import {fileTypeFromBuffer} from 'file-type';
 import {formatSize} from '../utils/text-utils.js';
 import {getVideoInfo} from './mp4-index.js';
-import {makeSendingId, preparePhotoApart, type Photo} from './photo.js';
+import {
+	makeSendingId,
+	preparePhotoApart,
+	type Photo,
+	type PhotoQuality,
+} from './photo.js';
 
 /** How long the other person can see a photo or a video */
 export type MediaView = 'keep' | 'once' | 'replayable';
@@ -27,6 +32,9 @@ export type Video = {
 };
 
 export type MediaToSend = Photo | Video;
+
+export const getPhotoQuality = (media: readonly MediaToSend[]): PhotoQuality =>
+	media.find(item => item.kind === 'photo')?.quality ?? 'standard';
 
 /** `photo`, `3 photos`, `2 photos and 1 video` */
 export function describeMedia(
@@ -68,11 +76,14 @@ function prepareVideo(data: Uint8Array): Video {
 }
 
 /** Prepares what is inside a file, whatever its name says. */
-export async function prepareMedia(file: Uint8Array): Promise<MediaToSend> {
+export async function prepareMedia(
+	file: Uint8Array,
+	quality?: PhotoQuality,
+): Promise<MediaToSend> {
 	const {mime} = (await fileTypeFromBuffer(file)) ?? {};
 	switch (getMediaKind(mime)) {
 		case 'photo': {
-			return preparePhotoApart(file);
+			return preparePhotoApart(file, quality);
 		}
 
 		case 'video': {
@@ -85,7 +96,10 @@ export async function prepareMedia(file: Uint8Array): Promise<MediaToSend> {
 	}
 }
 
-export async function readMedia(filePath: string): Promise<MediaToSend> {
+export async function readMedia(
+	filePath: string,
+	quality?: PhotoQuality,
+): Promise<MediaToSend> {
 	const {size} = await fs.stat(filePath);
 	if (size > MAX_FILE_BYTES) {
 		throw new Error(
@@ -93,5 +107,5 @@ export async function readMedia(filePath: string): Promise<MediaToSend> {
 		);
 	}
 
-	return prepareMedia(await fs.readFile(filePath));
+	return prepareMedia(await fs.readFile(filePath), quality);
 }

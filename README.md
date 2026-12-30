@@ -153,6 +153,8 @@ The last row of the screen suggests the keys that are useful at that moment, so 
 | `j` `k`       | Move among chats and messages, as the arrows do                     |
 | `r` `a`       | Reply to a message, react to it                                     |
 | `Ctrl+V`      | Attaches the photos and videos you copied                           |
+| `Ctrl+G`      | Switches attached photos between standard and full resolution       |
+| `@`           | Mentions someone while writing. Choose with the arrows and `Tab`    |
 | `Ctrl+P`      | Pauses a voice message, also while you write. `Ctrl+S` is its speed |
 | `u`           | Marks a chat as read or unread                                      |
 | `s` `Esc` `q` | Settings, back, quit                                                |

@@ -27,6 +27,32 @@ const makePicture = async (
 ): Promise<Uint8Array> =>
 	new Jimp({width, height, color}).getBuffer('image/png');
 
+test('full resolution keeps the pixels and strips the original metadata', async t => {
+	const input = await new Jimp({
+		width: 3072,
+		height: 128,
+		color: 0x00_ff_00_ff,
+	}).getBuffer('image/jpeg');
+	// A JPEG comment, right after the start marker.
+	const comment = Buffer.from('private note');
+	const photo = await preparePhotoApart(
+		Buffer.concat([
+			input.subarray(0, 2),
+			Buffer.from([0xff, 0xfe, 0, comment.length + 2]),
+			comment,
+			input.subarray(2),
+		]),
+		'full',
+	);
+	const image = await Jimp.read(Buffer.from(photo.data));
+	t.is(image.width, 3072);
+	t.is(image.height, 128);
+	t.is(photo.quality, 'full');
+	t.false(Buffer.from(photo.data).includes('private note'));
+	const preview = await Jimp.read(Buffer.from(photo.preview));
+	t.is(preview.width, PREVIEW_WIDTH);
+});
+
 test('a picture becomes a JPEG that Instagram accepts', async t => {
 	const photo = await preparePhoto(
 		await makePicture(3000, 1500, 0xff_00_00_ff),

@@ -58,7 +58,19 @@ The bottom row suggests the keys that are useful at that moment, as many as fit.
 
 For who is used to vim, `chat.vimKeys` makes `Esc` go from writing to the messages, and `i` back. The mouse works too: click a chat, a message or a point of the text, and scroll.
 
-While writing:
+### Mention someone
+
+Type `@` in the message box, then part of a name or username. Use ↑ and ↓ to choose and `Tab` or `Enter` to insert the mention. The selected name appears in cyan. Press `Enter` again to send. `Esc` closes the suggestions. Editing inside a selected name removes its link to that person.
+
+Suggestions come from people already known in this chat. In Telegram groups, these are the authors of loaded messages. WhatsApp and Telegram send the selected person's identifier. Instagram sends their `@username` in the text. A separate notification depends on Instagram.
+
+### Choose the size of photos
+
+Paste or drop photos, then press `Ctrl+G` to switch all photos in this draft between **Standard** (up to 2,048 pixels on the longer side) and **Full resolution** (all the pixels in the image you gave AI1). The preview shows the size before sending. `Tab` still controls how long the photos stay. A new draft starts in Standard.
+
+Both choices make a fresh JPEG without camera metadata. Full resolution can take longer and use more data. Telegram gets full-size photos as JPEG files when they stay in the chat. Disappearing photos keep their usual protection. WhatsApp and Instagram receive photos. Services can still resize or compress them.
+
+### Commands while writing
 
 | Command                        | What it does                                                                                                    |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
@@ -66,7 +78,7 @@ While writing:
 | `:unsend`                      | Takes back the selected message                                                                                 |
 | `:view [number]`               | Opens a photo, video or reel, or plays a voice message: the number is next to it                                |
 | `:download [path]`             | Saves the selected photo or video, unless it is one to view once; a file that is already there is left as it is |
-| `:upload <path>`               | Sends photos, and MP4 or MOV videos: more paths for more of them                                                |
+| `:upload [--full] <path>`      | Sends one or more photos or MP4 or MOV videos. Use `:upload --full "my photo.jpg"` for full resolution          |
 | `:accept`                      | Accepts a request, which can't be answered before                                                               |
 | `:settings`                    | Changes the settings without leaving the app                                                                    |
 | `:check`                       | Reloads recent messages in this chat. On WhatsApp it asks the phone even if the page looks complete             |

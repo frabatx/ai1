@@ -1,6 +1,7 @@
 import type {tl} from '@mtcute/core';
 import {uploadFile} from '@mtcute/core/methods.js';
 import Long from 'long';
+import type {Mention} from '../../chat/mentions.js';
 import type {TextOptions} from '../../chat/connector.js';
 import {UncertainSendError} from '../../chat/send-problem.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
@@ -75,7 +76,7 @@ export class Sender {
 	public async sendText(
 		threadId: string,
 		text: string,
-		{sendingId, replyTo}: TextOptions,
+		{sendingId, replyTo, mentions}: TextOptions,
 	): Promise<string> {
 		const attempt: Attempt = {
 			threadId,
@@ -84,8 +85,13 @@ export class Sender {
 		};
 		const [id] = await this.sendOnce(attempt, async () => {
 			const peer = await getPeer(this.access, threadId);
+			// Resolve before the send attempt. A missing user cannot leave the
+			// outcome uncertain or silently turn a tag into ordinary text.
+			const tags = await Promise.all(
+				(mentions ?? []).map(async tag => this.getMention(threadId, peer, tag)),
+			);
 			await this.ask(attempt, async () =>
-				this.askToSendText(peer, threadId, {text, sendingId, replyTo}),
+				this.askToSendText(peer, threadId, {text, sendingId, replyTo}, tags),
 			);
 		});
 		return id!;
@@ -155,16 +161,49 @@ export class Sender {
 		return {_: 'messages.sendMultiMedia', peer, multiMedia};
 	}
 
+	private async getMention(
+		threadId: string,
+		peer: tl.TypeInputPeer,
+		{userId, offset, length}: Mention,
+	): Promise<tl.RawInputMessageEntityMentionName> {
+		const {library, memory} = this.access;
+		const person = await library.storage.peers.getById(Number(userId));
+		const tag = {_: 'inputMessageEntityMentionName', offset, length} as const;
+		if (person?._ === 'inputPeerUser') {
+			return {...tag, userId: {...person, _: 'inputUser'}};
+		}
+
+		if (person?._ === 'inputPeerUserFromMessage') {
+			return {...tag, userId: {...person, _: 'inputUserFromMessage'}};
+		}
+
+		// In big groups the author can be known only through a message.
+		const source = memory.getLatest(threadId, Infinity, userId);
+		if (!source || !Number.isSafeInteger(Number(userId)) || Number(userId) < 1)
+			throw new Error('Cannot mention this account');
+		return {
+			...tag,
+			userId: {
+				_: 'inputUserFromMessage',
+				peer,
+				msgId: getNumber(source.id),
+				userId: Number(userId),
+			},
+		};
+	}
+
 	private async askToSendText(
 		peer: tl.TypeInputPeer,
 		threadId: string,
 		{text, sendingId, replyTo}: TextOptions & {readonly text: string},
+		tags: tl.RawInputMessageEntityMentionName[],
 	): Promise<tl.TypeUpdates> {
 		const {library, memory} = this.access;
 		const randomId = Long.fromString(sendingId);
 		const replyHeader = replyTo && {replyToMsgId: getNumber(replyTo.id)};
 		const answer = await library.call({
 			_: 'messages.sendMessage',
+			...(tags.length > 0 && {entities: tags}),
 			peer,
 			message: text,
 			randomId,
@@ -289,6 +328,18 @@ export class Sender {
 			fileMime: isPhoto ? 'image/jpeg' : 'video/mp4',
 		});
 		if (media.kind === 'photo') {
+			// A document preserves the pixels. A disappearing photo must
+			// always use Telegram's photo transport with the original timer.
+			if (media.quality === 'full' && ttlSeconds === undefined) {
+				return {
+					_: 'inputMediaUploadedDocument',
+					file,
+					forceFile: true,
+					mimeType: 'image/jpeg',
+					attributes: [{_: 'documentAttributeFilename', fileName: 'photo.jpg'}],
+				};
+			}
+
 			return {_: 'inputMediaUploadedPhoto', file, ttlSeconds};
 		}
 

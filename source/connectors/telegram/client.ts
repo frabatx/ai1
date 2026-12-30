@@ -18,13 +18,14 @@ import type {
 	MessagePage,
 	Thread,
 	ThreadPage,
+	User,
 } from '../../chat/types.js';
 import {alreadyOpenedMessage} from '../../chat/view-once.js';
 import type {MediaDownload} from '../../media/media-download.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import {ChatLists, loadChats} from './chat-lists.js';
-import type {ChatGroup} from './chats.js';
+import {toUser, type ChatGroup} from './chats.js';
 import {TelegramConnection} from './connection.js';
 import {downloadFile} from './downloads.js';
 import {
@@ -362,6 +363,21 @@ export class TelegramClient
 			}
 		});
 		memory.change(toChannel(threadId), [getNumber(messageId)], toOpened);
+	}
+
+	public getMentionUsers(
+		users: readonly User[],
+		authors: readonly Message[],
+	): readonly User[] {
+		const recent = authors.flatMap(({userId}) => {
+			const contact = this.access.memory.people.get(userId);
+			return contact &&
+				!contact.isReadOnly &&
+				(contact.kind === 'person' || contact.kind === 'bot')
+				? [toUser(contact)]
+				: [];
+		});
+		return [...users, ...recent];
 	}
 
 	public async sendText(

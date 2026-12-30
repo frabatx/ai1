@@ -36,7 +36,8 @@ const WIDE_COLUMNS = 70;
 const SAME_GROUP_MS = 10 * 60_000;
 
 const isSameGroup = (message: Message, previous: Message | undefined) =>
-	previous !== undefined &&
+	previous?.isOutgoing === message.isOutgoing &&
+	(message.isOutgoing || previous.userId === message.userId) &&
 	getSenderName(previous) === getSenderName(message) &&
 	isSameDay(previous.timestamp, message.timestamp) &&
 	message.timestamp.getTime() - previous.timestamp.getTime() < SAME_GROUP_MS;

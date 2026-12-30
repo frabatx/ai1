@@ -175,17 +175,19 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	upload: {
 		description:
-			'Send photos and videos, as many as you want. Usage: :upload <path> [another path...]',
+			'Send photos and videos. Usage: :upload [--full] <path> [another path...]',
 		async handler(argument, {onUpload}) {
-			if (!argument) return 'Usage: :upload <path-to-file>';
+			const full = /^--full(?:\s|$)/.test(argument);
+			const files = full ? argument.slice(6).trimStart() : argument;
+			if (!files) return 'Usage: :upload <path-to-file>';
 
 			// Also looking for the files takes time: what is written next waits
 			await onUpload?.(async () => {
-				const paths = await getPaths(argument);
+				const paths = await getPaths(files);
 				const media: MediaToSend[] = [];
 				for (const filePath of paths) {
 					// eslint-disable-next-line no-await-in-loop -- each takes a lot of memory
-					media.push(await readMedia(filePath));
+					media.push(await readMedia(filePath, full ? 'full' : 'standard'));
 				}
 
 				return media;

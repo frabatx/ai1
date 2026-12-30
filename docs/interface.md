@@ -114,7 +114,13 @@ The errors of the network are told in the same words, whichever library they com
 
 When the live connection drops, the connector says why in plain words and the screen shows each reason once for each interruption, then `Connected again`.
 
+### Mentions
+
+The composer looks up people in the open chat when the user types `@` at a word boundary. It stores a selection as a user id and a UTF-16 range in the draft. Changing text before the tag moves the range. Editing the tag drops it. Pasting plain text never selects a person. Removing attachment paths, expanding emoji names and stripping a reply command all preserve selected ranges. Failed sends keep them with the draft.
+
 ### Photos to send
+
+`Ctrl+G` prepares all attached photos again from their in-memory sources. The draft keeps its current set until the entire replacement is ready. This preserves order, videos and the chosen lifetime. An uncertain send locks both quality and lifetime. Explicit `:upload --full` also selects full resolution. Inline paths follow the attached photos or use Standard when no photos are attached.
 
 `useAttachments` prepares what waits above the composer, which is part of the draft of each chat: photos and videos that were pasted, dropped on the terminal or copied in the Finder. `Tab` changes how long the other person can see them, the same for all; `Backspace` on an empty composer takes away the last one, and `Esc` all of them, before it does anything else. `Esc`, or leaving the chat, also stops what is still being prepared. Checking the paths of dropped files is part of the preparation. Both a text and a `:reply` wait for the user to press `Enter` when the files are ready. If one of them can't be seen for the time that was chosen, it is not attached.
 

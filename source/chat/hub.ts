@@ -265,15 +265,24 @@ export class Hub extends EventEmitter<HubEvents> {
 
 	// What is sent
 
+	public getMentionUsers(thread: Thread, messages: readonly Message[]) {
+		const {connector} = this.find(thread.id);
+		const authors = messages
+			.filter(message => !message.isOutgoing && message.threadId === thread.id)
+			.reverse();
+		return connector.getMentionUsers?.(thread.users, authors) ?? thread.users;
+	}
+
 	public async sendText(
 		threadId: string,
 		text: string,
-		{sendingId, replyTo}: TextOptions,
+		{sendingId, replyTo, mentions}: TextOptions,
 	): Promise<string> {
 		const {connector, id, add, remove} = this.find(threadId);
 		return add(
 			await connector.sendText(id, text, {
 				sendingId,
+				...(mentions?.length ? {mentions} : {}),
 				replyTo: replyTo && mapMessage(replyTo, remove),
 			}),
 		);

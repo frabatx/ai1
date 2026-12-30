@@ -180,6 +180,7 @@ export class FakeConnector
 	calls: Call[] = [];
 	/** Of each text, in the order they came */
 	sendingIds: string[] = [];
+	textOptions: TextOptions[] = [];
 	threads: Record<string, Thread[]> = {primary: [], general: [], requests: []};
 	messages: Record<string, Message[]> = {};
 	/** Chats whose messages come only when this is resolved */
@@ -347,6 +348,7 @@ export class FakeConnector
 	}
 
 	async sendText(threadId: string, text: string, options: TextOptions) {
+		this.textOptions.push(options);
 		const {replyTo, sendingId} = options;
 		this.sendingIds.push(sendingId);
 		this.calls.push(

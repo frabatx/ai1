@@ -157,9 +157,11 @@ export class Memory {
 	public getLatest(
 		threadId: string,
 		maxNumber = Infinity,
+		authorId?: string,
 	): Message | undefined {
 		let latest: Message | undefined;
 		for (const {message} of this.messages.get(threadId)?.values() ?? []) {
+			if (authorId !== undefined && message.userId !== authorId) continue;
 			const number = getNumber(message.id);
 			if (number > maxNumber) continue;
 			if (!latest || number > getNumber(latest.id)) latest = message;

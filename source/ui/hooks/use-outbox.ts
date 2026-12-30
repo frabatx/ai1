@@ -16,6 +16,7 @@ import {describeSendProblem, isUncertain} from '../../chat/send-problem.js';
 import type {Message, Thread} from '../../chat/types.js';
 import {
 	describeMedia,
+	getPhotoQuality,
 	mediaViewLabels,
 	readMedia,
 	renewMedia,
@@ -23,7 +24,7 @@ import {
 	type MediaView,
 } from '../../media/to-send.js';
 import {makeSendingId} from '../../media/photo.js';
-import {expandEmojis} from '../../utils/emoji.js';
+import {expandText} from '../../chat/mentions.js';
 import {remember} from '../../utils/remember.js';
 import {
 	alreadySentMessage,
@@ -68,10 +69,24 @@ export const isSentOtherwise = (message: Message, view: MediaView): boolean =>
 		(message.itemType === 'view_once' && message.viewMode !== view));
 
 /** As many groups as needed, none with more than `size`. */
-const split = <T>(items: readonly T[], size: number): T[][] =>
-	Array.from({length: Math.ceil(items.length / size)}, (_, index) =>
-		items.slice(index * size, (index + 1) * size),
-	);
+const split = (
+	items: readonly MediaToSend[],
+	size: number,
+	view: MediaView,
+): MediaToSend[][] => {
+	// Photo files and inline media cannot share an album. Preserve order.
+	const asFile = (item: MediaToSend) =>
+		view === 'keep' && item.kind === 'photo' && item.quality === 'full';
+	const groups: MediaToSend[][] = [];
+	for (const item of items) {
+		const last = groups.at(-1);
+		if (!last || last.length >= size || asFile(last[0]!) !== asFile(item))
+			groups.push([item]);
+		else last.push(item);
+	}
+
+	return groups;
+};
 
 /** What to tell of a letter that did not leave, or only in part. */
 function describeFailure(
@@ -155,7 +170,7 @@ export function useOutbox({
 		const {id: threadId, title} = thread;
 		const view = attachments?.view ?? 'keep';
 		let media = [...(attachments?.media ?? [])];
-		let {text, isPlain = false} = letter;
+		let {text, mentions, isPlain = false} = letter;
 		if (letter.readMore) {
 			onMessage('Preparing...');
 			media.push(...(await letter.readMore()));
@@ -177,17 +192,19 @@ export function useOutbox({
 		try {
 			const named: MediaToSend[] = [];
 			let remaining = text;
+			let remainingMentions = mentions;
 			if (!isPlain) {
-				const {paths, rest} = await findMedia(text);
+				const {paths, rest, mentions: moved} = await findMedia(text, mentions);
 				for (const filePath of paths) {
 					onMessage('Preparing...');
 					// eslint-disable-next-line no-await-in-loop -- each takes a lot of memory
-					named.push(await readMedia(filePath));
+					named.push(await readMedia(filePath, getPhotoQuality(media)));
 				}
 
 				if (named.length > 0) {
 					onMessage('');
 					remaining = rest;
+					remainingMentions = moved;
 					if (attachments?.isUncertain) throw new Error(alreadySentMessage);
 				}
 			}
@@ -205,6 +222,7 @@ export function useOutbox({
 				media = [...(isTried ? renewMedia(media) : media), ...named];
 				isTried = false;
 				text = remaining;
+				mentions = remainingMentions;
 			}
 
 			// Tried again it is the same, also if a file with that name is there then
@@ -220,12 +238,16 @@ export function useOutbox({
 				showWaiting({media: item, view});
 			}
 
-			const words = expandEmojis(text);
+			const {text: words, mentions: tags} = expandText(text, mentions);
 			if (words) showWaiting({text: words});
 			onShown(threadId);
 
 			await previous;
-			for (const group of split(media, hub.getMaxMediaTogether(threadId))) {
+			for (const group of split(
+				media,
+				hub.getMaxMediaTogether(threadId),
+				view,
+			)) {
 				isTried = true;
 				// eslint-disable-next-line no-await-in-loop -- they arrive in this order
 				const ids = await hub.sendMedia(threadId, group, view);
@@ -255,7 +277,11 @@ export function useOutbox({
 
 			if (!words) return;
 			const {replyTo} = letter;
-			const id = await hub.sendText(threadId, words, {sendingId, replyTo});
+			const id = await hub.sendText(threadId, words, {
+				sendingId,
+				replyTo,
+				mentions: tags,
+			});
 			show(
 				{id, threadId, content: {text: words}, replyTo, delivery: 'sent'},
 				waiting.shift(),
@@ -281,6 +307,9 @@ export function useOutbox({
 			onReturned(threadId, {
 				// Written again, it must not be taken for a command
 				text: text.startsWith(':') ? `:${text}` : text,
+				mentions: text.startsWith(':')
+					? mentions?.map(tag => ({...tag, offset: tag.offset + 1}))
+					: mentions,
 				replyTo: text ? letter.replyTo : undefined,
 				isPlain,
 				isTextUncertain,

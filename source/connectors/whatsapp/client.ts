@@ -17,6 +17,7 @@ import type {
 	MessagePage,
 	Thread,
 	ThreadPage,
+	User,
 } from '../../chat/types.js';
 import {startDownload, type MediaDownload} from '../../media/media-download.js';
 import type {Photo} from '../../media/photo.js';
@@ -254,12 +255,31 @@ export class WhatsAppClient
 		return undefined;
 	}
 
+	public getMentionUsers(
+		users: readonly User[],
+		authors: readonly Message[],
+	): readonly User[] {
+		const recent = authors.map(({userId, username}) => ({
+			id: userId,
+			username,
+			fullName: username,
+		}));
+		return [...users, ...recent].filter(
+			({username}) =>
+				username !== 'Unknown number' && !username.endsWith(' (old number)'),
+		);
+	}
+
 	public async sendText(
 		threadId: string,
 		text: string,
-		{sendingId, replyTo}: TextOptions,
+		{sendingId, replyTo, mentions}: TextOptions,
 	): Promise<string> {
-		const options = {sendingId, replyToId: replyTo?.id};
+		const options = {
+			sendingId,
+			replyToId: replyTo?.id,
+			...(mentions?.length && {mentions}),
+		};
 		return this.sendOnce('The message', sendingId, async () =>
 			this.ask('sendText', threadId, text, options),
 		);

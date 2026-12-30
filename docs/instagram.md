@@ -52,3 +52,5 @@ What arrives does so through a single connection that stays open, so an idle app
 - View-once media has a live event of its own, `deltaNewRavenMessage`, which can come without an address.
 - A like on a message arrives as an item to hide, which still has to be marked as seen.
 - Requests are a folder of their own: opening one doesn't tell the sender.
+- The composer inserts the selected participant's `@username`. The library sends a plain direct message so a dotted username cannot become a link preview. Separate mention notifications have not been verified.
+- The photo upload receives the selected JPEG dimensions. Instagram controls what the other person receives.

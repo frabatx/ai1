@@ -186,6 +186,10 @@ export class Engine implements WorkerMethods {
 			},
 			onChange: id => {
 				this.store.noteReach(id);
+				this.store.refreshName(id);
+			},
+			onName: id => {
+				this.store.refreshName(id);
 			},
 		});
 		this.store = new ChatStore(this.people, tell, isUrgent => {
@@ -426,15 +430,52 @@ export class Engine implements WorkerMethods {
 	public async sendText(
 		threadId: string,
 		text: string,
-		{sendingId, replyToId}: {sendingId: string; replyToId?: string},
+		{
+			sendingId,
+			replyToId,
+			mentions = [],
+		}: Parameters<WorkerMethods['sendText']>[2],
 	): Promise<string> {
-		return this.sendOnce(threadId, sendingId, async () => ({
-			content: {extendedTextMessage: {text}},
-			quoted:
-				replyToId === undefined
-					? undefined
-					: this.getStored(this.getChat(threadId), replyToId),
-		}));
+		return this.sendOnce(threadId, sendingId, async () => {
+			const chat = this.getChat(threadId);
+			const mentioned = new Set<string>();
+			let from = 0;
+			let written = '';
+			for (const {userId, offset, length} of mentions) {
+				const same = (id: string) => this.people.isSame(userId, id);
+				const member = chat.isGroup
+					? [...(chat.members?.keys() ?? [])].some(id => same(id)) ||
+						chat.messages.some(message => same(message.senderId))
+					: same(chat.id);
+				const [jid] = this.people.getJids(userId);
+				if (
+					!member ||
+					!jid ||
+					this.people.isMe(jid) ||
+					offset < from ||
+					text[offset] !== '@' ||
+					length < 2 ||
+					offset + length > text.length
+				)
+					throw new Problem('refused');
+				mentioned.add(jid);
+				written += text.slice(from, offset) + '@' + jid.split('@')[0]!;
+				from = offset + length;
+			}
+
+			return {
+				content: {
+					extendedTextMessage: {
+						text: written + text.slice(from),
+						...(mentioned.size > 0 && {
+							contextInfo: {mentionedJid: [...mentioned]},
+						}),
+					},
+				},
+				quoted:
+					replyToId === undefined ? undefined : this.getStored(chat, replyToId),
+			};
+		});
 	}
 
 	public async sendMedia(

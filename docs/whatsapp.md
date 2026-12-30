@@ -67,7 +67,7 @@ After an interruption the next delivery can be on the other side of a gap. When 
 
 Baileys can ask the phone to recover a new message before AI1 sees any sign of it. These replies count as incoming messages. Replies to AI1's own history requests stay in the history and do not produce new message notifications.
 
-If a check is still pending, the chat shows “Some messages may be missing” and automatic read receipts wait. Open the chat again to retry immediately. The phone can omit a message without saying so. In that case there may be no way to detect the gap.
+If a check is still pending, the chat shows “Some messages may be missing” and automatic read receipts wait. Type `:check` or reopen the chat to retry. The phone can omit a message without saying so. In that case there may be no way to detect the gap.
 
 After reconnection the open chat checks its recent page even without a new delivery. The same check runs on `:check`. It starts at the latest known message and asks the phone for earlier messages down to the start of the recent page, subject to the usual request limits. This can recover a missing middle message. It cannot discover a newer message that left no trace on this device or verify the entire account.
 
@@ -78,6 +78,9 @@ If the phone is off or doesn't answer, the app says that they are only there. Th
 In memory there are at most 5000 messages, in all the chats together. Beyond that the oldest ones go away, starting from the chats you used the longest ago, and are asked to the phone again if you go back there. With thousands of chats this can be their last message too, which is asked again when the list shows them. Only the chat where you are going back can have more.
 
 ## What works
+
+- A contact name or a confirmed link between a phone number and a hidden id refreshes loaded messages and quotes. A participant listed only on an older message's envelope can supply a display name. Changes and removals still require the message key.
+- A selected mention uses the person's current address, preferring their hidden id. The text and `mentionedJid` travel together with any reply context. Photo uploads use the chosen JPEG size, including for view once.
 
 - Texts, links, answers, reactions, photos, videos, GIFs, voice messages, files, and stickers when a picture comes with them.
 - Messages changed, deleted for everyone or that disappear do the same here.

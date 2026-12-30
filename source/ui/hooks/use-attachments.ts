@@ -6,9 +6,10 @@ import type {ClipboardContent} from '../../media/clipboard.js';
 import {getRefusal} from '../../chat/chat-commands.js';
 import {getErrorText, notLoadedMessage} from '../../utils/error-text.js';
 import {findDroppedFiles} from '../../utils/path-utils.js';
-import {preparePhotoApart} from '../../media/photo.js';
+import {changePhotoQuality, preparePhotoApart} from '../../media/photo.js';
 import {
 	readMedia,
+	getPhotoQuality,
 	renewMedia,
 	type MediaToSend,
 	type MediaView,
@@ -57,6 +58,7 @@ export type AttachmentsActions = {
 	/** Attaches the files dropped on the terminal, or says that there are none */
 	readonly drop: (text: string) => Promise<boolean>;
 	readonly changeView: () => void;
+	readonly changeQuality: () => void;
 	readonly removeLast: () => void;
 	/** Takes them all away, also those still being prepared */
 	readonly remove: () => void;
@@ -88,6 +90,7 @@ export function useAttachments({
 
 	/** Those that can still change: if not, says why */
 	const getFree = () => {
+		if (preparationRef.current) return undefined;
 		const latest = getCurrent();
 		if (latest?.isUncertain) onError(alreadySentMessage);
 		return latest?.isUncertain ? undefined : latest;
@@ -112,6 +115,7 @@ export function useAttachments({
 	/** Runs something that ends with attachments, unless it is taken back. */
 	const prepare = async <T>(
 		work: (isWanted: () => boolean) => Promise<T>,
+		failure = 'Not attached',
 	): Promise<T | undefined> => {
 		const preparation = Symbol('preparation');
 		const isWanted = () => preparationRef.current === preparation;
@@ -120,7 +124,7 @@ export function useAttachments({
 			const result = await work(isWanted);
 			return isWanted() ? result : undefined;
 		} catch (error) {
-			if (isWanted()) onError(`Not attached: ${getErrorText(error)}`);
+			if (isWanted()) onError(`${failure}: ${getErrorText(error)}`);
 			return undefined;
 		} finally {
 			if (isWanted()) preparationRef.current = undefined;
@@ -180,9 +184,10 @@ export function useAttachments({
 			return prepare(async isWanted => {
 				const {picture, files = [], text} = await readClipboard();
 				if (!isWanted()) return undefined;
+				const quality = getPhotoQuality(getCurrent()?.media ?? []);
 				const sources = picture
-					? [async () => preparePhotoApart(picture)]
-					: files.map(filePath => async () => readMedia(filePath));
+					? [async () => preparePhotoApart(picture, quality)]
+					: files.map(filePath => async () => readMedia(filePath, quality));
 				if (sources.length > 0) {
 					await attach(thread, sources, isWanted);
 					return undefined;
@@ -202,14 +207,35 @@ export function useAttachments({
 				const files = await findDroppedFiles(text);
 				if (!files) return false;
 				if (!isWanted()) return true;
+				const quality = getPhotoQuality(getCurrent()?.media ?? []);
 				await attach(
 					thread,
-					files.map(filePath => async () => readMedia(filePath)),
+					files.map(filePath => async () => readMedia(filePath, quality)),
 					isWanted,
 				);
 				return true;
 			});
 			return taken ?? true;
+		},
+		changeQuality() {
+			const latest = getFree();
+			if (!thread || !latest?.media.some(item => item.kind === 'photo')) return;
+			const next =
+				getPhotoQuality(latest.media) === 'full' ? 'standard' : 'full';
+			void prepare(async isWanted => {
+				onMessage('Preparing photos...');
+				const media: MediaToSend[] = [];
+				for (const item of getMedia(latest)) {
+					media.push(
+						// eslint-disable-next-line no-await-in-loop -- one large image at a time
+						item.kind === 'photo' ? await changePhotoQuality(item, next) : item,
+					);
+					if (!isWanted()) return;
+				}
+
+				change(thread.id, {media, view: latest.view});
+				onMessage('');
+			}, 'Quality unchanged');
 		},
 		changeView() {
 			const latest = getFree();

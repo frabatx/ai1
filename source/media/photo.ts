@@ -4,9 +4,12 @@ import {Worker} from 'node:worker_threads';
 import {Jimp} from 'jimp';
 import {findAppFile} from '../utils/app-files.js';
 
+export type PhotoQuality = 'standard' | 'full';
+
 /** A photo ready to be sent, always a JPEG */
 export type Photo = {
 	readonly kind: 'photo';
+	readonly quality?: PhotoQuality;
 	readonly data: Uint8Array;
 	/** The same, small, to show it here: the whole one takes long to draw */
 	readonly preview: Uint8Array;
@@ -33,7 +36,10 @@ export const makeSendingId = () =>
  * Turns a picture into what every service accepts. Drawing it again also leaves out
  * what cameras write inside the file, such as the place it was taken.
  */
-export async function preparePhoto(file: Uint8Array): Promise<Photo> {
+export async function preparePhoto(
+	file: Uint8Array,
+	quality: PhotoQuality = 'standard',
+): Promise<Photo> {
 	let image;
 	try {
 		image = await Jimp.read(Buffer.from(file));
@@ -46,7 +52,10 @@ export async function preparePhoto(file: Uint8Array): Promise<Photo> {
 		);
 	}
 
-	if (Math.max(image.width, image.height) > MAX_SIDE) {
+	if (
+		quality === 'standard' &&
+		Math.max(image.width, image.height) > MAX_SIDE
+	) {
 		image.scaleToFit({w: MAX_SIDE, h: MAX_SIDE});
 	}
 
@@ -54,10 +63,13 @@ export async function preparePhoto(file: Uint8Array): Promise<Photo> {
 	const {width, height} = image;
 	const page = new Jimp({width, height, color: WHITE});
 	page.composite(image, 0, 0);
-	const data = await page.getBuffer('image/jpeg', {quality: 90});
+	const data = await page.getBuffer('image/jpeg', {
+		quality: quality === 'full' ? 96 : 90,
+	});
 	if (width > PREVIEW_WIDTH) page.resize({w: PREVIEW_WIDTH});
 	return {
 		kind: 'photo',
+		quality,
 		data,
 		preview: await page.getBuffer('image/jpeg', {quality: 80}),
 		width,
@@ -66,17 +78,34 @@ export async function preparePhoto(file: Uint8Array): Promise<Photo> {
 	};
 }
 
+// The preview follows a draft even when a failed send gets a new sending id.
+// Never pass the original (including camera metadata) to a connector.
+const originals = new WeakMap<Uint8Array, Uint8Array>();
+
+export async function changePhotoQuality(
+	photo: Photo,
+	quality: PhotoQuality,
+): Promise<Photo> {
+	const file = originals.get(photo.preview);
+	if (!file) throw new Error('Attach the photo again to change its quality');
+	return preparePhotoApart(file, quality);
+}
+
 /**
  * Prepares a photo without stopping the app: a big one takes a second or two,
  * and meanwhile no key would be read.
  */
-export async function preparePhotoApart(file: Uint8Array): Promise<Photo> {
+export async function preparePhotoApart(
+	file: Uint8Array,
+	quality: PhotoQuality = 'standard',
+): Promise<Photo> {
 	const worker = new Worker(findAppFile('media/photo-worker'), {
-		workerData: file,
+		workerData: {file, quality},
 	});
 	try {
 		// What goes wrong there is thrown here
 		const [photo] = (await once(worker, 'message')) as [Photo];
+		originals.set(photo.preview, file);
 		return photo;
 	} finally {
 		void worker.terminate();

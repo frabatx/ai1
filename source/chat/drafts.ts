@@ -4,6 +4,7 @@ import {
 	type MediaView,
 } from '../media/to-send.js';
 import type {Message} from './types.js';
+import {editMentions, type Mention} from './mentions.js';
 
 /** Photos and videos that wait next to a text */
 export type Attachments = {
@@ -22,6 +23,7 @@ export type Attachments = {
 
 /** All that leaves with one Enter */
 export type Draft = {
+	readonly mentions?: readonly Mention[];
 	/** As it was typed */
 	readonly text: string;
 	/** The message that the text answers */
@@ -84,9 +86,21 @@ export class Drafts {
 	}
 
 	/** The user changed the text: from now on it is another one. */
-	public write(threadId: string, text: string): void {
-		const {replyTo, attachments} = this.get(threadId);
-		this.set(threadId, {text, replyTo, attachments});
+	public write(
+		threadId: string,
+		text: string,
+		cursor = text.length,
+		added?: Mention,
+	): void {
+		const draft = this.get(threadId);
+		const {replyTo, attachments} = draft;
+		const mentions = editMentions(draft, text, cursor, added);
+		this.set(threadId, {
+			text,
+			replyTo,
+			attachments,
+			...(mentions && {mentions}),
+		});
 	}
 
 	/** Changes what the text answers: it is another message then. */
@@ -118,12 +132,17 @@ export class Drafts {
 	}
 
 	/** Puts back a text that was not used, next to what is already there. */
-	public giveBackText(threadId: string, text: string): void {
+	public giveBackText(
+		threadId: string,
+		text: string,
+		mentions?: readonly Mention[],
+	): void {
 		const draft = this.get(threadId);
+		const words = {text, ...(mentions?.length && {mentions})};
 		if (draft.text) {
-			this.addReturned(threadId, {text});
+			this.addReturned(threadId, words);
 		} else {
-			this.set(threadId, {...draft, text});
+			this.set(threadId, {...draft, ...words});
 			this.renew(threadId);
 		}
 	}

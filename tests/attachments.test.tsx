@@ -88,6 +88,47 @@ test.serial('a photo is pasted, seen and sent only when asked', async t => {
 	t.deepEqual(getSent(connector), ['photo alice 40x30 keep']);
 });
 
+test.serial(
+	'Ctrl+G switches both ways from the original in memory, keeping view once',
+	async t => {
+		const changeQuality = '\u0007';
+		const {connector, waitFor, press} = await openWith(t, {
+			picture: await picture(3000),
+		});
+		await press(PASTE);
+		await waitFor('Photo 2048×');
+		await press(TAB, changeQuality);
+		await waitFor('Full resolution');
+		await waitFor('3000×30');
+		await waitFor('● View once');
+		await press(changeQuality);
+		await waitFor('Photo 2048×');
+		await press(changeQuality);
+		await waitFor('3000×30');
+		connector.clipboard = {picture: await picture(2700)};
+		await press(PASTE);
+		await waitFor('2 photos 3000×30, 2700×30');
+		await press(ENTER);
+		await connector.waitForCall('photo alice 2700x30 once');
+		t.deepEqual(getSent(connector), [
+			'photo alice 3000x30 once',
+			'photo alice 2700x30 once',
+		]);
+	},
+);
+
+test.serial(
+	'full size can be selected for an upload and is local to that send',
+	async t => {
+		const [file] = await makeFiles(t, {'big photo.png': await picture(3000)});
+		const {connector, press} = await openWith(t, {});
+		await press(`:upload --full "${file!}"`, ENTER);
+		await connector.waitForCall('photo alice 3000x30 keep');
+		await press(`:upload "${file!}"`, ENTER);
+		await connector.waitForCall('photo alice 2048x');
+	},
+);
+
 test.serial('several photos and videos go with the same text', async t => {
 	const [video] = await makeFiles(t, {'clip.mp4': makeVideo()});
 	const {connector, waitFor, press} = await openWith(t, {

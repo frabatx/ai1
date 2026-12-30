@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'ava';
 import {findDroppedFiles} from '../source/utils/path-utils.js';
+import {Drafts} from '../source/chat/drafts.js';
+import {expandText, suggestMentions} from '../source/chat/mentions.js';
 import {findMedia} from '../source/chat/preprocess.js';
 import {notMediaMessage} from '../source/media/to-send.js';
 import {makeVideo} from './_made-up-video.js';
@@ -159,4 +161,49 @@ test('no other file is read, wherever its path comes from', async t => {
 		// eslint-disable-next-line no-await-in-loop
 		t.deepEqual(await find(text), {names: [], rest: text});
 	}
+});
+
+test('tags stay on the selected person across edits and emoji expansion', t => {
+	const drafts = new Drafts();
+	drafts.write('a', '@Alex ', 6, {userId: 'one', offset: 0, length: 5});
+	drafts.write('a', '@Alex @Alex ', 12, {userId: 'two', offset: 6, length: 5});
+	drafts.write('a', ':smile: @Alex @Alex ', 8);
+	const draft = drafts.get('a');
+	const {text, mentions} = expandText(draft.text, draft.mentions);
+	t.is(text, '😄 @Alex @Alex ');
+	t.deepEqual(mentions, [
+		{userId: 'one', offset: 3, length: 5},
+		{userId: 'two', offset: 9, length: 5},
+	]);
+	drafts.write('a', ':smile: @Aex @Alex ', 10);
+	t.deepEqual(drafts.get('a').mentions, [
+		{userId: 'two', offset: 13, length: 5},
+	]);
+	drafts.write('a', ':smile: @Aex @Alex1 ', 19);
+	t.is(drafts.get('a').mentions, undefined);
+});
+
+test('one choice per person and distinct choices for identical names', t => {
+	const first = {id: 'one', username: 'Alex', fullName: 'Alex'};
+	const second = {...first, id: 'two'};
+	const people = suggestMentions([first, second, first], 'al');
+	t.deepEqual(
+		people.map(({userId}) => userId),
+		['one', 'two'],
+	);
+	t.not(people[0]!.label, people[1]!.label);
+});
+
+test('only paths written outside a mention are attachments and the tag follows the text', async t => {
+	const file = path.join(directory, 'clip.mp4');
+	const name = `@Alice #${file}`;
+	const text = `#${file} hello ${name}`;
+	const result = await findMedia(text, [
+		{userId: 'one', offset: text.indexOf('@'), length: name.length},
+	]);
+	t.deepEqual(result, {
+		paths: [file],
+		rest: `hello ${name}`,
+		mentions: [{userId: 'one', offset: 6, length: name.length}],
+	});
 });

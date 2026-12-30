@@ -107,6 +107,123 @@ test('names: contacts first, then the one they gave themselves, then the number'
 	t.is(getLive('thread').at(-1)!.title, 'Anna Example');
 });
 
+test('a late contact name fixes the author, quotes and group list already shown', async t => {
+	const {engine, receive, getSocket, getLive} = await openEngine();
+	const socket = getSocket();
+	socket.emit('groups.update', [
+		{id: group, participants: [{id: annaHidden}, {id: bruno}]},
+	]);
+	receive(
+		makeMessage({id: 'A', remoteJid: group, participant: annaHidden}, 'One'),
+		makeMessage(
+			{id: 'B', remoteJid: group, participant: bruno},
+			{
+				extendedTextMessage: {
+					text: 'Two',
+					contextInfo: {
+						participant: annaHidden,
+						stanzaId: 'A',
+						quotedMessage: {conversation: 'One'},
+					},
+				},
+			},
+			1,
+		),
+	);
+	await engine.getThreads('chats', page);
+	t.is(getLive('message')[0]!.username, 'Unknown number');
+	socket.emit('contacts.update', [{id: anna, name: 'Anna'}]);
+	receive(
+		makeMessage(
+			{
+				id: 'C',
+				remoteJid: group,
+				participant: anna,
+				participantAlt: annaHidden,
+			},
+			'Three',
+			2,
+		),
+	);
+	await settle();
+	const changes = getLive('change');
+	t.like(
+		changes.find(({id}) => id === inChat(group, 'A')),
+		{username: 'Anna', userId: annaHidden},
+	);
+	t.like(
+		changes.find(({id}) => id === inChat(group, 'B')),
+		{userId: bruno, repliedTo: {username: 'Anna', userId: annaHidden}},
+	);
+	t.is(getLive('thread').at(-1)?.users[0]?.username, 'Anna');
+	t.is(getLive('message').at(-1)?.username, 'Anna');
+	t.is(getLive('message').length, 3);
+});
+
+test('a profile name received with a later group message also fixes earlier labels', async t => {
+	const {receive, getLive} = await openEngine();
+	const key = {remoteJid: group, participant: annaHidden};
+	receive(makeMessage({...key, id: 'A'}, 'One'));
+	receive(makeMessage({...key, id: 'B'}, 'Two', 1, {pushName: 'Annie'}));
+	await settle();
+	t.like(getLive('change')[0], {id: inChat(group, 'A'), username: '~Annie'});
+});
+
+test('a tag uses the current hidden address and survives quoting another message', async t => {
+	const {engine, receive, getSocket} = await openEngine();
+	const socket = getSocket();
+	socket.emit('groups.update', [
+		{id: group, participants: [{id: anna}, {id: bruno}]},
+	]);
+	receive(makeMessage({id: 'A', remoteJid: group, participant: bruno}, 'One'));
+	socket.emit('lid-mapping.update', {lid: annaHidden, pn: anna});
+	await engine.sendText(group, '👋 @Anna and @Anna', {
+		sendingId: '111',
+		replyToId: inChat(group, 'A'),
+		mentions: [
+			{userId: anna, offset: 3, length: 5},
+			{userId: anna, offset: 13, length: 5},
+		],
+	});
+	const sent = socket.sent[0]!.message.extendedTextMessage!;
+	t.is(sent.text, '👋 @900000000001 and @900000000001');
+	t.deepEqual(sent.contextInfo?.mentionedJid, [annaHidden]);
+	t.is(sent.contextInfo?.stanzaId, 'A');
+	t.is(sent.contextInfo?.participant, bruno);
+	await t.throwsAsync(
+		engine.sendText(group, '@Other', {
+			sendingId: '112',
+			mentions: [{userId: brunoHidden, offset: 0, length: 6}],
+		}),
+	);
+	t.is(socket.sent.length, 1);
+});
+
+test('a participant on the envelope gets the name from the group without gaining edit rights', async t => {
+	const {engine, receive, getSocket, getLive} = await openEngine();
+	receive(
+		makeMessage({id: 'A', remoteJid: group}, 'First', 1, {
+			participant: annaHidden,
+		}),
+	);
+	getSocket().emit('groups.update', [
+		{
+			id: group,
+			participants: [{id: annaHidden, phoneNumber: anna, name: 'Anna'}],
+		},
+	]);
+	await settle();
+	t.like(getLive('change')[0], {userId: annaHidden, username: 'Anna'});
+	getSocket().emit('messages.update', [
+		{
+			key: {id: 'A', remoteJid: group, participant: annaHidden, fromMe: false},
+			update: {message: null},
+		},
+	]);
+	const {messages} = await engine.getMessages(group, {limit: 1});
+	t.is(getText(messages[0]), 'First');
+});
+
 test('pinned, muted and archived chats, and those that are not chats', async t => {
 	const {engine, receive, getSocket, getLive} = await openEngine();
 	receive(

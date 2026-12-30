@@ -80,6 +80,60 @@ test('a text goes in its chat, and comes back once', async t => {
 	t.is(server.getAsked('updates.getDifference').length, 1);
 });
 
+test('a mention binds the selected user to the right UTF-16 range', async t => {
+	const {client, server, getEvents} = await openChats(t);
+	server.answer('messages.sendMessage', takeText(server, 11));
+	await client.sendText(alice, '👋 @Alice', {
+		...first,
+		mentions: [{userId: alice, offset: 3, length: 6}],
+	});
+	await until(() => getEvents('message').length === 1);
+	const [asked] = server.getAsked('messages.sendMessage');
+	t.like(asked!['entities'][0], {
+		_: 'inputMessageEntityMentionName',
+		offset: 3,
+		length: 6,
+		userId: {_: 'inputUser', userId: ALICE},
+	});
+});
+
+test('a group author without a public username can be tagged through the message', async t => {
+	const {client, server, getEvents} = await openChats(t);
+	const author = {_: 'user', id: 7001, min: true, firstName: 'Alex'} as const;
+	const post = makeMessage(9, BIG_GROUP, {
+		fromId: {_: 'peerUser', userId: author.id},
+	});
+	server.answer('messages.getHistory', () => ({
+		...toHistory(post),
+		users: [author],
+	}));
+	const {messages} = await client.getMessages(bigGroup, {limit: 1});
+	const choices = client.getMentionUsers([], messages);
+	t.like(choices[0], {id: '7001', username: 'Alex'});
+	server.answer('messages.sendMessage', ({randomId, message}) =>
+		wrap(
+			{_: 'updateMessageID', id: 20, randomId},
+			{
+				_: 'updateNewChannelMessage',
+				message: makeMessage(20, BIG_GROUP, {out: true, message}),
+				pts: 1,
+				ptsCount: 1,
+			},
+		),
+	);
+	await client.sendText(bigGroup, '@Alex', {
+		...first,
+		mentions: [{userId: '7001', offset: 0, length: 5}],
+	});
+	await until(() => getEvents('message').length === 1);
+	const [asked] = server.getAsked('messages.sendMessage');
+	t.like(asked!['entities'][0].userId, {
+		_: 'inputUserFromMessage',
+		userId: 7001,
+		msgId: 9,
+	});
+});
+
 test('a reply answers the right message', async t => {
 	const {client, server, getEvents} = await openChats(t);
 	const original = makeMessage(9, BIG_GROUP);
@@ -293,6 +347,24 @@ const takeMedia = (server: FakeServer) => {
 	server.answer('messages.sendMultiMedia', album);
 	return {single, album};
 };
+
+test('full resolution is a JPEG file unless the photo must disappear', async t => {
+	const {client, server} = await openChats(t);
+	takeMedia(server);
+	await client.sendMedia(alice, [{...photo('111'), quality: 'full'}], 'keep');
+	await client.sendMedia(alice, [{...photo('112'), quality: 'full'}], 'once');
+	const [kept, once] = server.getAsked('messages.sendMedia');
+	t.like(kept!['media'], {
+		_: 'inputMediaUploadedDocument',
+		forceFile: true,
+		mimeType: 'image/jpeg',
+	});
+	t.is(kept!['media'].attributes[0].fileName, 'photo.jpg');
+	t.like(once!['media'], {
+		_: 'inputMediaUploadedPhoto',
+		ttlSeconds: 0x7f_ff_ff_ff,
+	});
+});
 
 test('photos and videos go together, in order', async t => {
 	const {client, server, getEvents} = await openChats(t);

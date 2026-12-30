@@ -960,3 +960,101 @@ test.serial('what is missing is asked for once at a time', async t => {
 	t.is(connector.messageRequests, 1);
 	answer();
 });
+
+test.serial(
+	'choose a person by full name, leave the draft and send after editing before the tag',
+	async t => {
+		const connector = makeConnector();
+		const chats = connector.threads['primary']!;
+		chats[0] = {
+			...chats[0]!,
+			isGroup: true,
+			users: [
+				{id: '1', username: 'sun', fullName: 'Alice Example'},
+				{id: '2', username: 'moon', fullName: 'Alison Example'},
+			],
+		};
+		const {waitFor, press} = await open(t, connector);
+		await waitFor('hello from alice');
+		await press(ENTER);
+		await waitFor('Today');
+		await press('@ali');
+		await waitFor('@moon · Alison Example');
+		await waitFor('Tab/Enter mention');
+		await press(DOWN, TAB, 'hello', ESCAPE);
+		await waitFor('Draft');
+		await press(ENTER);
+		await waitFor('Today');
+		await waitFor('@moon hello');
+		await press('\u0001', '👋 ', ENTER);
+		await connector.waitForCall('send alice 👋 @moon hello');
+		t.deepEqual(connector.textOptions[0]?.mentions, [
+			{userId: '2', offset: 3, length: 5},
+		]);
+	},
+);
+
+test.serial(
+	'Enter completes a tag without sending, then a refusal keeps the same tag',
+	async t => {
+		const {connector, press, waitFor} = await openAlice(t);
+		connector.sendProblem = new Error('Try later');
+		await press('Hi @a');
+		await waitFor('> @alice');
+		await press(ENTER);
+		t.is(connector.textOptions.length, 0);
+		await press(ENTER);
+		await waitFor('Try later');
+		connector.sendProblem = undefined;
+		await press(ENTER);
+		await connector.waitForCall('send alice Hi @alice', 2);
+		await waitFor('Hi @alice');
+		t.deepEqual(
+			connector.textOptions.map(({mentions}) => mentions),
+			[
+				[{userId: 'alice', offset: 3, length: 6}],
+				[{userId: 'alice', offset: 3, length: 6}],
+			],
+		);
+	},
+);
+
+test.serial(
+	'pasting a handle or typing an email never tags a person',
+	async t => {
+		const {connector, press} = await openAlice(t);
+		await press('me@alice ', paste('@alice'), ENTER);
+		await connector.waitForCall('send alice me@alice @alice');
+		t.is(connector.textOptions[0]?.mentions, undefined);
+	},
+);
+
+test.serial(
+	'removing the space after a tag keeps one selection and Enter sends it',
+	async t => {
+		const {connector, press, waitFor} = await openAlice(t);
+		await press('@al');
+		await waitFor('> @alice');
+		await press(TAB, '\u007F', ENTER);
+		await connector.waitForCall('send alice @alice');
+		t.deepEqual(connector.textOptions[0]?.mentions, [
+			{userId: 'alice', offset: 0, length: 6},
+		]);
+	},
+);
+
+test.serial(
+	'the reply command moves a selected tag into the answer',
+	async t => {
+		const {connector, press, waitFor} = await openAlice(t);
+		await press(TAB, ':');
+		await waitFor('> :');
+		await press('reply hi @al');
+		await waitFor('> @alice');
+		await press(TAB, ENTER);
+		await connector.waitForCall('reply alice hi @alice');
+		t.deepEqual(connector.textOptions[0]?.mentions, [
+			{userId: 'alice', offset: 3, length: 6},
+		]);
+	},
+);

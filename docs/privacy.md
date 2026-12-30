@@ -16,6 +16,8 @@
 
 All of them can be read only by the user of the computer who made them.
 
+Photo preparation keeps the source in memory while its draft needs it to switch quality. Both sizes are fresh JPEGs with camera metadata removed. Only the prepared image and its preview can reach the connector. Mention suggestions use names already available in the chat and make no network requests.
+
 - **Session**: AES-256-GCM, with a random key that is in the Keychain on macOS. Where there is no Keychain the key is in a file next to the data: it protects a session copied on its own, not one copied with its key. `AI1_KEY_FILE` puts it elsewhere. A key file that others can read is refused, and without its key a session can't be opened: log in again.
 - **The file of WhatsApp** has your number, the keys that open its messages, each with the id of who it is for, and for each chat its ids, the id and the time of the last message, how many are to read and for how long messages last. The ids can be phone numbers. No texts and no names, not even yours.
 - **More windows**: a session removed or changed by another window is not written again by the ones still open. They take turns on each file (`storage/with-lock.ts`), and WhatsApp is open in only one of them. The turn is taken only from a program that is over: one that is suspended, or that was open while the computer slept, keeps it.

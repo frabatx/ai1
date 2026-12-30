@@ -25,6 +25,9 @@ Two services can call different things with the same id. The `Hub` puts the name
 
 ## What to respect
 
+- `getMentionUsers` can refine the suggestions from known members and recent authors. A selection in `TextOptions.mentions` carries a service-local user id and a UTF-16 offset and length in the final text. Retries preserve the selection. Typed names alone do not supply ids.
+- `Photo.quality` records the size chosen for this send. Full resolution retains the input dimensions. A disappearing attachment must always keep its requested lifetime, even on a service that normally sends full-size photos as files.
+
 - `open` says who is logged in, and does not wait for a network that does not answer: the live connection goes on opening on its own. The first screen waits for every service.
 - Every request ends, with an answer or an error, within half a minute or so.
 - `getThreads` and `getMessages` say how many to get (`limit`): that many come, if there are, and all together. If the service gives fewer at a time, the connector asks again before answering, so that the list does not grow under the eyes of the user.

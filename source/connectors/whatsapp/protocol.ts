@@ -1,4 +1,5 @@
 import zod from 'zod';
+import type {Mention} from '../../chat/mentions.js';
 import type {
 	ConnectorEvents,
 	MessagePageOptions,
@@ -283,6 +284,7 @@ export type WorkerMethods = {
 			/** The same if it is tried again */
 			readonly sendingId: string;
 			readonly replyToId?: string;
+			readonly mentions?: readonly Mention[];
 		},
 	) => Promise<string>;
 	readonly sendMedia: (

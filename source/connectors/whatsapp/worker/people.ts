@@ -43,6 +43,7 @@ export type Merge = {readonly kept: string; readonly dropped: string};
 
 type PeopleEvents = {
 	readonly onMerge?: (merge: Merge) => void;
+	readonly onName?: (id: string) => void;
 	/** How someone can be reached is no longer as before */
 	readonly onChange?: (id: string) => void;
 };
@@ -249,13 +250,18 @@ export class People {
 		if ('name' in names) person.contactName = names.name ?? undefined;
 		if (names.verifiedName) person.businessName = names.verifiedName;
 		if (names.notify) person.ownName = names.notify;
-		return this.getName(person.id) === before ? undefined : person.id;
+		if (this.getName(person.id) === before) return undefined;
+		this.events.onName?.(person.id);
+		return person.id;
 	}
 
 	/** How someone calls themselves, as it comes with what they write. */
 	public setOwnName(id: string, name: string): void {
 		const person = this.byId.get(id);
-		if (person) person.ownName = name;
+		if (!person || person.ownName === name) return;
+		const before = this.getName(id);
+		person.ownName = name;
+		if (this.getName(id) !== before) this.events.onName?.(person.id);
 	}
 
 	/** The name in the contacts, or the one they gave themselves, or a number. */

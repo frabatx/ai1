@@ -19,8 +19,10 @@ import {
 type TextInputProperties = {
 	/** Current text value (controlled). */
 	readonly value: string;
+	/** Ranges in the text, in order, e.g. people chosen in the composer. */
+	readonly highlights?: ReadonlyArray<{offset: number; length: number}>;
 	/** Called when the text value changes. */
-	readonly onChange: (value: string) => void;
+	readonly onChange: (value: string, cursor: number) => void;
 	/** Called when Enter is pressed. */
 	readonly onSubmit?: (value: string) => void;
 	/** Text shown when value is empty. */
@@ -61,6 +63,7 @@ const getDeletedRange = (
 
 export default function TextInput({
 	value: originalValue,
+	highlights,
 	onChange,
 	onSubmit,
 	placeholder = '',
@@ -169,7 +172,7 @@ export default function TextInput({
 			setInternalCursorOffset(nextCursorOffset);
 
 			if (nextValue !== originalValue) {
-				onChange(nextValue);
+				onChange(nextValue, nextCursorOffset);
 			}
 		},
 		{isActive: focus},
@@ -198,7 +201,16 @@ export default function TextInput({
 		const displayOffset = mask
 			? graphemeLength(value.slice(0, internalCursorOffset))
 			: internalCursorOffset;
+		let next = 0;
 		for (const {segment, index} of splitCharacters(displayValue)) {
+			const range = highlights?.[next];
+			const isHighlighted =
+				!mask &&
+				range &&
+				index >= range.offset &&
+				index < range.offset + range.length;
+			if (range && index + segment.length >= range.offset + range.length)
+				next++;
 			const isUnderCursor =
 				index <= displayOffset && displayOffset < index + segment.length;
 			// An inverted line break would not be visible
@@ -206,7 +218,9 @@ export default function TextInput({
 				? segment === '\n'
 					? `${chalk.inverse(' ')}\n`
 					: chalk.inverse(segment)
-				: segment;
+				: isHighlighted
+					? chalk.cyan(segment)
+					: segment;
 		}
 
 		if (displayValue.length > 0 && internalCursorOffset === value.length) {

@@ -2,6 +2,8 @@ import React, {useState, useEffect, useRef, useCallback} from 'react';
 import {Box, Text, useInput, usePaste, type DOMElement} from 'ink';
 import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
+import {suggestMentions, type Mention} from '../../chat/mentions.js';
+import type {User} from '../../chat/types.js';
 import {
 	getFilePathSuggestions,
 	getCommandSuggestions,
@@ -99,12 +101,16 @@ type InputBoxProperties = {
 	/** Text already there, such as a draft */
 	readonly initialValue?: string;
 	/** Called when the user changes the text, not when it is sent */
-	readonly onChange?: (value: string) => void;
+	readonly onChange?: (value: string, cursor: number, added?: Mention) => void;
+	readonly getMentionUsers?: () => readonly User[];
+	readonly getMentions?: () => readonly Mention[] | undefined;
+	readonly onMentionMenu?: (isOpen: boolean) => void;
 	/** Called with the key pressed right after it, when there is one */
 	readonly onEscape?: (next: string) => void;
 	/** Letters with Alt are Escape and a letter pressed too close, as in vim */
 	readonly isAltEscape?: boolean;
 	readonly onTab?: () => void;
+	readonly onChangeQuality?: () => void;
 	/** Takes what is in the clipboard, or returns it when it is text */
 	readonly onPaste?: () => Promise<string | undefined>;
 	/** Takes the files that the terminal writes when they are dropped on it */
@@ -124,7 +130,8 @@ const PROMPT_WIDTH = 2;
 const NEW_PRESS_MS = 400;
 
 type AutocompleteState = {
-	readonly type: 'command' | 'filePath' | undefined;
+	readonly type: 'command' | 'filePath' | 'mention' | undefined;
+	readonly people?: ReturnType<typeof suggestMentions>;
 	readonly isActive: boolean;
 	readonly suggestions: readonly string[];
 	readonly selectedIndex: number;
@@ -146,9 +153,13 @@ export default function InputBox({
 	onEmptySend,
 	initialValue = '',
 	onChange,
+	getMentionUsers,
+	getMentions,
+	onMentionMenu,
 	onEscape,
 	isAltEscape = false,
 	onTab,
+	onChangeQuality,
 	onPaste,
 	onDrop,
 	hasAttachment = false,
@@ -161,6 +172,14 @@ export default function InputBox({
 	const [autocomplete, setAutocomplete] = useState<AutocompleteState>(
 		initialAutocompleteState,
 	);
+	const isMentioning = autocomplete.isActive && autocomplete.type === 'mention';
+	useEffect(() => {
+		if (!isMentioning) return;
+		onMentionMenu?.(true);
+		return () => {
+			onMentionMenu?.(false);
+		};
+	}, [isMentioning, onMentionMenu]);
 
 	// Ref for measuring our own layout for mouse click-to-cursor
 	// eslint-disable-next-line @typescript-eslint/no-restricted-types
@@ -179,9 +198,13 @@ export default function InputBox({
 	// By changing the key, we force the TextInput to re-mount, which resets its internal state (including cursor position after autocomplete selection)
 	const [inputKey, setInputKey] = useState(0);
 
-	const changeMessage = (value: string) => {
+	const changeMessage = (
+		value: string,
+		cursor = value.length,
+		added?: Mention,
+	) => {
 		setMessage(value);
-		onChange?.(value);
+		onChange?.(value, cursor, added);
 	};
 
 	const handleSubmit = (value: string) => {
@@ -194,16 +217,45 @@ export default function InputBox({
 		}
 
 		setAutocomplete(initialAutocompleteState); // Reset on submit
+		setCursorOffset(undefined);
 	};
 
 	const handleAutocompleteSelection = (suggestion: string) => {
-		if (autocomplete.type === 'command') {
-			const commandName = suggestion.split(' ')[0];
-			const newMessage = `:${commandName} `;
-			changeMessage(newMessage);
-		} else if (autocomplete.type === 'filePath') {
-			const textBefore = message.slice(0, autocomplete.triggerIndex);
-			changeMessage(`${textBefore}#"${suggestion}"`);
+		switch (autocomplete.type) {
+			case 'mention': {
+				const choice = autocomplete.people?.[autocomplete.selectedIndex];
+				if (!choice) return;
+				const {tag, userId} = choice;
+				const offset = autocomplete.triggerIndex;
+				const after = message.slice(offset + 1 + autocomplete.query.length);
+				const before = message.slice(0, offset) + tag;
+				const space = after.startsWith(' ') ? '' : ' ';
+				const cursor = before.length + 1;
+				changeMessage(before + space + after, cursor, {
+					userId,
+					offset,
+					length: tag.length,
+				});
+				setCursorOffset({offset: cursor});
+				break;
+			}
+
+			case 'command': {
+				const commandName = suggestion.split(' ')[0];
+				const newMessage = `:${commandName} `;
+				changeMessage(newMessage);
+				break;
+			}
+
+			case 'filePath': {
+				const textBefore = message.slice(0, autocomplete.triggerIndex);
+				changeMessage(`${textBefore}#"${suggestion}"`);
+				break;
+			}
+
+			default: {
+				return;
+			}
 		}
 
 		setAutocomplete(initialAutocompleteState);
@@ -238,8 +290,32 @@ export default function InputBox({
 		};
 	}, [autocomplete.isActive, autocomplete.type, autocomplete.query]);
 
-	const handleInputChange = (value: string) => {
-		changeMessage(value);
+	const handleInputChange = (
+		value: string,
+		cursor = value.length,
+		canSuggest = true,
+	) => {
+		changeMessage(value, cursor);
+		const mention =
+			canSuggest &&
+			(value.length > message.length || autocomplete.type === 'mention') &&
+			getMentionUsers &&
+			(!value.startsWith(':') || /^:(?::|reply\s)/.test(value)) &&
+			/(?:^|[\s(])@([\p{L}\p{M}\p{N}_.+~-]*)$/u.exec(value.slice(0, cursor));
+		if (mention && getMentionUsers) {
+			const query = mention[1] ?? '';
+			const people = suggestMentions(getMentionUsers(), query);
+			setAutocomplete({
+				type: 'mention',
+				isActive: people.length > 0,
+				people,
+				suggestions: people.map(({label}) => label),
+				query,
+				triggerIndex: cursor - query.length - 1,
+				selectedIndex: 0,
+			});
+			return;
+		}
 
 		const commandMatch = /^:(\w*)$/.exec(value);
 		// Updated regex to match # at the beginning of string or after whitespace
@@ -267,14 +343,14 @@ export default function InputBox({
 			const query = filePathMatch[3] ?? filePathMatch[7] ?? '';
 			const triggerIndex = filePathMatch[3] ? 0 : filePathMatch.index + 1;
 			setAutocomplete(previous => ({
-				...previous, // Preserve existing suggestions while typing
+				...(previous.type === 'filePath' ? previous : initialAutocompleteState),
 				type: 'filePath',
 				isActive: true,
 				query,
 				triggerIndex,
 				selectedIndex: 0,
 			}));
-		} else if (autocomplete.isActive) {
+		} else if (autocomplete.type) {
 			setAutocomplete(initialAutocompleteState);
 		}
 	};
@@ -289,6 +365,8 @@ export default function InputBox({
 			: current.length;
 		handleInputChange(
 			current.slice(0, position) + text + current.slice(position),
+			position + text.length,
+			false,
 		);
 		// Move the cursor to the end
 		setCursorOffset({offset: current.length + text.length});
@@ -360,6 +438,11 @@ export default function InputBox({
 			return;
 		}
 
+		if (key.ctrl && _input === 'g') {
+			onChangeQuality?.();
+			return;
+		}
+
 		if (key.ctrl && _input === 'v') {
 			void pasteFromClipboard();
 			return;
@@ -374,6 +457,12 @@ export default function InputBox({
 		}
 
 		if (key.backspace) handleBackspace();
+		if (
+			autocomplete.type === 'mention' &&
+			(key.leftArrow || key.rightArrow || key.home || key.end || key.ctrl)
+		) {
+			setAutocomplete(initialAutocompleteState);
+		}
 
 		// Sent now, it would leave without what is being pasted
 		if (key.return && isPastingRef.current) return;
@@ -488,6 +577,7 @@ export default function InputBox({
 					<TextInput
 						key={inputKey}
 						cursorOffset={cursorOffset}
+						highlights={getMentions?.()}
 						focus={!isDisabled}
 						showCursor={!isDisabled}
 						value={message}

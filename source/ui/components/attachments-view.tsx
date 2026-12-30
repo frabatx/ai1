@@ -4,6 +4,7 @@ import {Box, Text, useWindowSize} from 'ink';
 import Image, {useTerminalInfo} from 'ink-picture';
 import {
 	describeMedia,
+	getPhotoQuality,
 	mediaViewLabels,
 	type MediaToSend,
 	type MediaView,
@@ -97,6 +98,12 @@ export default function AttachmentsView({
 						);
 					})}
 				</Box>
+				{photos.length > 0 && (
+					<Text wrap="truncate">
+						{getPhotoQuality(media) === 'full' ? 'Full resolution' : 'Standard'}{' '}
+						{!isUncertain && <Text dimColor>· Ctrl+G change quality</Text>}
+					</Text>
+				)}
 			</Box>
 		</Box>
 	);

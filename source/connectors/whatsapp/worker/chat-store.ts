@@ -27,7 +27,7 @@ import {
 	parseContent,
 	type Content,
 } from './message-parser.js';
-import type {Merge, People} from './people.js';
+import type {ContactInfo, Merge, People} from './people.js';
 import type {Maybe} from './maybe.js';
 import {makeRef, toName, splitName, type MessageKey} from './message-key.js';
 import {MessageNotes} from './message-notes.js';
@@ -128,12 +128,12 @@ export type GroupInfo = {
 	readonly announce?: boolean;
 	readonly isCommunity?: boolean;
 	readonly ephemeralDuration?: number;
-	readonly participants?: ReadonlyArray<{
-		readonly id: string;
-		readonly lid?: string;
-		readonly phoneNumber?: string;
-		readonly admin?: Maybe<string>;
-	}>;
+	readonly participants?: ReadonlyArray<
+		ContactInfo & {
+			readonly id: string;
+			readonly admin?: Maybe<string>;
+		}
+	>;
 };
 
 const toLast = ({raw, id, fromMe, time, expiresAt}: StoredMessage) => ({
@@ -239,6 +239,12 @@ export class ChatStore {
 	private readonly reserved = new Set<string>();
 	/** What was said of each chat the last time, to say only what changes */
 	private readonly told = new Map<string, string>();
+	private readonly namesToRefresh = new Set<string>();
+	private readonly shownAuthors = new WeakMap<
+		StoredMessage,
+		{author: string; name: string; quoted?: string; quotedName?: string}
+	>();
+
 	private unarchives = false;
 	/** Goes up for what comes now, and down for what comes from the past */
 	private newest = 0;
@@ -476,32 +482,14 @@ export class ChatStore {
 	}
 
 	public toMessage(chat: Chat, stored: StoredMessage): Message {
-		const {raw, content, fromMe, senderId, time, order} = stored;
-		const reactions: Reaction[] = [...stored.reactions]
-			.filter(([sender]) => isSafeId(sender))
-			.slice(0, 2000)
-			.map(([sender, emoji]) => ({senderId: sender, emoji}));
-		return {
-			...this.parse(chat, raw, content),
-			id: this.toShownId(chat, stored),
-			threadId: chat.id,
-			timestamp: new Date(time),
-			microseconds: order,
-			// A group notice can come without a participant. Give it the same
-			// display identity as an absent participant, without granting authorship.
-			userId: isSafeId(senderId) ? senderId : chat.id,
-			username: this.getName(senderId),
-			isOutgoing: fromMe,
-			reactions: reactions.length > 0 ? reactions : undefined,
-			repliedTo: this.getRepliedTo(chat, raw),
-			isEdited: stored.isEdited || undefined,
-			...(stored.isOpened && content.itemType === 'view_once'
-				? {openCount: 1, isOver: true, media: undefined}
-				: {}),
-			...(content.itemType === 'voice' && !fromMe && !stored.isOpened
-				? {isUnheard: true}
-				: {}),
-		};
+		const message = this.renderMessage(chat, stored);
+		this.shownAuthors.set(stored, {
+			author: message.userId,
+			name: message.username,
+			quoted: message.repliedTo?.userId,
+			quotedName: message.repliedTo?.username,
+		});
+		return message;
 	}
 
 	// What comes from WhatsApp
@@ -723,8 +711,9 @@ export class ChatStore {
 
 			if (group.participants) {
 				chat.members = new Map();
-				for (const {id, lid, phoneNumber, admin} of group.participants) {
-					this.people.learn({id, lid, phoneNumber});
+				for (const participant of group.participants) {
+					const {id, lid, admin} = participant;
+					this.people.learn(participant);
 					const memberId = this.getId(id, lid);
 					if (isSafeId(memberId))
 						chat.members.set(memberId, {isAdmin: Boolean(admin)});
@@ -733,7 +722,7 @@ export class ChatStore {
 				chat.hasLeft = false;
 			}
 
-			this.change(chat);
+			this.change(chat, true, group.participants !== undefined);
 		}
 
 		if (!isAll) return;
@@ -746,14 +735,15 @@ export class ChatStore {
 
 	public updateMembers(
 		groupId: string,
-		members: ReadonlyArray<{readonly id: string}>,
+		members: ReadonlyArray<ContactInfo & {readonly id: string}>,
 		action: string,
 	): void {
 		const chat = this.chats.get(normalizeJid(groupId));
 		if (!chat) return;
 		chat.members ??= new Map();
 		for (const member of members) {
-			const id = this.people.getId(member.id);
+			this.people.learn(member);
+			const id = this.getId(member.id, member.lid);
 			if (!isSafeId(id)) continue;
 			const isMe = this.people.isMe(member.id);
 			if (action === 'remove') {
@@ -768,7 +758,7 @@ export class ChatStore {
 			}
 		}
 
-		this.change(chat);
+		this.change(chat, true, true);
 	}
 
 	/** Something of these chats, or a name, may not be as it was told. */
@@ -784,6 +774,39 @@ export class ChatStore {
 		if (this.chats.has(personId) || this.reserved.has(personId)) {
 			this.markDirty(true);
 		}
+	}
+
+	/** A contact, a profile or the link between two ids may arrive after the
+	 * messages. Refresh the labels already shown, once per batch of contacts. */
+	public refreshName(personId: string): void {
+		if (this.namesToRefresh.size === 0)
+			queueMicrotask(() => {
+				const changed = new Set(this.namesToRefresh);
+				this.namesToRefresh.clear();
+				const matches = (id: string, before?: string) => {
+					const current = this.people.findId(id) ?? id;
+					return (
+						changed.has(current) &&
+						(current !== id || this.getName(current) !== before)
+					);
+				};
+
+				for (const chat of this.chats.values()) {
+					if (chat.members && [...chat.members.keys()].some(id => matches(id)))
+						this.change(chat, false, true);
+					for (const stored of chat.messages) {
+						const seen = this.shownAuthors.get(stored);
+						if (
+							seen &&
+							(matches(seen.author, seen.name) ||
+								(seen.quoted && matches(seen.quoted, seen.quotedName)))
+						) {
+							this.tellChange(chat, stored);
+						}
+					}
+				}
+			});
+		this.namesToRefresh.add(personId);
 	}
 
 	/** Two chats turned out to be with the same person. */
@@ -1303,6 +1326,48 @@ export class ChatStore {
 		return chat;
 	}
 
+	/** Some older group messages have the participant only on the envelope.
+	 * That hint is for display only. Edits and deletions still require the key. */
+	private getDisplayAuthor(chat: Chat, {senderId, raw}: StoredMessage): string {
+		if (chat.isGroup && (!senderId || senderId === chat.id)) {
+			const hint = normalizeJid(raw.participant);
+			if (isHiddenJid(hint) || isPhoneJid(hint))
+				return this.people.getPastId(hint);
+		}
+
+		return this.people.findId(senderId) ?? senderId;
+	}
+
+	private renderMessage(chat: Chat, stored: StoredMessage): Message {
+		const {raw, content, fromMe, time, order} = stored;
+		const author = this.getDisplayAuthor(chat, stored);
+		const reactions: Reaction[] = [...stored.reactions]
+			.filter(([sender]) => isSafeId(sender))
+			.slice(0, 2000)
+			.map(([sender, emoji]) => ({senderId: sender, emoji}));
+		return {
+			...this.parse(chat, raw, content),
+			id: this.toShownId(chat, stored),
+			threadId: chat.id,
+			timestamp: new Date(time),
+			microseconds: order,
+			// A group notice can come without a participant. Give it the same
+			// display identity as an absent participant, without granting authorship.
+			userId: isSafeId(author) ? author : chat.id,
+			username: this.getName(author),
+			isOutgoing: fromMe,
+			reactions: reactions.length > 0 ? reactions : undefined,
+			repliedTo: this.getRepliedTo(chat, raw),
+			isEdited: stored.isEdited || undefined,
+			...(stored.isOpened && content.itemType === 'view_once'
+				? {openCount: 1, isOver: true, media: undefined}
+				: {}),
+			...(content.itemType === 'voice' && !fromMe && !stored.isOpened
+				? {isUnheard: true}
+				: {}),
+		};
+	}
+
 	private getName(personId: string): string {
 		return this.people.getName(personId).slice(0, limits.name);
 	}
@@ -1320,7 +1385,13 @@ export class ChatStore {
 			this.people.isMe(member),
 		);
 		const ids = isGroup
-			? [...(members?.keys() ?? [])].filter(member => !this.people.isMe(member))
+			? [
+					...new Set(
+						[...(members?.keys() ?? [])].map(
+							member => this.people.findId(member) ?? member,
+						),
+					),
+				].filter(member => !this.people.isMe(member))
 			: [id];
 		return {
 			id,
@@ -1329,7 +1400,7 @@ export class ChatStore {
 				const name = this.getName(userId);
 				return {id: userId, username: name, fullName: name};
 			}),
-			lastMessage: latest && this.toMessage(chat, latest),
+			lastMessage: latest && this.renderMessage(chat, latest),
 			lastActivity: new Date(last?.time ?? 0),
 			unread: chat.isMarkedUnread || this.isUnread(chat),
 			isMarkedUnread: chat.isMarkedUnread || undefined,
@@ -1349,14 +1420,14 @@ export class ChatStore {
 	}
 
 	/** Takes note of a change, and tells it if the screen knows the chat. */
-	private change(chat: Chat, isKept = true): void {
+	private change(chat: Chat, isKept = true, membersChanged = false): void {
 		if (isKept) this.markDirty();
 		const before = this.told.get(chat.id);
 		if (before === undefined) return;
 
 		const thread = this.describe(chat);
 		const now = this.getSignature(thread);
-		if (now === before) return;
+		if (now === before && !membersChanged) return;
 		this.told.set(chat.id, now);
 		this.emit({type: 'live', name: 'thread', value: thread});
 	}
@@ -1653,7 +1724,9 @@ export class ChatStore {
 		// Who answers sends its text too, and could change it
 		const fromMe = this.people.isMe(participant);
 		const known = this.findQuoted(chat, {id: stanzaId, fromMe});
-		const userId = known?.senderId ?? this.people.getPastId(participant);
+		const userId = known
+			? this.getDisplayAuthor(chat, known)
+			: this.people.getPastId(participant);
 		const quoted: WAMessage = {
 			key: {remoteJid: chat.id, id: stanzaId, participant},
 			message: quotedMessage,

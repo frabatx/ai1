@@ -1,6 +1,7 @@
 import type {MediaDownload} from '../media/media-download.js';
 import type {MediaToSend, MediaView} from '../media/to-send.js';
 import type {AppSetting} from '../utils/app-settings.js';
+import type {Mention} from './mentions.js';
 import type {
 	Media,
 	MediaFile,
@@ -12,6 +13,7 @@ import type {
 	SeenEvent,
 	Thread,
 	ThreadPage,
+	User,
 } from './types.js';
 
 export type ConnectionStatus =
@@ -101,6 +103,7 @@ export type MessagePageOptions = PageOptions & {
 };
 
 export type TextOptions = {
+	readonly mentions?: readonly Mention[];
 	/**
 	 * The same every time the same text is tried again, and another one for any
 	 * other: a service that can tell takes it only once
@@ -126,6 +129,11 @@ export type Connector = {
 	/** What can be changed only for this service */
 	readonly settings: readonly AppSetting[];
 	readonly getUsername: () => string | undefined;
+	/** When the service lists only some members, include known authors too. */
+	readonly getMentionUsers?: (
+		users: readonly User[],
+		authors: readonly Message[],
+	) => readonly User[];
 
 	// The live connection
 	readonly getStatus: () => ConnectionStatus;
