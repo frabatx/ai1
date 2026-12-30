@@ -7,7 +7,7 @@ import React from 'react';
 import test, {type ExecutionContext} from 'ava';
 import {render} from 'ink-testing-library';
 import {dataDir} from './_temporary-home.js';
-import {ENTER} from './_fake-chat.js';
+import {ENTER, delay} from './_fake-chat.js';
 import {makeStarter, until} from './_whatsapp-process.js';
 
 const {logIn, logOut} = await import('../source/connectors/whatsapp/login.js');
@@ -45,6 +45,8 @@ function open(t: ExecutionContext) {
 		getFrame,
 		async answer(text: string) {
 			await until(() => getFrame().includes('Go on:'));
+			// What has just appeared starts listening to the keys right after
+			await delay(100);
 			stdin.write(text);
 			await until(() => getFrame().includes(`Go on: ${text}`));
 			stdin.write(ENTER);
