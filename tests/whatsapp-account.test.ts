@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'ava';
 import type {AccountChange} from '../source/connectors/whatsapp/protocol.js';
 import {dataDir} from './_temporary-home.js';
+import {skipWaits} from './_whatsapp.js';
 import {makeStarter, until, type FakeProcess} from './_whatsapp-process.js';
 
 const {AccountStore, hasSavedAccount} =
@@ -342,6 +343,42 @@ serial(
 		t.is(getLast().getCall('finish')?.method, 'finish');
 	},
 );
+
+serial('one that crashes over and over is left alone', async t => {
+	skipWaits(t);
+	await save();
+	const {options, processes, getLast} = makeStarter();
+	const client = new WhatsAppClient(options);
+	const problems: string[] = [];
+	client.on('problem', problem => {
+		problems.push(problem);
+	});
+	const opening = client.open();
+	await until(() => processes.length === 1);
+	getLast().say({type: 'status', status: 'connected'});
+	await opening;
+	for (let count = 1; count <= 6; count++) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await until(() => processes.length === count);
+		getLast().exit();
+	}
+
+	await until(() => problems.length > 0);
+	t.regex(problems[0]!, /keeps stopping/);
+	t.is(client.getStatus(), 'error');
+	await new Promise(resolve => {
+		setTimeout(resolve, 100);
+	});
+	t.is(processes.length, 6);
+
+	// The user can still try again
+	const again = client.reconnect();
+	await until(() => processes.length === 7);
+	await again;
+	getLast().say({type: 'status', status: 'connected'});
+	t.is(client.getStatus(), 'connected');
+	await client.close();
+});
 
 serial('what it says live is checked before the screen gets it', async t => {
 	await save();

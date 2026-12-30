@@ -125,7 +125,9 @@ export class WorkerProcess {
 	/** Without an answer it is stuck: another one may do better */
 	private readonly startTimer: NodeJS.Timeout;
 	private lastId = 0;
+	/** Nothing is asked to it anymore, and nothing it says counts */
 	private isOver = false;
+	private isStopped = false;
 
 	constructor(options: WorkerOptions) {
 		this.options = options;
@@ -137,8 +139,10 @@ export class WorkerProcess {
 		this.child.on('message', value => {
 			this.receive(value);
 		});
-		this.child.once('error', () => {
-			this.end();
+		// It can still be there, or not even have started
+		this.child.on('error', () => {
+			this.fail();
+			if (this.child.pid === undefined) this.end();
 		});
 		this.child.once('exit', () => {
 			this.end();
@@ -212,10 +216,8 @@ export class WorkerProcess {
 
 	/** Ends it for good, whatever it is doing. */
 	public stop(): void {
-		if (this.isOver) return;
-		this.isOver = true;
-		this.child.kill('SIGKILL');
-		this.settle();
+		this.isStopped = true;
+		this.fail();
 	}
 
 	private send(message: AppMessage): void {
@@ -314,15 +316,20 @@ export class WorkerProcess {
 		return new WhatsAppError(isSending ? 'uncertain' : 'not-told');
 	}
 
+	/** Whoever waits for it is told at once, and `end` comes when it is over. */
 	private fail(): void {
-		this.child.kill('SIGKILL');
-		this.end();
-	}
-
-	private end(): void {
 		if (this.isOver) return;
 		this.isOver = true;
 		this.settle();
+		this.child.kill('SIGKILL');
+	}
+
+	/** Only now another one can start: two of them would use the same keys. */
+	private end(): void {
+		this.isOver = true;
+		this.settle();
+		if (this.isStopped) return;
+		this.isStopped = true;
 		this.options.onGone();
 	}
 

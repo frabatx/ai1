@@ -11,9 +11,13 @@ import type {startProcess} from '../source/connectors/whatsapp/worker-process.js
 /** The process that talks to WhatsApp, where the tests say what it does. */
 // eslint-disable-next-line unicorn/prefer-event-target -- a real process is one
 export class FakeProcess extends EventEmitter {
+	/** Missing for one that could not even start */
+	public pid: number | undefined = 1;
 	public connected = true;
 	public readonly received: AppMessage[] = [];
 	public isKilled = false;
+	/** Whether it takes a while to end, once it is told to */
+	public isSlow = false;
 	/** What it answers on its own to what is asked */
 	public answers: Partial<Record<string, unknown>> = {finish: undefined};
 
@@ -29,7 +33,7 @@ export class FakeProcess extends EventEmitter {
 
 	public kill(): void {
 		this.isKilled = true;
-		this.exit();
+		if (!this.isSlow) this.exit();
 	}
 
 	public exit(): void {

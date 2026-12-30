@@ -43,6 +43,7 @@ const endCodes = [
 	'replaced',
 	'outdated',
 	'not-saved',
+	'broken',
 ] as const;
 export type EndCode = (typeof endCodes)[number];
 

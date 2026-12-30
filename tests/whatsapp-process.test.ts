@@ -333,6 +333,34 @@ test('a process that crashes is told once, one that is stopped is not', t => {
 	t.is(stopped.getGoneCount(), 0);
 });
 
+test('one that has a problem is told only once it is really over', async t => {
+	const {worker, child, getGoneCount} = open();
+	child.isSlow = true;
+	const text = worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'});
+	child.emit('error', new Error('Made up'));
+	// Another one now would use the same keys together with it
+	t.true(child.isKilled);
+	t.is(getGoneCount(), 0);
+	// But nobody has to wait for it
+	await t.throwsAsync(text, {message: 'It may have been sent'});
+	child.exit();
+	t.is(getGoneCount(), 1);
+
+	const strange = open();
+	strange.child.isSlow = true;
+	strange.child.say({type: 'open', path: '/etc/passwd'});
+	t.is(strange.getGoneCount(), 0);
+	strange.child.exit();
+	t.is(strange.getGoneCount(), 1);
+
+	// One that did not even start says nothing else
+	const missing = open();
+	missing.child.isSlow = true;
+	missing.child.pid = undefined;
+	missing.child.emit('error', new Error('Made up'));
+	t.is(missing.getGoneCount(), 1);
+});
+
 test.serial('without an answer nobody waits forever', async t => {
 	const {worker, child} = open();
 	child.say({type: 'ready'});

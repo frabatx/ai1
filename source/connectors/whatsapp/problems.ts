@@ -62,6 +62,8 @@ export const endTexts: Readonly<Record<EndCode, string>> = {
 		'WhatsApp no longer accepts this version of the app: look for a newer one',
 	'not-saved':
 		'The keys of WhatsApp could not be saved, and going on would lose messages: check the space on the disk, then open the app again',
+	broken:
+		'The part of the app that talks to WhatsApp keeps stopping: reconnect to try again, and look for a newer version if it goes on',
 };
 
 export const stoppedText =
