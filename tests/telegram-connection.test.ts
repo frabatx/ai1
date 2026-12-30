@@ -527,6 +527,10 @@ test.serial(
 			makeDialogs([makeDialog(ALICE, 11)], [makeMessage(11, ALICE)]),
 		);
 		await t.throwsAsync(client.sendText(alice, secret, {sendingId: '1'}));
+		server.answer('messages.sendMessage', () =>
+			refuse(400, 'RANDOM_ID_DUPLICATE'),
+		);
+		await t.throwsAsync(client.sendText(alice, secret, {sendingId: '2'}));
 		await t.throwsAsync(client.sendReaction(alice, `${alice}/11`, '👍'));
 		await t.throwsAsync(client.getMessages(alice, {limit: 5}));
 		await client.getThreads('main', {limit: 5});
@@ -546,6 +550,7 @@ test.serial(
 
 		const written = fs.readFileSync(getLogger().getLogFilePath(), 'utf8');
 		t.true(written.includes('Failed to send a message (another reason)'));
+		t.true(written.includes('Failed to send a message (RANDOM_ID_DUPLICATE)'));
 		t.true(written.includes('Failed to send a reaction (REACTION_INVALID)'));
 	},
 );

@@ -10,6 +10,7 @@ import type {
 	ServiceReport,
 	TextOptions,
 } from '../../chat/connector.js';
+import {UncertainSendError} from '../../chat/send-problem.js';
 import type {
 	Media,
 	MediaFile,
@@ -563,8 +564,11 @@ export class TelegramClient
 			return;
 		}
 
+		// Of what may have been sent, what Telegram said the last time
+		const refusal =
+			problem instanceof UncertainSendError ? problem.cause : problem;
 		const reason =
-			problem instanceof TelegramError ? ` (${describeRefusal(problem)})` : '';
+			refusal instanceof TelegramError ? ` (${describeRefusal(refusal)})` : '';
 		this.logger.error(`Failed to ${what}${reason}`, problem);
 	}
 }
