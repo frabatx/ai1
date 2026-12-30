@@ -85,6 +85,24 @@ test(':upload sends as many photos and videos as it is given', async t => {
 	}
 });
 
+test(':upload takes its place before it looks for the files', async t => {
+	let isAsked = false;
+	const {context} = makeContext({
+		async onUpload() {
+			isAsked = true;
+		},
+	});
+	const upload = parseAndDispatchChatCommand(':upload not-there.png', context);
+	t.true(isAsked);
+	const {isDone} = await upload;
+	t.true(isDone);
+	const {context: other} = makeContext();
+	t.is(
+		await chatCommands['upload']!.handler('', other),
+		'Usage: :upload <path-to-file>',
+	);
+});
+
 test(':upload sends nothing but photos and videos', async t => {
 	const {connector, context} = makeContext();
 	const upload = async (typed = '') =>

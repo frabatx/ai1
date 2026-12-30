@@ -185,7 +185,7 @@ export default function MessageList({
 								<Box flexShrink={0} marginLeft={2} columnGap={1}>
 									{[...reactionCounts].map(([emoji, count]) => (
 										<Text key={emoji}>
-											{emoji}
+											{emoji.replaceAll(/\s+/g, ' ')}
 											{count > 1 && <Text dimColor> {count}</Text>}
 										</Text>
 									))}

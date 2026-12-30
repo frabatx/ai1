@@ -114,7 +114,6 @@ function getFile(message: Message) {
 
 /** The files that follow a command, however the terminal writes them */
 async function getPaths(argument: string): Promise<string[]> {
-	if (!argument) return [];
 	const dropped = await findDroppedFiles(argument);
 	if (dropped) return dropped;
 
@@ -177,10 +176,11 @@ export const chatCommands: Record<string, ChatCommand> = {
 		description:
 			'Send photos and videos, as many as you want. Usage: :upload <path> [another path...]',
 		async handler(argument, {onUpload}) {
-			const paths = await getPaths(argument);
-			if (paths.length === 0) return 'Usage: :upload <path-to-file>';
+			if (!argument) return 'Usage: :upload <path-to-file>';
 
+			// Also looking for the files takes time: what is written next waits
 			await onUpload?.(async () => {
+				const paths = await getPaths(argument);
 				const media: MediaToSend[] = [];
 				for (const filePath of paths) {
 					// eslint-disable-next-line no-await-in-loop -- each takes a lot of memory
