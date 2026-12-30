@@ -31,6 +31,7 @@ import {
 } from './message-parser.js';
 import type {Merge, People} from './people.js';
 import type {Maybe} from './maybe.js';
+import {emptyViewOnce, unwrap} from './unwrap.js';
 
 /** How WhatsApp calls a message, for when it has to be named again */
 const anchor = zod.object({
@@ -412,7 +413,7 @@ export class ChatStore {
 		if (status < Status.READ) return;
 		if (isPlayed(stored.fromMe, status) && !stored.isOpened) {
 			// On the phone: here it is no longer to open, or to listen to
-			stored.isOpened = true;
+			this.setOpened(chat, stored);
 			this.tellChange(chat, stored);
 		}
 
@@ -687,8 +688,13 @@ export class ChatStore {
 	}
 
 	/** A voice was heard, or view-once media opened: that does not open again. */
-	public setOpened(stored: StoredMessage): void {
+	public setOpened(chat: Chat, stored: StoredMessage): void {
 		stored.isOpened = true;
+		if (stored.content.itemType !== 'view_once') return;
+		// Not even by mistake: here there is no longer a way to get it
+		const message = emptyViewOnce(unwrap(stored.raw).content);
+		stored.raw = {...stored.raw, message};
+		stored.content = this.parse(chat, stored.raw, stored.content);
 	}
 
 	public close(): void {
@@ -854,7 +860,8 @@ export class ChatStore {
 		const known = this.findMessage(chat, id);
 		if (known) {
 			// Not from someone else, who would write in the place of another
-			const isMissing = known.raw.messageStubType === Stub.CIPHERTEXT;
+			const isMissing =
+				known.raw.messageStubType === Stub.CIPHERTEXT || !known.raw.message;
 			if (isMissing && raw.message && known.senderId === senderId) {
 				this.replace(chat, known, raw);
 			}
@@ -893,6 +900,7 @@ export class ChatStore {
 			}
 		}
 
+		if (stored.isOpened) this.setOpened(chat, stored);
 		this.insert(chat, stored);
 		this.noteLatest(chat, stored, origin);
 		if (origin === 'live' || origin === 'queue') {
@@ -1012,6 +1020,8 @@ export class ChatStore {
 		stored: StoredMessage,
 		edited: proto.IMessage,
 	): void {
+		// What is to view once stays so, whatever comes in its place
+		if (unwrap(stored.raw).isViewOnce) return;
 		const original = getDownloadable(stored.raw);
 		const changed = getDownloadable({...stored.raw, message: edited});
 		if (original && 'caption' in original.node) {

@@ -39,6 +39,7 @@ import {getDownloadable, getStill} from './message-parser.js';
 import {Outbox, type Sending} from './outbox.js';
 import {People} from './people.js';
 import {getStatusCode, inTime, Problem} from './problem.js';
+import {getQuotable, unwrap} from './unwrap.js';
 
 /** What it says without being asked */
 export type EngineNews = Extract<
@@ -298,14 +299,19 @@ export class Engine implements WorkerMethods {
 	): Promise<void> {
 		const chat = this.getChat(threadId);
 		const stored = this.getStored(chat, messageId);
-		if (stored.isOpened) return;
+		if (stored.isOpened) {
+			// A voice can be heard again, and who sent it already knows
+			if (stored.content.itemType !== 'view_once') return;
+			throw new Problem('gone');
+		}
+
 		this.checkConnection();
 		// For WhatsApp it is the same for what is seen once and for a voice
 		await this.socket.sendReceipts(
 			this.toReceiptKeys(chat, [stored]),
 			'played',
 		);
-		this.store.setOpened(stored);
+		this.store.setOpened(chat, stored);
 	}
 
 	/** The pieces of a photo, a video or a file, as they come. */
@@ -313,8 +319,14 @@ export class Engine implements WorkerMethods {
 		const [chatId, id, part] = readRef(ref) ?? [];
 		if (!chatId || !id) throw new Problem('gone');
 
-		const {raw} = this.store.findMessage(this.getChat(chatId), id) ?? {};
-		if (!raw) throw new Problem('gone');
+		const stored = this.store.findMessage(this.getChat(chatId), id);
+		if (!stored) throw new Problem('gone');
+		const {raw, content} = stored;
+		const canOpen = content.itemType === 'view_once' && content.media;
+		if (unwrap(raw).isViewOnce && (part === 'still' || !canOpen)) {
+			throw new Problem('gone');
+		}
+
 		const still = part === 'still' ? getStill(raw) : undefined;
 		if (still) {
 			yield still;
@@ -510,7 +522,11 @@ export class Engine implements WorkerMethods {
 				// Never before what it answers to, whatever this clock says
 				timestamp: new Date(Math.max(Date.now(), chat.last?.time ?? 0)),
 				ephemeralExpiration: chat.timer?.[0],
-				quoted: quoted && {...quoted.raw, key: this.toKey(chat, quoted)},
+				quoted: quoted && {
+					...quoted.raw,
+					key: this.toKey(chat, quoted),
+					message: getQuotable(quoted.raw),
+				},
 			},
 		);
 		const sending = this.outbox.add(chat, message);
