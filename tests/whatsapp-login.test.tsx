@@ -171,8 +171,9 @@ for (const [when, change] of [
 		child.say({type: 'save', id: 1, change: {credentials: 'mine'}});
 		child.say({type: 'linked'});
 		await until(() => getFrame().includes('getting your chats'));
-		await until(() => child.received.some(({type}) => type === 'saved'));
-		t.true(await hasSavedAccount());
+		// Until then it is only in memory
+		// eslint-disable-next-line no-await-in-loop -- until it is on the disk
+		while (!(await hasSavedAccount())) await delay(10);
 
 		if (when === 'while it closes') {
 			delete child.answers['finish'];

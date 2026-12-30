@@ -14,6 +14,8 @@ const {withLock} = await import('../source/storage/with-lock.js');
 const {WindowLock} =
 	await import('../source/connectors/whatsapp/window-lock.js');
 
+// For those that change the disk under everyone
+const {serial} = test;
 const holder = fileURLToPath(new URL('_lock-holder.ts', import.meta.url));
 
 /** Another program, a real one, that has already taken a place */
@@ -132,7 +134,7 @@ test('of many that find the place of who crashed, one at a time gets it', async 
 	);
 });
 
-test('who waits for too long is told, and takes nothing', async t => {
+serial('who waits for too long is told, and takes nothing', async t => {
 	const filePath = path.join(dataDir, 'busy');
 	await startHolder(t, 'file', filePath);
 	const work = withLock(
@@ -197,33 +199,36 @@ test('a window that takes its place twice leaves it once', async t => {
 	t.regex(await fs.readlink(filePath), /pid/);
 });
 
-test('a disk that does not answer is told, and not asked over and over', async t => {
-	const filePath = path.join(dataDir, 'broken');
-	const lock = `${filePath}.lock`;
-	await fs.mkdir(dataDir, {recursive: true});
-	await fs.symlink('of someone', lock);
-	const getCount = breakDisk(
-		t,
-		'readlink',
-		(place, count) => place === lock && count <= 20,
-	);
-	await t.throwsAsync(
-		withLock(filePath, async () => undefined, {attempts: 1}),
-		{code: 'EIO'},
-	);
-	t.is(getCount(), 1);
-	await t.throwsAsync(new WindowLock(lock).take(), {code: 'EIO'});
-	await fs.unlink(lock);
+serial(
+	'a disk that does not answer is told, and not asked over and over',
+	async t => {
+		const filePath = path.join(dataDir, 'broken');
+		const lock = `${filePath}.lock`;
+		await fs.mkdir(dataDir, {recursive: true});
+		await fs.symlink('of someone', lock);
+		const getCount = breakDisk(
+			t,
+			'readlink',
+			(place, count) => place === lock && count <= 20,
+		);
+		await t.throwsAsync(
+			withLock(filePath, async () => undefined, {attempts: 1}),
+			{code: 'EIO'},
+		);
+		t.is(getCount(), 1);
+		await t.throwsAsync(new WindowLock(lock).take(), {code: 'EIO'});
+		await fs.unlink(lock);
 
-	// Nor is a folder left by an older version taken for another window
-	await fs.mkdir(lock);
-	await fs.utimes(lock, 1, 1);
-	breakDisk(t, 'rmdir', place => place === lock);
-	await t.throwsAsync(
-		withLock(filePath, async () => undefined, {attempts: 1}),
-		{code: 'EIO'},
-	);
-});
+		// Nor is a folder left by an older version taken for another window
+		await fs.mkdir(lock);
+		await fs.utimes(lock, 1, 1);
+		breakDisk(t, 'rmdir', place => place === lock);
+		await t.throwsAsync(
+			withLock(filePath, async () => undefined, {attempts: 1}),
+			{code: 'EIO'},
+		);
+	},
+);
 
 test('a file that changes hands quickly is not a disk that is broken', async t => {
 	const filePath = path.join(dataDir, 'quick');
@@ -238,7 +243,7 @@ test('a file that changes hands quickly is not a disk that is broken', async t =
 	t.is(count, 40);
 });
 
-test('a file that could not be left is left the next time', async t => {
+serial('a file that could not be left is left the next time', async t => {
 	const filePath = path.join(dataDir, 'stuck');
 	const lock = `${filePath}.lock`;
 	breakDisk(t, 'unlink', (place, count) => place === lock && count === 1);
@@ -248,7 +253,31 @@ test('a file that could not be left is left the next time', async t => {
 	await t.throwsAsync(fs.lstat(lock), {code: 'ENOENT'});
 });
 
-test('nothing is left of the place used to free another one', async t => {
+serial('who comes while a place is being left waits for it', async t => {
+	const filePath = path.join(dataDir, 'leaving');
+	const lock = `${filePath}.lock`;
+	const {readlink} = fs;
+	breakDisk(t, 'unlink', (place, count) => place === lock && count === 1);
+	await withLock(filePath, async () => undefined);
+	// The disk is back, and slow
+	Object.assign(fs, {
+		async readlink(place: string) {
+			if (place === lock) await setTimeout(100);
+			return readlink(place);
+		},
+	});
+	t.teardown(() => {
+		Object.assign(fs, {readlink});
+	});
+	const once = {attempts: 1};
+	const [first, second] = await Promise.all([
+		withLock(path.join(dataDir, 'other'), async () => 'first', once),
+		withLock(filePath, async () => 'second', once),
+	]);
+	t.deepEqual([first, second], ['first', 'second']);
+});
+
+serial('nothing is left of the place used to free another one', async t => {
 	const filePath = path.join(dataDir, 'support');
 	const lock = `${filePath}.lock`;
 	const {kill} = await startHolder(t, 'file', filePath);

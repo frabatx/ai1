@@ -88,14 +88,25 @@ async function read(place: string): Promise<string | undefined> {
 	}
 }
 
-/** The places that could not be left, for when the disk is back */
-const leftover = new Set<Leave>();
+/**
+ * The places still to be left, also for when the disk is back. Each only once at
+ * a time: a second one could leave the place of who came after.
+ */
+const leftover = new Map<Leave, Promise<void> | undefined>();
 
 async function leaveLater(leave: Leave): Promise<void> {
-	leftover.delete(leave);
-	await leave().catch(() => {
-		leftover.add(leave);
-	});
+	const leaving =
+		leftover.get(leave) ??
+		leave().then(
+			() => {
+				leftover.delete(leave);
+			},
+			() => {
+				leftover.set(leave, undefined);
+			},
+		);
+	leftover.set(leave, leaving);
+	await leaving;
 }
 
 /**
@@ -120,7 +131,7 @@ export async function takePlace(
 	};
 	const mine = JSON.stringify(owner);
 	/* eslint-disable no-await-in-loop -- until it is known who has it */
-	await Promise.all([...leftover].map(async leave => leaveLater(leave)));
+	await Promise.all([...leftover.keys()].map(async leave => leaveLater(leave)));
 	for (let round = 0; round < MAX_ROUNDS; round++) {
 		try {
 			await fs.symlink(mine, place);
