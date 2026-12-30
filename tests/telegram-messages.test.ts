@@ -25,7 +25,7 @@ const {Memory} = await import('../source/connectors/telegram/memory.js');
 
 const read = (...messages: tl.TypeMessage[]) => {
 	const memory = new Memory();
-	const parsed = memory.addMessages({messages, users, chats});
+	const parsed = memory.addMessages({messages, users, chats}, 0);
 	return {memory, parsed, first: parsed[0]!};
 };
 
@@ -170,6 +170,31 @@ test('what can be seen once says so, also when it is gone', t => {
 		}),
 	);
 	t.is(voice.itemType, 'placeholder');
+});
+
+test('what goes away on its own cannot be saved, whatever it is', t => {
+	const ttlSeconds = 0x7f_ff_ff_ff;
+	const kinds: tl.TypeDocumentAttribute[][] = [
+		[],
+		[{_: 'documentAttributeFilename', fileName: 'notes.pdf'}],
+		[{_: 'documentAttributeAudio', duration: 7, title: 'Song'}],
+		[{_: 'documentAttributeImageSize', w: 80, h: 60}],
+	];
+	for (const attributes of kinds) {
+		const {memory, first} = read(
+			makeMessage(5, ALICE, {
+				message: '',
+				media: makeDocument(attributes, {ttlSeconds}),
+			}),
+		);
+		t.is(first.itemType, 'placeholder');
+		for (const type of ['', 'm']) {
+			t.is(memory.getFile(`${first.id}#document-77-${type}`), undefined);
+		}
+	}
+
+	// Without the time it is a file like the others
+	t.is(show(makeDocument([])).itemType, 'file');
 });
 
 test('a link that is hidden behind words is shown', t => {
