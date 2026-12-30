@@ -10,6 +10,7 @@ import type {Hub} from '../../chat/hub.js';
 import type {Message} from '../../chat/types.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
 import {getErrorText} from '../../utils/error-text.js';
+import {remember} from '../../utils/remember.js';
 import type {startPlayback} from '../../media/video-player.js';
 import {
 	createVoicePlayer,
@@ -56,7 +57,7 @@ export function useVoicePlayer({
 	// Those of the chat where the voice message is, even once it is left
 	const messagesRef = useRef(messages);
 	/** Those whose sender knows that they were heard */
-	const toldRef = useRef(new Set<string>());
+	const toldRef = useRef(new Map<string, true>());
 	const playerRef = useRef<VoicePlayer | undefined>(undefined);
 	playerRef.current ??= createVoicePlayer({
 		play,
@@ -70,7 +71,7 @@ export function useVoicePlayer({
 		onSound({id, threadId, username, isUnheard}) {
 			const told = toldRef.current;
 			if (!isUnheard || told.has(id)) return;
-			told.add(id);
+			remember(told, id, true);
 			hub.markAsOpened(threadId, id, false).catch((error: unknown) => {
 				told.delete(id);
 				onError(

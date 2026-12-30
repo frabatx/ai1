@@ -3,6 +3,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Box, Text, useInput, useStdout, useWindowSize} from 'ink';
 import open from 'open';
 import Image, {useTerminalInfo, type ImageProtocolName} from 'ink-picture';
+import {isOwnRef} from '../../chat/chat-updates.js';
 import type {ViewerItem} from '../../chat/viewable.js';
 import {
 	clearFrames,
@@ -42,9 +43,8 @@ export default function MediaViewer({
 	const terminal = useTerminalInfo();
 	const isPlayable = item.kind === 'video';
 	const hub = useHub();
-	const webAddress = item.isEphemeral
-		? undefined
-		: hub.getWebAddress(item.file);
+	const isNowhereElse = item.isEphemeral === true || isOwnRef(item.file.ref);
+	const webAddress = isNowhereElse ? undefined : hub.getWebAddress(item.file);
 	// What disappears is already here, and must not stay among the others
 	const given = useMemo(() => item.data && Buffer.from(item.data), [item]);
 	const photo = usePhotoFile(isPlayable || given ? undefined : item.file);

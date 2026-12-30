@@ -26,8 +26,8 @@ function makeContext(changes: Partial<ChatCommandContext> = {}) {
 		messages: [],
 		isReady: true,
 		clearSelection() {},
-		async onUpload(media) {
-			await connector.sendMedia(thread.id, media, 'keep');
+		async onUpload(read) {
+			await connector.sendMedia(thread.id, await read(), 'keep');
 		},
 		...changes,
 	};
@@ -76,7 +76,8 @@ test(':upload sends as many photos and videos as it is given', async t => {
 		// eslint-disable-next-line no-await-in-loop
 		await chatCommands['upload']!.handler(typed, {
 			...context,
-			async onUpload(media) {
+			async onUpload(read) {
+				const media = await read();
 				kinds.push(media.map(({kind}) => kind));
 			},
 		});

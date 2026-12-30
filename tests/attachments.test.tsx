@@ -663,3 +663,104 @@ test('what is typed while pasting stays after it', async t => {
 	give();
 	await waitFor('> say two words now');
 });
+
+test('what stays never goes with something chosen to disappear', async t => {
+	const [video] = await makeFiles(t, {'clip.mp4': makeVideo()});
+	const {connector, waitFor, press, getFrame} = await openWith(
+		t,
+		{picture: await picture()},
+		{
+			getMediaViews: (_threadId, kind) =>
+				kind === 'video' ? ['keep'] : ['keep', 'once'],
+		},
+	);
+	const {gate, open: refuse} = makeGate();
+	connector.sendMedia = async () => {
+		await gate;
+		throw new Error('Refused');
+	};
+
+	await press(PASTE);
+	await waitFor('40×30');
+	await press(TAB, ENTER);
+	await waitFor(/View once photo +Sending/);
+	// Meanwhile a video that cannot disappear is attached
+	await press(paste(video!));
+	await waitFor('● Keep in chat');
+	refuse();
+	await waitFor('Photo not sent to alice: Refused');
+	t.regex(getFrame(), /Video[^]*● Keep in chat/);
+	t.false(getFrame().includes('Photo 40×30'));
+
+	Object.assign(connector, {sendMedia: FakeConnector.prototype.sendMedia});
+	await press(ENTER);
+	// Then the photo comes back, as it was
+	await waitFor('Photo 40×30');
+	await waitFor('● View once');
+	await connector.waitForCall('video');
+	await press(ENTER);
+	await connector.waitForCall('photo');
+	t.regex(
+		getSent(connector).join(','),
+		/^video alice \S+ keep,photo alice \S+ once$/,
+	);
+});
+
+test('one that fails while it gets ready does not let the next go first', async t => {
+	const [broken] = await makeFiles(t, {'broken.png': 'only words'});
+	const {connector, waitFor, press, getFrame} = await openWith(t, {});
+	const {gate, open: answer} = makeGate();
+	const {sendText} = connector;
+	connector.sendText = async (...message) => {
+		if (message[1] === 'first') await gate;
+		return sendText.apply(connector, message);
+	};
+
+	await press('first', ENTER);
+	await waitFor(/first +Sending/);
+	await press(`#${broken!} look`, ENTER);
+	await waitFor('Not sent to alice');
+	await press('\u0015', 'third', ENTER);
+	await waitFor(/third +Sending/);
+	await delay(200);
+	t.deepEqual(getSent(connector), []);
+
+	// Quitting now would still lose them
+	await press(ESCAPE);
+	await waitFor('hello from bob');
+	await press('q');
+	await waitFor('Still sending');
+	answer();
+	await connector.waitForCall('send', 2);
+	t.deepEqual(getSent(connector), ['send alice first', 'send alice third']);
+	t.false(getFrame().includes('Sending'));
+});
+
+test('a photo can be opened as soon as it is sent', async t => {
+	const {connector, waitFor, press} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('40×30');
+	await press(ENTER);
+	await connector.waitForCall('photo');
+	await waitFor(/\[\d] Photo/);
+	await press(TAB, 'd');
+	await waitFor('Just sent: it can be saved in a moment');
+	await press(ENTER);
+	await waitFor('Sent by you');
+	await waitFor(/^(?![^]*open in browser)[^]*Esc close/);
+	await press(ESCAPE);
+	await waitFor(/^alice /);
+});
+
+test('what is uploaded keeps its place while it gets ready', async t => {
+	const [photo] = await makeFiles(t, {'big.png': await picture(3000)});
+	const {connector, press} = await openWith(t, {});
+	await press(`:upload ${photo!}`, ENTER, 'after', ENTER);
+	await connector.waitForCall('send');
+	t.deepEqual(
+		getSent(connector).map(name => name.split(' ')[0]),
+		['photo', 'send'],
+	);
+});
