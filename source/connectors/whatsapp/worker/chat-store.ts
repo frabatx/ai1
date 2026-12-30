@@ -401,8 +401,15 @@ export class ChatStore {
 		return !isPerson || this.people.getJids(chat.id).includes(known);
 	}
 
-	public findMessage(chat: Chat, key: MessageKey): StoredMessage | undefined {
-		return this.findNamed(chat, toName(key));
+	public findMessage(
+		chat: Chat,
+		{id, fromMe}: MessageKey,
+	): StoredMessage | undefined {
+		// For every message that comes, among thousands: only what it takes
+		const isMine = fromMe === true;
+		return chat.messages.find(
+			message => message.id === id && message.fromMe === isMine,
+		);
 	}
 
 	/** @param name - as `toName` calls it */
