@@ -25,16 +25,16 @@ export function splitName(text: string): [string, string] {
 	return start === -1 ? [text, ''] : [text.slice(0, start), text.slice(start)];
 }
 
-/** To find something in memory: only this process has to understand it. */
-export const makeRef = (
-	chatId: string,
-	key: MessageKey,
-	part: FilePart,
-): string => JSON.stringify([chatId, toName(key), part]);
+/** A normal download must stop if it turns out to be for one view only. */
+type Part = FilePart | 'once';
 
-export function readRef(ref: string): [string, string, FilePart] | undefined {
+/** To find something in memory: only this process has to understand it. */
+export const makeRef = (chatId: string, key: MessageKey, part: Part): string =>
+	JSON.stringify([chatId, toName(key), part]);
+
+export function readRef(ref: string): [string, string, Part] | undefined {
 	const {data} = zod
-		.tuple([zod.string(), zod.string(), zod.enum(['file', 'still'])])
+		.tuple([zod.string(), zod.string(), zod.enum(['file', 'still', 'once'])])
 		.safeParse(JSON.parse(ref));
 	return data;
 }

@@ -239,6 +239,8 @@ export class ChatStore {
 	private uses = 0;
 	/** What was opened stays so, also if it comes again: by id, it is of others */
 	private readonly opened: MessageNotes<true>;
+	/** When the only copy that said so is no longer here. */
+	private readonly viewOnce: MessageNotes<string>;
 	/** What was taken back does not come again: by id */
 	private readonly removed: MessageNotes<Removal>;
 	/** What to do with a message once it comes: by name */
@@ -260,6 +262,7 @@ export class ChatStore {
 		this.onDirty = onDirty;
 		const findId = (chatId: string) => this.people.findId(chatId) ?? chatId;
 		this.opened = new MessageNotes(findId);
+		this.viewOnce = new MessageNotes(findId);
 		this.removed = new MessageNotes(findId);
 		this.early = new MessageNotes(findId);
 	}
@@ -558,8 +561,24 @@ export class ChatStore {
 		const isRemoval =
 			update.message === null || update.messageStubType === Stub.REVOKE;
 		const stored = this.findMessage(chat, key);
-		if (isRemoval) this.takeBack(chat, key);
-		else if (stored) this.update(chat, stored, {key, update});
+		if (isRemoval) {
+			this.takeBack(chat, key);
+			return;
+		}
+
+		if (key.isViewOnce === true || unwrap({key, ...update}).isViewOnce) {
+			const sender = this.getSender(chat, key);
+			if (!stored) this.viewOnce.add(chat.id, toName(key), sender, sender);
+			else if (
+				this.people.isSame(stored.senderId, sender) &&
+				!unwrap(stored.raw).isViewOnce
+			) {
+				this.protect(chat, stored);
+				this.tellChange(chat, stored);
+			}
+		}
+
+		if (stored) this.update(chat, stored, {key, update});
 		else this.updateMissing(chat, key, update);
 	}
 
@@ -921,6 +940,12 @@ export class ChatStore {
 		const count = Math.max(chat.messages.length - left, 0);
 		if (count === 0) return 0;
 		const dropped = chat.messages.slice(0, count);
+		for (const stored of dropped) {
+			if (unwrap(stored.raw).isViewOnce) {
+				this.viewOnce.add(chat.id, toName(stored), stored.senderId);
+			}
+		}
+
 		chat.messages = chat.messages.slice(count);
 		const [missed, before] = splitMissed([
 			...chat.missed.values(),
@@ -1188,6 +1213,7 @@ export class ChatStore {
 	private protect(chat: Chat, stored: StoredMessage): void {
 		stored.raw = protect(stored.raw);
 		stored.content = this.parse(chat, stored.raw, stored.content);
+		if (stored.isOpened) this.closeOpened(chat, stored);
 	}
 
 	private markDirty(isUrgent = false): void {
@@ -1383,6 +1409,10 @@ export class ChatStore {
 				known.raw.messageStubType === Stub.CIPHERTEXT || !known.raw.message;
 			const isAuthor = this.people.isSame(known.senderId, senderId);
 			if (!isAuthor) return chat;
+			if (isPlayed(fromMe, raw.status) && !known.isOpened) {
+				this.update(chat, known, {key, update: {status: raw.status}});
+			}
+
 			if (isMissing && raw.message) {
 				this.replace(chat, known, raw);
 			} else if (unwrap(raw).isViewOnce && !unwrap(known.raw).isViewOnce) {
@@ -1394,6 +1424,10 @@ export class ChatStore {
 		}
 
 		if (this.wasRemoved(chat, {id, fromMe, senderId})) return undefined;
+		const wasOnce = this.viewOnce
+			.get(chat.id, toName(key))
+			.some(sender => this.people.isSame(senderId, sender));
+		if (wasOnce) raw = protect(raw);
 		const content = this.parse(chat, raw);
 		const time = toMs(raw.messageTimestamp);
 		const expiration = getContextInfo(raw)?.expiration ?? raw.ephemeralDuration;
@@ -1528,7 +1562,12 @@ export class ChatStore {
 		return (
 			parseContent(raw, {
 				getName: jid => this.people.getNameOf(jid),
-				makeRef: part => makeRef(chat.id, raw.key, part),
+				makeRef: part =>
+					makeRef(
+						chat.id,
+						raw.key,
+						part === 'file' && unwrap(raw).isViewOnce ? 'once' : part,
+					),
 			}) ?? known
 		);
 	}

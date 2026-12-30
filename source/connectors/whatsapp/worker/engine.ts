@@ -350,7 +350,7 @@ export class Engine implements WorkerMethods {
 		if (!stored) throw new Problem('gone');
 		const {raw, content} = stored;
 		const canOpen = content.itemType === 'view_once' && content.media;
-		if (unwrap(raw).isViewOnce && (part === 'still' || !canOpen)) {
+		if (part === 'once' ? !canOpen : unwrap(raw).isViewOnce) {
 			throw new Problem('gone');
 		}
 

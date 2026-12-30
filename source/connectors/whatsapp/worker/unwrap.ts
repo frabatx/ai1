@@ -1,4 +1,4 @@
-import type {proto, WAMessage} from 'baileys';
+import {WAMessageStubType, type proto, type WAMessage} from 'baileys';
 import type {Maybe} from './maybe.js';
 
 /**
@@ -60,8 +60,14 @@ function saysOnce(content: proto.IMessage): boolean {
 }
 
 /** The only place that opens what a message is wrapped in. */
-export function unwrap(message: Pick<WAMessage, 'key' | 'message'>): Unwrapped {
+export function unwrap(
+	message: Pick<
+		WAMessage,
+		'key' | 'message' | 'messageStubType' | 'messageStubParameters'
+	>,
+): Unwrapped {
 	let content = message.message ?? undefined;
+	const parameters: readonly string[] = message.messageStubParameters ?? [];
 	let isGroupStatus = false;
 	while (content) {
 		const current: proto.IMessage = content;
@@ -74,7 +80,10 @@ export function unwrap(message: Pick<WAMessage, 'key' | 'message'>): Unwrapped {
 	return {
 		content,
 		isViewOnce:
-			message.key.isViewOnce === true || saysOnce(message.message ?? {}),
+			message.key.isViewOnce === true ||
+			(message.messageStubType === WAMessageStubType.CIPHERTEXT &&
+				parameters[1]?.startsWith('view_once') === true) ||
+			saysOnce(message.message ?? {}),
 		isGroupStatus,
 	};
 }

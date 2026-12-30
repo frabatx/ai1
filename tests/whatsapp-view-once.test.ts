@@ -481,3 +481,112 @@ test('opened on the phone before it came here, it is over', async t => {
 		message: 'gone',
 	});
 });
+
+test('the reason on a missing photo protects the copy that follows', async t => {
+	const {engine, receive} = await openEngine();
+	const photo = {imageMessage: {mediaKey, directPath}};
+	for (const reason of [
+		'view_once',
+		'view_once_unavailable_fanout',
+		'sender_drop',
+	]) {
+		const key = {id: reason};
+		receive(
+			makeMessage(key, undefined, 0, {
+				messageStubType: WAMessageStubType.CIPHERTEXT,
+				messageStubParameters: ['Missing', reason],
+			}),
+			makeMessage(key, photo),
+		);
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		const message = await engine.getMessage(anna, inChat(anna, reason));
+		t.is(message?.itemType, reason === 'sender_drop' ? 'media' : 'view_once');
+	}
+});
+
+test('a late sign of protection also retires the normal download', async t => {
+	const {engine, receive, getSocket} = await openEngine();
+	const key = {id: 'PHOTO', remoteJid: anna, fromMe: false};
+	receive(makeMessage(key, {imageMessage: {mediaKey}}));
+	const id = inChat(anna, key.id);
+	const before = await engine.getMessage(anna, id);
+	t.is(before?.itemType, 'media');
+	if (before?.itemType !== 'media') return;
+	getSocket().emit('messages.update', [{key, update: {message: image}}]);
+	const after = await engine.getMessage(anna, id);
+	t.is(after?.itemType, 'view_once');
+	if (after?.itemType !== 'view_once') return;
+	const {ref} = before.media.photos[0]!;
+	t.not(after.media!.photos[0]!.ref, ref);
+	await t.throwsAsync(engine.download(ref).next(), {message: 'gone'});
+});
+
+test('a photo opened on the phone stays closed even before the first message of the chat', async t => {
+	const {engine, receive, getSocket} = await openEngine();
+	const key = {id: 'FIRST', remoteJid: anna, fromMe: false};
+	getSocket().emit('messages.update', [
+		{key, update: {status: WAMessageStatus.PLAYED}},
+	]);
+	receive(makeMessage(key, image));
+	t.like(await engine.getMessage(anna, inChat(anna, key.id)), {
+		isOver: true,
+		media: undefined,
+	});
+});
+
+test('a second copy can say the phone has already opened it', async t => {
+	const {engine, receive} = await openEngine();
+	const key = {id: 'PHOTO'};
+	receive(
+		makeMessage(key, image),
+		makeMessage(key, image, 0, {status: WAMessageStatus.PLAYED}),
+	);
+	t.like(await engine.getMessage(anna, inChat(anna, key.id)), {
+		isOver: true,
+		media: undefined,
+	});
+});
+
+test('an opened photo is never ordinary when it comes back without the flag', async t => {
+	const {engine, receive, getSocket} = await openEngine();
+	receive(makeMessage({id: 'PHOTO'}, image));
+	await engine.markAsOpened(anna, inChat(anna, 'PHOTO'));
+	receive(
+		...Array.from({length: 5001}, (_, index) =>
+			makeMessage({id: `X${index}`}, 'Later', 5),
+		),
+	);
+	getSocket().emit('messages.upsert', {
+		messages: [
+			makeMessage({id: 'PHOTO'}, {imageMessage: {mediaKey, directPath}}),
+		],
+		type: 'notify',
+		requestId: 'again',
+	});
+	t.like(await engine.getMessage(anna, inChat(anna, 'PHOTO')), {
+		itemType: 'view_once',
+		isOver: true,
+		media: undefined,
+	});
+});
+
+test('the first sign can be on an update or a copy no longer in memory', async t => {
+	const {engine, receive, getSocket} = await openEngine();
+	receive(makeMessage({id: 'BEFORE'}, image));
+	receive(
+		...Array.from({length: 5001}, (_, index) =>
+			makeMessage({id: `X${index}`}, 'Later', 5),
+		),
+	);
+	const key = {id: 'UPDATE', remoteJid: anna, fromMe: false};
+	getSocket().emit('messages.update', [{key, update: {message: image}}]);
+	const photo = {imageMessage: {mediaKey, directPath}};
+	receive(makeMessage({id: 'BEFORE'}, photo), makeMessage(key, photo));
+	for (const id of ['BEFORE', 'UPDATE']) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		t.like(await engine.getMessage(anna, inChat(anna, id)), {
+			itemType: 'view_once',
+			openCount: 0,
+		});
+	}
+});
