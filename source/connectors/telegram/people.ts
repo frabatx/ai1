@@ -163,16 +163,27 @@ const isDifferent = (one: Contact, other: Contact): boolean =>
 /** Who is who: only in memory, and learned again each time the app opens. */
 export class People {
 	private readonly contacts = new Map<string, Contact>();
+	/** When what is known of each was asked for, or came on its own */
+	private readonly askedAt = new Map<string, number>();
 	private selfId: string | undefined;
 
-	/** @returns those that are not as they were, among the ones already known */
-	public learn({
-		users = [],
-		chats = [],
-	}: {
-		readonly users?: Iterable<tl.TypeUser>;
-		readonly chats?: Iterable<tl.TypeChat>;
-	}): string[] {
+	/**
+	 * Takes note of who comes with an answer, or with something that happens.
+	 *
+	 * @param askedAt - From `performance.now()`: of two answers the one asked
+	 * last counts, whichever comes first
+	 * @returns those that are not as they were, among the ones already known
+	 */
+	public learn(
+		{
+			users = [],
+			chats = [],
+		}: {
+			readonly users?: Iterable<tl.TypeUser>;
+			readonly chats?: Iterable<tl.TypeChat>;
+		},
+		askedAt: number,
+	): string[] {
 		const changed: string[] = [];
 		for (const one of [...users, ...chats]) {
 			const contact =
@@ -182,8 +193,10 @@ export class People {
 			if (!contact) continue;
 
 			const known = this.contacts.get(contact.id);
-			if (known && isPartial(one)) continue;
+			const isOld = (this.askedAt.get(contact.id) ?? 0) > askedAt;
+			if (known && (isOld || isPartial(one))) continue;
 			this.contacts.set(contact.id, contact);
+			this.askedAt.set(contact.id, askedAt);
 			if (contact.kind === 'self') this.selfId = contact.id;
 			if (known && isDifferent(known, contact)) changed.push(contact.id);
 		}
@@ -207,6 +220,7 @@ export class People {
 			name: sanitizeText(name === '' ? (username ?? known.name) : name),
 			username: username && sanitizeText(username),
 		});
+		this.askedAt.set(known.id, performance.now());
 	}
 
 	public get(id: string): Contact | undefined {

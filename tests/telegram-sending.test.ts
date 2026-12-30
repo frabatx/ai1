@@ -427,21 +427,101 @@ test('photos and videos stay uncertain until Telegram says which they are', asyn
 	t.is(server.getAsked('messages.sendMedia').length, 3);
 });
 
-test('of an album only what is not there yet is sent', async t => {
+const failWith = (error: Error) => async () => {
+	throw error;
+};
+
+const reset = Object.assign(new Error('read ECONNRESET'), {code: 'ECONNRESET'});
+
+test('once it has left only a refusal says that it was not sent', async t => {
 	const {client, server} = await openChats(t);
 	takeMedia(server);
-	await client.sendMedia(alice, [photo('111')], 'keep');
-	const ids = await client.sendMedia(
-		alice,
-		[photo('111'), photo('222')],
-		'keep',
+	const lost = [
+		failWith(reset),
+		failWith(new Error('Something nobody thought of')),
+		() => refuse(400, 'MSG_WAIT_FAILED'),
+		// Not something that Telegram would say
+		() => refuse(400, 'Bad request, or perhaps not'),
+	];
+	const refused = [
+		() => refuse(400, 'MESSAGE_TOO_LONG'),
+		() => refuse(403, 'CHAT_WRITE_FORBIDDEN'),
+		() => refuse(406, 'PAYMENT_UNSUPPORTED'),
+		() => refuse(420, 'SLOWMODE_WAIT_60'),
+	];
+	for (const [answers, expected] of [
+		[lost, true],
+		[refused, false],
+	] as const) {
+		for (const answer of answers) {
+			server.answer('messages.sendMessage', answer);
+			server.answer('messages.sendMedia', answer);
+			server.answer('messages.sendMultiMedia', answer);
+			const first = server.asked.length * 10;
+			const ids = [1, 2, 3, 4].map(number => String(first + number));
+			const errors = [
+				// eslint-disable-next-line no-await-in-loop -- one after the other
+				await t.throwsAsync(
+					client.sendText(alice, 'Hello', {sendingId: ids[0]!}),
+				),
+				// eslint-disable-next-line no-await-in-loop -- as above
+				await t.throwsAsync(client.sendMedia(alice, [photo(ids[1]!)], 'keep')),
+				// eslint-disable-next-line no-await-in-loop -- as above
+				await t.throwsAsync(
+					client.sendMedia(alice, [photo(ids[2]!), photo(ids[3]!)], 'keep'),
+				),
+			];
+			t.deepEqual(
+				errors.map(error => isUncertain(error)),
+				[expected, expected, expected],
+			);
+		}
+	}
+});
+
+test('what did not leave was not sent, whatever went wrong', async t => {
+	const {client, server} = await openChats(t);
+	takeMedia(server);
+	server.answer('messages.uploadMedia', failWith(reset));
+	const inAlbum = await t.throwsAsync(
+		client.sendMedia(alice, [photo('111'), photo('222')], 'keep'),
 	);
-	t.deepEqual(ids, [`${alice}/11`, `${alice}/12`]);
-	t.deepEqual(
-		server.getAsked('messages.sendMedia').map(({randomId}) => String(randomId)),
-		['111', '222'],
+	t.false(isUncertain(inAlbum));
+	server.answer('upload.saveFilePart', failWith(reset));
+	const alone = await t.throwsAsync(
+		client.sendMedia(alice, [photo('333')], 'keep'),
 	);
+	t.false(isUncertain(alone));
+	t.is(server.getAsked('messages.sendMedia').length, 0);
 	t.is(server.getAsked('messages.sendMultiMedia').length, 0);
+});
+
+test('what became of a message is not forgotten, however many come after', async t => {
+	const {client, server} = await openChats(t);
+	server.answer('messages.sendMessage', noAnswer);
+	await t.throwsAsync(client.sendText(alice, 'One', {sendingId: '111'}));
+	await t.throwsAsync(client.sendText(alice, 'Two', {sendingId: '222'}));
+	const confirm = (id: number, randomId: string): tl.TypeUpdate => ({
+		_: 'updateMessageID',
+		id,
+		randomId: Long.fromString(randomId),
+	});
+	server.push(
+		confirm(11, '222'),
+		...Array.from({length: 5100}, (_, index) =>
+			confirm(20 + index, String(10_000 + index)),
+		),
+	);
+	await aMoment();
+	server.answer('messages.sendMessage', () =>
+		refuse(403, 'CHAT_WRITE_FORBIDDEN'),
+	);
+	const error = await t.throwsAsync(
+		client.sendText(alice, 'One', {sendingId: '111'}),
+	);
+	t.true(isUncertain(error));
+	t.is(await client.sendText(alice, 'Two', {sendingId: '222'}), `${alice}/11`);
+	t.is(server.getAsked('messages.sendMessage').length, 3);
 });
 
 test('to see once only where it is possible', async t => {

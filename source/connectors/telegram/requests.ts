@@ -2,7 +2,7 @@ import type {tl} from '@mtcute/core';
 import type {BaseTelegramClient} from '@mtcute/core/client.js';
 import {parseMarkedPeerId} from '@mtcute/core/utils.js';
 import type {TelegramConnection} from './connection.js';
-import type {Memory} from './memory.js';
+import {toChannel, type Memory} from './memory.js';
 import {getNumber, getThreadId} from './message-parser.js';
 import {isChannelId} from './people.js';
 
@@ -66,6 +66,12 @@ export async function askMessages(
 			: {_: 'messages.getMessages', id},
 	);
 	if (answer._ === 'messages.messagesNotModified') return [];
+	memory.noteMissing(
+		toChannel(threadId),
+		answer.messages
+			.filter(({_: kind}) => kind === 'messageEmpty')
+			.map(({id: number}) => number),
+	);
 	return memory.addMessages(
 		{
 			...answer,

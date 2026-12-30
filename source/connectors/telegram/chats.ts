@@ -7,7 +7,10 @@ import {toId, type Contact, type People} from './people.js';
 /** A chat of the list, as Telegram keeps it */
 type Chat = {
 	readonly id: string;
+	/** The last one that is known here */
 	readonly lastMessageId: string | undefined;
+	/** There is no message with a higher number, known here or not */
+	readonly lastNumber: number;
 	readonly lastActivity: Date;
 	/** Numbers of messages: everything until there was read */
 	readonly readByMe: number;
@@ -18,6 +21,8 @@ type Chat = {
 	readonly isArchived: boolean;
 	/** Seconds since the epoch; missing when it is as all the others */
 	readonly mutedUntil: number | undefined;
+	/** When the list it comes from was asked for */
+	readonly askedAt: number;
 };
 
 /** The three kinds of chats that Telegram can silence all together */
@@ -48,7 +53,11 @@ type ChatsOptions = {
 /** The chats that were loaded, kept as they are now by what happens live. */
 export class Chats {
 	private readonly chats = new Map<string, Chat>();
-	private readonly mutedGroups = new Map<ChatGroup, number>();
+	private readonly mutedGroups = new Map<
+		ChatGroup,
+		{until: number; askedAt: number}
+	>();
+
 	private readonly journal = new Journal<Chat>();
 	private readonly options: ChatsOptions;
 
@@ -57,18 +66,21 @@ export class Chats {
 	}
 
 	/**
-	 * Takes note of a chat as it comes in a list.
+	 * Takes note of a chat as it comes in a list. Of two lists the one asked last
+	 * counts, whichever comes first.
 	 *
 	 * @param askedAt - From `performance.now()`, before asking for the list
 	 */
 	public learn(dialog: tl.RawDialog, askedAt: number): string {
 		const id = toId(dialog.peer);
+		if ((this.chats.get(id)?.askedAt ?? 0) > askedAt) return id;
 		const lastMessageId =
 			dialog.topMessage === 0 ? undefined : toMessageId(id, dialog.topMessage);
 		const lastMessage = this.options.getMessage(lastMessageId ?? '');
 		const chat: Chat = {
 			id,
 			lastMessageId,
+			lastNumber: dialog.topMessage,
 			lastActivity: lastMessage?.timestamp ?? this.getLastActivity(id),
 			readByMe: dialog.readInboxMaxId,
 			readByOthers: dialog.readOutboxMaxId,
@@ -77,6 +89,7 @@ export class Chats {
 			isPinned: dialog.pinned === true,
 			isArchived: dialog.folderId === ARCHIVE,
 			mutedUntil: dialog.notifySettings.muteUntil,
+			askedAt,
 		};
 		this.chats.set(id, this.journal.replay(id, askedAt, chat) ?? chat);
 		return id;
@@ -107,57 +120,142 @@ export class Chats {
 			return {
 				...chat,
 				lastMessageId: id,
+				lastNumber: Math.max(chat.lastNumber, number),
 				lastActivity: timestamp,
 				unreadCount: chat.unreadCount + (isToRead ? 1 : 0),
 			};
 		});
 	}
 
+	/** Whether a message is the last one known of its chat */
+	public isLast(id: string, messageId: string): boolean {
+		return this.chats.get(id)?.lastMessageId === messageId;
+	}
+
+	/** Its latest page was loaded: after the last one known there is nothing. */
+	public noteLatest(id: string): void {
+		const chat = this.chats.get(id);
+		const latest = this.options.getLatest(id, Infinity);
+		if (!chat || !latest) return;
+		this.chats.set(id, {
+			...chat,
+			lastMessageId: latest.id,
+			lastNumber: getNumber(latest.id),
+		});
+	}
+
 	/**
 	 * Takes note that some messages were taken back: they are no longer to read,
-	 * and before the last one there is another.
+	 * and before the last one there is another. The others to read may not be
+	 * here: a chat has nothing left only when that is certain.
 	 *
-	 * @param received - Those that the others wrote
+	 * @param received - Those that are known to be of the others
 	 */
 	public forget(
 		id: string,
 		messageIds: readonly string[],
 		received: readonly string[],
 	): void {
+		const {getLatest, countReceived} = this.options;
+		const before = this.chats.get(id);
+		const gone = new Set(messageIds.map(one => getNumber(one)));
 		const hadLast = ({lastMessageId}: Chat) =>
 			messageIds.includes(lastMessageId ?? '');
 		const change = (chat: Chat): Chat => {
-			const wereToRead = received.filter(one => getNumber(one) > chat.readByMe);
+			const {readByMe, unreadCount} = chat;
+			const isNew = (number: number) => number > readByMe;
+			let {lastNumber} = chat;
+			while (gone.has(lastNumber)) lastNumber--;
+			// Those to read cannot be more than the numbers that are left
+			const left = [...gone].filter(one => isNew(one) && one < lastNumber);
+			const wereToRead = received.filter(one => isNew(getNumber(one)));
 			return {
 				...chat,
 				lastMessageId: hadLast(chat)
-					? this.options.getLatest(id, Infinity)?.id
+					? getLatest(id, Infinity)?.id
 					: chat.lastMessageId,
-				unreadCount: Math.max(0, chat.unreadCount - wereToRead.length),
+				lastNumber,
+				unreadCount: Math.min(
+					unreadCount,
+					Math.max(0, lastNumber - readByMe - left.length),
+					Math.max(
+						countReceived(id, readByMe),
+						unreadCount - wereToRead.length,
+					),
+				),
 			};
 		};
 
-		// A list without the last one was written after, and has the right count
-		this.update(id, change, chat => (hadLast(chat) ? change(chat) : chat));
+		// A list that is as the chat was then does not know it yet
+		const isBefore = (chat: Chat) =>
+			hadLast(chat) ||
+			(chat.lastMessageId === before?.lastMessageId &&
+				chat.readByMe === before?.readByMe &&
+				chat.unreadCount === before?.unreadCount);
+		this.update(id, change, chat => (isBefore(chat) ? change(chat) : chat));
 	}
 
-	/** Takes note of what was read here, until a message. */
+	/**
+	 * Takes note of what was read here, until a message. What comes after it is
+	 * still to read, also if it was never loaded.
+	 */
 	public read(id: string, messageId: string): void {
-		const number = getNumber(messageId);
+		const {countReceived} = this.options;
+		this.update(id, chat => {
+			const readByMe = Math.max(chat.readByMe, getNumber(messageId));
+			const left = Math.max(
+				countReceived(id, readByMe),
+				chat.unreadCount - countReceived(id, chat.readByMe, readByMe),
+			);
+			return {
+				...chat,
+				readByMe,
+				isMarkedUnread: false,
+				unreadCount:
+					readByMe >= chat.lastNumber ? 0 : Math.min(chat.unreadCount, left),
+			};
+		});
+	}
+
+	/**
+	 * Takes note of what was read on another device. It can be told after a list
+	 * that already knows more, or after messages that came later.
+	 */
+	public readElsewhere(
+		id: string,
+		number: number,
+		unreadCount: number,
+	): boolean {
+		return this.update(id, chat =>
+			number < chat.readByMe
+				? chat
+				: {
+						...chat,
+						readByMe: number,
+						unreadCount: Math.max(
+							unreadCount,
+							this.options.countReceived(id, number),
+						),
+					},
+		);
+	}
+
+	/** Takes note of until where the others have read. */
+	public noteSeen(id: string, number: number): void {
 		this.update(id, chat => ({
 			...chat,
-			readByMe: Math.max(chat.readByMe, number),
-			isMarkedUnread: false,
-			unreadCount: Math.min(
-				chat.unreadCount,
-				this.options.countReceived(id, number),
-			),
+			readByOthers: Math.max(chat.readByOthers, number),
 		}));
 	}
 
 	/** @param until - Seconds since the epoch */
-	public muteGroup(group: ChatGroup, until: number | undefined): void {
-		this.mutedGroups.set(group, until ?? 0);
+	public muteGroup(
+		group: ChatGroup,
+		until = 0,
+		askedAt = performance.now(),
+	): void {
+		if ((this.mutedGroups.get(group)?.askedAt ?? 0) > askedAt) return;
+		this.mutedGroups.set(group, {until, askedAt});
 	}
 
 	public isMuted(id: string): boolean {
@@ -165,7 +263,7 @@ export class Chats {
 		const contact = this.options.people.get(id);
 		const until =
 			chat?.mutedUntil ??
-			(contact && this.mutedGroups.get(getGroup(contact))) ??
+			(contact && this.mutedGroups.get(getGroup(contact))?.until) ??
 			0;
 		return until * 1000 > Date.now();
 	}

@@ -475,19 +475,21 @@ export class TelegramClient
 		const {people, chats} = this.access.memory;
 		const parts = [
 			async () => {
+				const askedAt = performance.now();
 				const users = await this.library.call({
 					_: 'users.getUsers',
 					id: [{_: 'inputUserSelf'}],
 				});
-				people.learn({users});
+				people.learn({users}, askedAt);
 			},
 			async () => this.lists.loadFolders(),
 			...chatGroups.map(([group, peer]) => async () => {
+				const askedAt = performance.now();
 				const settings = await this.library.call({
 					_: 'account.getNotifySettings',
 					peer,
 				});
-				chats.muteGroup(group, settings.muteUntil);
+				chats.muteGroup(group, settings.muteUntil, askedAt);
 			}),
 		];
 		await Promise.all(
