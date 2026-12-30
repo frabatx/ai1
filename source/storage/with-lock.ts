@@ -8,6 +8,8 @@ import {promisify} from 'node:util';
 import zod from 'zod';
 
 const RETRY_MS = 20;
+/** For a place that is free and taken again, over and over, while it looks */
+const MAX_ROUNDS = 10;
 /** Counted and not timed, or a pause of the computer would be a long wait */
 const MAX_ATTEMPTS = 1500;
 /** Before, a place was a folder: it does not say whose it is */
@@ -72,8 +74,29 @@ async function isOver({pid, start}: Owner): Promise<boolean> {
 	return start !== '' && current !== '' && start !== current;
 }
 
-const read = async (place: string): Promise<string | undefined> =>
-	fs.readlink(place).catch(() => undefined);
+const getCode = (error: unknown): string | undefined =>
+	(error as NodeJS.ErrnoException).code;
+
+/** @throws if the disk does not answer: it is not the same as a free place */
+async function read(place: string): Promise<string | undefined> {
+	try {
+		return await fs.readlink(place);
+	} catch (error) {
+		// There is nothing, or it is not a link
+		if (['ENOENT', 'EINVAL'].includes(getCode(error) ?? '')) return undefined;
+		throw error;
+	}
+}
+
+/** The places that could not be left, for when the disk is back */
+const leftover = new Set<Leave>();
+
+async function leaveLater(leave: Leave): Promise<void> {
+	leftover.delete(leave);
+	await leave().catch(() => {
+		leftover.add(leave);
+	});
+}
 
 /**
  * Takes a place that only one program at a time can have, and that is free again
@@ -97,16 +120,19 @@ export async function takePlace(
 	};
 	const mine = JSON.stringify(owner);
 	/* eslint-disable no-await-in-loop -- until it is known who has it */
-	do {
+	await Promise.all([...leftover].map(async leave => leaveLater(leave)));
+	for (let round = 0; round < MAX_ROUNDS; round++) {
 		try {
 			await fs.symlink(mine, place);
 			return async () => {
 				if ((await read(place)) === mine) await fs.unlink(place);
 			};
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+			if (getCode(error) !== 'EEXIST') throw error;
 		}
-	} while (await clear(place, alive));
+
+		if (!(await clear(place, alive))) return undefined;
+	}
 	/* eslint-enable no-await-in-loop */
 
 	return undefined;
@@ -134,7 +160,8 @@ async function clear(place: string, alive: Set<string>): Promise<boolean> {
 	try {
 		if ((await read(place)) === text) await fs.unlink(place);
 	} finally {
-		await leave();
+		// The place that counts is free anyway
+		await leaveLater(leave);
 	}
 
 	return true;
@@ -149,15 +176,18 @@ function parseOwner(text: string): Owner | undefined {
 }
 
 async function clearOldFolder(place: string): Promise<boolean> {
-	const stats = await fs.lstat(place).catch(() => undefined);
-	// It was left in the meantime
-	if (!stats) return true;
-	if (!stats.isDirectory()) return stats.isSymbolicLink();
-	if (Date.now() - stats.mtimeMs < OLD_FOLDER_MS) return false;
-	return fs.rmdir(place).then(
-		() => true,
-		() => false,
-	);
+	try {
+		const stats = await fs.lstat(place);
+		if (!stats.isDirectory()) return stats.isSymbolicLink();
+		if (Date.now() - stats.mtimeMs < OLD_FOLDER_MS) return false;
+		await fs.rmdir(place);
+		return true;
+	} catch (error) {
+		// It was left in the meantime
+		if (getCode(error) === 'ENOENT') return true;
+		if (['ENOTEMPTY', 'EEXIST'].includes(getCode(error) ?? '')) return false;
+		throw error;
+	}
 }
 
 /**
@@ -178,8 +208,8 @@ export async function withLock<T>(
 			try {
 				return await work();
 			} finally {
-				// What was done is done: it is free once this program is over
-				await leave().catch(() => undefined);
+				// What was done is done
+				await leaveLater(leave);
 			}
 		}
 

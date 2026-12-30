@@ -145,3 +145,126 @@ test('who waits for too long is told, and takes nothing', async t => {
 	await t.throwsAsync(work, {message: /another window .*close it/i});
 	t.regex(await fs.readlink(`${filePath}.lock`), /pid/);
 });
+
+/** The disk does not answer for some files */
+function breakDisk(
+	t: ExecutionContext,
+	name: 'readlink' | 'unlink' | 'rmdir',
+	isBroken: (place: string, count: number) => boolean,
+) {
+	const original = fs[name] as (place: string) => Promise<unknown>;
+	let count = 0;
+	const broken = async (place: string) => {
+		if (!isBroken(place, count + 1)) return original(place);
+		count++;
+		throw Object.assign(new Error('Made up'), {code: 'EIO'});
+	};
+
+	Object.assign(fs, {[name]: broken});
+	t.teardown(() => {
+		Object.assign(fs, {[name]: original});
+	});
+	return () => count;
+}
+
+test('a window that takes its place twice leaves it once', async t => {
+	const filePath = path.join(dataDir, 'twice');
+	const window = new WindowLock(filePath);
+	await Promise.all([window.take(), window.take()]);
+	await window.leave();
+	await t.throwsAsync(fs.lstat(filePath), {code: 'ENOENT'});
+
+	// Also if it leaves before it is there, or takes it again at once
+	const taking = window.take();
+	await window.leave();
+	await taking;
+	await t.throwsAsync(fs.lstat(filePath), {code: 'ENOENT'});
+	await window.take();
+	await Promise.all([window.leave(), window.take()]);
+	t.regex(await fs.readlink(filePath), /pid/);
+	await window.leave();
+	await t.throwsAsync(fs.lstat(filePath), {code: 'ENOENT'});
+
+	// Two together that find someone else: both are told, and it can try again
+	await startHolder(t, 'window', filePath);
+	const results = await Promise.allSettled([window.take(), window.take()]);
+	t.deepEqual(
+		results.map(({status}) => status),
+		['rejected', 'rejected'],
+	);
+	await t.throwsAsync(window.take(), {name: 'OtherWindowError'});
+	await window.leave();
+	t.regex(await fs.readlink(filePath), /pid/);
+});
+
+test('a disk that does not answer is told, and not asked over and over', async t => {
+	const filePath = path.join(dataDir, 'broken');
+	const lock = `${filePath}.lock`;
+	await fs.mkdir(dataDir, {recursive: true});
+	await fs.symlink('of someone', lock);
+	const getCount = breakDisk(
+		t,
+		'readlink',
+		(place, count) => place === lock && count <= 20,
+	);
+	await t.throwsAsync(
+		withLock(filePath, async () => undefined, {attempts: 1}),
+		{code: 'EIO'},
+	);
+	t.is(getCount(), 1);
+	await t.throwsAsync(new WindowLock(lock).take(), {code: 'EIO'});
+	await fs.unlink(lock);
+
+	// Nor is a folder left by an older version taken for another window
+	await fs.mkdir(lock);
+	await fs.utimes(lock, 1, 1);
+	breakDisk(t, 'rmdir', place => place === lock);
+	await t.throwsAsync(
+		withLock(filePath, async () => undefined, {attempts: 1}),
+		{code: 'EIO'},
+	);
+});
+
+test('a file that changes hands quickly is not a disk that is broken', async t => {
+	const filePath = path.join(dataDir, 'quick');
+	let count = 0;
+	await Promise.all(
+		Array.from({length: 40}, async () =>
+			withLock(filePath, async () => {
+				count++;
+			}),
+		),
+	);
+	t.is(count, 40);
+});
+
+test('a file that could not be left is left the next time', async t => {
+	const filePath = path.join(dataDir, 'stuck');
+	const lock = `${filePath}.lock`;
+	breakDisk(t, 'unlink', (place, count) => place === lock && count === 1);
+	t.is(await withLock(filePath, async () => 'done'), 'done');
+	t.regex(await fs.readlink(lock), /pid/);
+	t.is(await withLock(filePath, async () => 'again', {attempts: 1}), 'again');
+	await t.throwsAsync(fs.lstat(lock), {code: 'ENOENT'});
+});
+
+test('nothing is left of the place used to free another one', async t => {
+	const filePath = path.join(dataDir, 'support');
+	const lock = `${filePath}.lock`;
+	const {kill} = await startHolder(t, 'file', filePath);
+	await kill();
+	const getCount = breakDisk(
+		t,
+		'unlink',
+		(place, count) => place.startsWith(`${lock}.`) && count === 1,
+	);
+	// The place itself was freed: there is no reason to stop
+	t.is(await withLock(filePath, async () => 'done'), 'done');
+	t.is(getCount(), 1);
+	await withLock(filePath, async () => undefined);
+	const names = await fs.readdir(dataDir);
+	t.deepEqual(
+		names.filter(name => name.startsWith('support')),
+		[],
+	);
+});
