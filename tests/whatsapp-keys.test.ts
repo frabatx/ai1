@@ -58,6 +58,38 @@ test('who the user is, is not kept: only what WhatsApp needs to let them in', as
 	t.deepEqual(findSecrets({credentials: await tellName(again)}), []);
 });
 
+test('nor is who sent the chats when the computer was linked', async t => {
+	const first = await openEngine();
+	const {creds} = first.getSocket().options.auth;
+	const key = {
+		id: 'A',
+		remoteJid: own.id,
+		fromMe: true,
+		remoteJidUsername: secrets.username,
+		participantUsername: secrets.username,
+		pushName: secrets.name,
+	};
+	Object.assign(creds, {
+		processedHistoryMessages: [
+			{key, messageTimestamp: 1},
+			{key, messageTimestamp: 2},
+		],
+	});
+	first.getSocket().emit('creds.update', {});
+	await settle();
+	const {credentials = ''} = first.saved.at(-1)!;
+	t.deepEqual(findSecrets({credentials}), []);
+	// What it goes on with is as it was
+	t.is(creds.processedHistoryMessages[0]!.key.id, 'A');
+
+	// The library only looks at how many there are, to know if it is the first time
+	const again = await openEngine({
+		account: {...(await makeAccount()), credentials},
+	});
+	const {processedHistoryMessages} = again.getSocket().options.auth.creds;
+	t.is(processedHistoryMessages.length, 2);
+});
+
 test('before the phone says yes there is nobody yet', async t => {
 	const {getSocket, saved} = await openEngine({isNew: true, isOpen: false});
 	getSocket().emit('creds.update', {});

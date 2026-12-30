@@ -60,8 +60,15 @@ export class Keys {
 	/** @returns once they are on the disk */
 	public async saveCredentials(): Promise<void> {
 		// The name and the rest of the profile are not needed to get in
-		const {me, platform, ...rest} = this.state.creds;
-		const creds = {...rest, me: me && {id: me.id, lid: me.lid}};
+		const {me, platform, processedHistoryMessages, ...rest} = this.state.creds;
+		const creds = {
+			...rest,
+			me: me && {id: me.id, lid: me.lid},
+			// The library only looks at how many there are: each says who sent it
+			processedHistoryMessages: processedHistoryMessages.map(
+				({messageTimestamp}) => ({key: {}, messageTimestamp}),
+			),
+		};
 		await this.save({credentials: write(creds)});
 	}
 
