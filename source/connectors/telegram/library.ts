@@ -9,7 +9,7 @@ import {
 	watchMissed,
 	type MissedHandlers,
 } from './missed-updates.js';
-import {nodeParts} from './platform.js';
+import {findKnownServers, nodeParts} from './platform.js';
 import type {RequestGuard} from './request-guard.js';
 import type {AppCodes} from './session.js';
 
@@ -68,6 +68,12 @@ export function makeLibrary(
 				}),
 			],
 		},
+	});
+	// Telegram would be asked where its servers are, and again every hour
+	Object.assign(library.mt.network.config, {
+		findOptions: async (wanted: Parameters<typeof findKnownServers>[0]) =>
+			findKnownServers(wanted),
+		update: async () => undefined,
 	});
 	if (missed) watchMissed(library, missed);
 	return library;

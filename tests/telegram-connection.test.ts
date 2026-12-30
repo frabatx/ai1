@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'ava';
-import type {tl} from '@mtcute/core';
+import {MtTimeoutError, type tl} from '@mtcute/core';
 import {isConnectionProblem, isOffline} from '../source/utils/error-text.js';
 import {
 	aMoment,
@@ -23,16 +23,21 @@ import {
 	open,
 	openWith,
 	refuse,
+	session,
 	until,
 	users,
 } from './_telegram.js';
 
-const {getReconnectDelay} =
+const {getReconnectDelay, makeLibrary} =
 	await import('../source/connectors/telegram/library.js');
-const {findKnownServer} =
+const {findKnownServer, findKnownServers} =
 	await import('../source/connectors/telegram/platform.js');
 const {RequestGuard, RequestLimitError} =
 	await import('../source/connectors/telegram/request-guard.js');
+const {explain, NoAnswerError} =
+	await import('../source/connectors/telegram/errors.js');
+const {telegram} = await import('../source/connectors/telegram/settings.js');
+const {Hub} = await import('../source/chat/hub.js');
 const {getLogger} = await import('../source/utils/logger.js');
 const {dataDir} = await import('./_temporary-home.js');
 
@@ -226,9 +231,116 @@ test('only the servers of Telegram that are in the library', t => {
 	t.not(known.ipAddress, '203.0.113.7');
 	t.is(known.id, 2);
 	t.deepEqual(findKnownServer(known), known);
+	// Files can be in any of the five places
+	for (const dcId of [1, 2, 3, 4, 5]) {
+		t.true(findKnownServers({dcId}).length > 0);
+		t.true(findKnownServers({dcId, allowMedia: true}).length > 0);
+	}
+
+	t.deepEqual(findKnownServers({dcId: 99}), []);
 	t.throws(() =>
 		findKnownServer({id: 99, ipAddress: '203.0.113.7', port: 443}),
 	);
+});
+
+test('a slow network does not keep the other services waiting', async t => {
+	const server = new FakeServer();
+	server.hasNetwork = false;
+	const {client, events} = await open(t, server, 30);
+	t.is(client.getStatus(), 'disconnected');
+	const error = await t.throwsAsync(client.getThreads('main', {limit: 5}));
+	t.true(isOffline(error));
+	// Otherwise the screen would not ask for the list once it is there
+	server.goDown();
+	await aMoment();
+	t.is(client.getStatus(), 'disconnected');
+	// It goes on on its own
+	t.false(client.isLost());
+	server.goUp();
+	await until(() => client.getStatus() === 'connected');
+	t.deepEqual(events.at(-1)?.slice(0, 2), ['status', 'connected']);
+	server.goDown();
+	await until(() => client.getStatus() === 'connecting');
+});
+
+test('every request ends, also when the network lets nothing through', async t => {
+	// The library as it is: in the tests nothing can connect
+	const guard = new RequestGuard({
+		getBackgroundLimit: () => 0,
+		onLoginRequired: () => undefined,
+		answerTimeout: 200,
+	});
+	const library = makeLibrary(session, {guard, updates: false});
+	t.teardown(async () => library.destroy());
+	await library.importSession(session.key);
+	const requests = [
+		async () => library.call({_: 'users.getUsers', id: [{_: 'inputUserSelf'}]}),
+		// A file, that is in another place
+		async () =>
+			library.call(
+				{
+					_: 'upload.getFile',
+					location: {_: 'inputTakeoutFileLocation'},
+					offset: 0,
+					limit: 4096,
+				},
+				{dcId: 4, kind: 'download'},
+			),
+	];
+	const errors = await Promise.all(
+		requests.map(async request => t.throwsAsync(request)),
+	);
+	for (const error of errors) t.true(explain(error) instanceof NoAnswerError);
+	// The library asks for nothing on its own, such as where the servers are
+	t.is(guard.getUsage().total, 1);
+});
+
+test('a file can take long, as long as it goes on', async t => {
+	const guard = new RequestGuard({
+		getBackgroundLimit: () => 0,
+		onLoginRequired: () => undefined,
+		answerTimeout: 300,
+	});
+	const askForPiece = async (time: number) =>
+		guard.middleware(
+			{request: {_: 'upload.getFile'}} as Context,
+			async ({params}) =>
+				new Promise((resolve, reject) => {
+					setTimeout(resolve, time, 'piece');
+					params?.abortSignal?.addEventListener('abort', () => {
+						reject(params.abortSignal!.reason as Error);
+					});
+				}),
+		);
+	const slow = askForPiece(700);
+	for (let time = 0; time < 700; time += 50) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await askForPiece(50);
+	}
+
+	t.is(await slow, 'piece');
+	await t.throwsAsync(askForPiece(5000), {instanceOf: MtTimeoutError});
+});
+
+test('among other services each answer goes to its own chat', async t => {
+	const {client, server} = await openAlice(t);
+	const hub = new Hub([{info: telegram, connector: client}]);
+	const {threads} = await hub.getThreads('telegram:main', {limit: 5});
+	t.is(threads[0]?.id, `telegram:${alice}`);
+	server.answer('messages.sendReaction', () => ({
+		_: 'updates',
+		updates: [],
+		users: [],
+		chats: [],
+		date: 1,
+		seq: 0,
+	}));
+	const {id} = threads[0]!.lastMessage!;
+	t.is(id, `telegram:${alice}/10`);
+	await hub.sendReaction(threads[0]!.id, id, '👍');
+	const [asked] = server.getAsked('messages.sendReaction');
+	t.is(asked!['peer'].userId, ALICE);
+	t.is(asked!['msgId'], 10);
 });
 
 type Context = Parameters<InstanceType<typeof RequestGuard>['middleware']>[0];

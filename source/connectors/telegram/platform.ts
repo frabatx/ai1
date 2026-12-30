@@ -126,6 +126,26 @@ export function findKnownServer(wanted: BasicDcOption): BasicDcOption {
 	return server;
 }
 
+type ServerSearch = {
+	readonly dcId: number;
+	readonly allowMedia?: boolean;
+	readonly preferMedia?: boolean;
+};
+
+/** The servers of one of the places where Telegram is, the best first. */
+export const findKnownServers = ({
+	dcId,
+	allowMedia = false,
+	preferMedia = false,
+}: ServerSearch) =>
+	KNOWN_SERVERS.filter(({id, mediaOnly = false}) =>
+		mediaOnly ? id === dcId && allowMedia : id === dcId,
+	)
+		.sort((a, b) =>
+			preferMedia ? Number(b.mediaOnly ?? 0) - Number(a.mediaOnly ?? 0) : 0,
+		)
+		.map(server => ({_: 'dcOption' as const, ...server}));
+
 const transport: TelegramTransport = {
 	async connect(server, signal) {
 		const {ipAddress, port} = findKnownServer(server);
