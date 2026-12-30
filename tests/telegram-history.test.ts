@@ -143,6 +143,42 @@ test('a reply shows what it answers, also when it is older', async t => {
 	);
 });
 
+test('a chat opens also without what a reply answers', async t => {
+	const {client, server} = await openAlice(t);
+	server.answer('messages.getHistory', () =>
+		toPage(
+			50,
+			makeMessage(12, ALICE, {
+				replyTo: {_: 'messageReplyHeader', replyToMsgId: 3},
+			}),
+			makeMessage(11, ALICE),
+		),
+	);
+	server.answer('messages.getMessages', () =>
+		refuse(500, 'INTERNAL_SERVER_ERROR'),
+	);
+	const {messages, cursor} = await client.getMessages(alice, {limit: 2});
+	t.deepEqual(
+		messages.map(({id, repliedTo}) => [id, repliedTo?.text]),
+		[
+			[`${alice}/11`, undefined],
+			[`${alice}/12`, 'to a message that is not loaded'],
+		],
+	);
+	t.is(cursor, '11');
+
+	// The next time it can be found
+	server.answer('messages.getMessages', () => ({
+		_: 'messages.messages',
+		messages: [makeMessage(3, ALICE, {message: 'Shall we go?'})],
+		topics: [],
+		users,
+		chats,
+	}));
+	const again = await client.getMessages(alice, {limit: 2});
+	t.is(again.messages.at(-1)?.repliedTo?.text, 'Shall we go?');
+});
+
 test('one message, only if it is still in that chat', async t => {
 	const {client, server} = await openAlice(t);
 	server.answer('messages.getMessages', () => ({
