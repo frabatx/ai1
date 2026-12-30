@@ -48,7 +48,7 @@ import {
 import {searchChats, searchPeople} from './search.js';
 import {MAX_ALBUM, Sender} from './sender.js';
 import type {TelegramSession} from './session.js';
-import {getBackgroundLimit, telegram, telegramSettings} from './settings.js';
+import {getBackgroundLimit, telegramSettings} from './settings.js';
 
 /** How Telegram calls the kinds of chats that can be silenced all together */
 const chatGroups: ReadonlyArray<[ChatGroup, tl.TypeInputNotifyPeer]> = [
@@ -61,6 +61,7 @@ type Parts = {
 	readonly guard?: RequestGuard;
 	/** For the tests, that must not connect to anything */
 	readonly makeLibrary?: typeof makeLibrary;
+	readonly maxOpeningMs?: number;
 };
 
 /** The chats of a Telegram account. */
@@ -85,7 +86,7 @@ export class TelegramClient
 
 	constructor(
 		{key, ...codes}: TelegramSession,
-		{guard, makeLibrary: make = makeLibrary}: Parts = {},
+		{guard, makeLibrary: make = makeLibrary, maxOpeningMs}: Parts = {},
 	) {
 		super();
 		this.key = key;
@@ -121,15 +122,19 @@ export class TelegramClient
 			},
 		});
 		const memory = new Memory();
-		this.connection = new TelegramConnection(this.library, {
-			onStatus: (status, reason) => {
-				this.emit('status', status, reason);
+		this.connection = new TelegramConnection(
+			this.library,
+			{
+				onStatus: (status, reason) => {
+					this.emit('status', status, reason);
+				},
+				onUpdate: (update, peers) => {
+					this.live.handle(update, peers);
+				},
+				onStart: async () => this.start(),
 			},
-			onUpdate: (update, peers) => {
-				this.live.handle(update, peers);
-			},
-			onStart: async () => this.start(),
-		});
+			maxOpeningMs,
+		);
 		const {library, connection} = this;
 		this.access = {library, connection, memory};
 		this.lists = new ChatLists(this.access);
@@ -147,10 +152,6 @@ export class TelegramClient
 	/** Those the user made are known once there is a connection */
 	public get folders(): readonly Folder[] {
 		return this.lists.folders;
-	}
-
-	public getService() {
-		return telegram;
 	}
 
 	public getUsername(): string | undefined {

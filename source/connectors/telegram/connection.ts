@@ -5,8 +5,8 @@ import {getErrorText, isConnectionProblem} from '../../utils/error-text.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import {explain, loginAgainMessage, NotConnectedError} from './errors.js';
 
-/** Then the app opens anyway, and says that it is still connecting */
-const MAX_OPENING_MS = 15_000;
+/** The other services do not wait for this one longer: it goes on on its own */
+const MAX_OPENING_MS = 8000;
 const CHECK_EVERY_MS = 10_000;
 // The timer runs this late only if the computer was asleep
 const SLEEP_GAP_MS = 30_000;
@@ -30,17 +30,25 @@ export class TelegramConnection {
 	/** Whether something may have happened without being told */
 	private isBehind = false;
 	private isClosed = false;
+	/** Whether nobody waited for it: then what comes before has to be asked */
+	private isLate = false;
 	private lastProblem: unknown;
 	private timer: NodeJS.Timeout | undefined;
 	private lastCheck = Date.now();
 	private endOpening: (() => void) | undefined;
 	private readonly library: BaseTelegramClient;
 	private readonly handlers: ConnectionHandlers;
+	private readonly maxOpeningMs: number;
 	private readonly logger = createContextualLogger('TelegramConnection');
 
-	constructor(library: BaseTelegramClient, handlers: ConnectionHandlers) {
+	constructor(
+		library: BaseTelegramClient,
+		handlers: ConnectionHandlers,
+		maxOpeningMs = MAX_OPENING_MS,
+	) {
 		this.library = library;
 		this.handlers = handlers;
+		this.maxOpeningMs = maxOpeningMs;
 		library.onRawUpdate.add(({update, peers}) => {
 			handlers.onUpdate(update, peers);
 		});
@@ -52,12 +60,12 @@ export class TelegramConnection {
 		});
 	}
 
-	/** Opens it, waiting until it works or it is clear that it takes long. */
+	/** Opens it. With a slow network it goes on later. */
 	public async open(): Promise<void> {
 		const opening = new Promise<void>(resolve => {
 			this.endOpening = resolve;
 		});
-		const patience = setTimeout(() => this.endOpening?.(), MAX_OPENING_MS);
+		const patience = setTimeout(() => this.endOpening?.(), this.maxOpeningMs);
 		this.setStatus('connecting');
 		this.watchSleep();
 		this.library.connect().catch((error: unknown) => {
@@ -65,6 +73,10 @@ export class TelegramConnection {
 		});
 		await opening;
 		clearTimeout(patience);
+		if (this.status === 'connecting') {
+			this.isLate = true;
+			this.setStatus('disconnected', this.describeProblem());
+		}
 	}
 
 	/** Only for what does not try again on its own. */
@@ -195,7 +207,10 @@ export class TelegramConnection {
 	}
 
 	private setStatus(status: ConnectionStatus, reason?: string): void {
-		this.status = status;
-		this.handlers.onStatus(status, reason);
+		if (status === 'connected') this.isLate = false;
+		// Once it is there, the screen asks for what it missed only after this one
+		this.status =
+			this.isLate && status === 'connecting' ? 'disconnected' : status;
+		this.handlers.onStatus(this.status, reason);
 	}
 }
