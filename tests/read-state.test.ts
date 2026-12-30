@@ -695,6 +695,44 @@ test.serial(
 	},
 );
 
+test.serial(
+	'a live copy of what the list told does not fill the gap before it',
+	async t => {
+		const first = makeItem('first', 1);
+		const missed = makeItem('missed', 2);
+		const mine = makeItem('mine', 3, own);
+		const live = makeItem('live', 4);
+		const {inbox, read, load, openChat} = makeInbox(makeThread(first));
+		load([makeThread(mine, true)]);
+		inbox.receive(mine);
+		inbox.receive(live);
+		load([makeThread(live, true)]);
+		t.is(await read(first, mine, live), 'first');
+		t.true(inbox.readState.isBehind('a', () => true));
+		openChat(first);
+		t.is(await read(first, mine, live), undefined);
+		openChat(first, missed, mine, live);
+		t.false(inbox.readState.isBehind('a', () => true));
+		t.is(await read(first, missed, mine, live), 'live');
+	},
+);
+
+test.serial(
+	'a list that repeats live messages needs no extra page',
+	async t => {
+		const first = makeItem('first', 1);
+		const mine = makeItem('mine', 2, own);
+		const live = makeItem('live', 3);
+		const {inbox, read, load} = makeInbox(makeThread(first));
+		inbox.receive(mine);
+		load([makeThread(mine)]);
+		inbox.receive(live);
+		load([makeThread(live, true)]);
+		t.false(inbox.readState.isBehind('a', () => true));
+		t.is(await read(first, mine, live), 'live');
+	},
+);
+
 test.serial('what only the list tells is not waited for forever', t => {
 	const first = makeItem('first', 1);
 	const isHere = (id: string) => id === 'first';

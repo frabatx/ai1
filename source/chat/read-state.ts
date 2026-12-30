@@ -45,7 +45,7 @@ type Chat = {
 	latest?: Item;
 	/** When the list was asked for what is known of it */
 	listedAt: number;
-	/** The last thing in the list, if that was asked for after the page */
+	/** Something newer first learned from the list, until a page reaches it */
 	listed?: Item;
 	/**
 	 * The newest page with all that was there: when it was asked for, and its
@@ -174,8 +174,9 @@ export class ReadState {
 		return (
 			page.askedAt < this.getInterruptedAt(threadId) ||
 			[...unread.values()].some(news => isAfterPage(news, page)) ||
-			// Such as something written from the phone, or a page that lacks the last
-			[...unread.values(), ...(listed ? [listed] : [])].some(
+			// Its live copy says nothing of what came before it
+			(listed !== undefined && listed.time > page.end) ||
+			[...unread.values()].some(
 				({id, time, isHidden}) => !isHidden && time > page.end && !isHere(id),
 			)
 		);
@@ -374,7 +375,7 @@ export class ReadState {
 		);
 		const start = Math.min(...missing.map(({time}) => time));
 		// The list tells of something else, and there can be more before it
-		if (listed && listed.time > page.end && !ids.has(listed.id)) {
+		if (listed && listed.time > page.end) {
 			return ({time}) => time < start && time <= page.end;
 		}
 
@@ -473,7 +474,9 @@ export class ReadState {
 			this.noteTold(this.told, last.id);
 			chat.latest = getLatest(chat.latest, last);
 			const isInPage = chat.page !== undefined && askedAt < chat.page.askedAt;
-			chat.listed = isInPage || last.isHidden ? undefined : last;
+			if (!isInPage && !last.isHidden && !this.received.has(last.id)) {
+				chat.listed = getLatest(chat.listed, last);
+			}
 		}
 	}
 
