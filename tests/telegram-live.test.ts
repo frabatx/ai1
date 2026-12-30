@@ -159,6 +159,43 @@ test('who has read is told only for a single person', async t => {
 	t.is(several.seenAt, undefined);
 });
 
+test('of two messages in the same second only the first was read', async t => {
+	const same = {out: true, date: 1_760_000_600};
+	const {server, client, getEvents} = await openWith(
+		t,
+		[makeDialog(ALICE, 11, {readOutboxMaxId: 10}), makeDialog(GROUP, 9)],
+		[
+			makeMessage(11, ALICE, same),
+			makeMessage(10, ALICE, same),
+			makeMessage(9, GROUP, {out: true}),
+		],
+	);
+	const {seenId, seenAt} = await client.openPerson(alice);
+	t.is(seenId, `${alice}/10`);
+	t.deepEqual(seenAt, new Date(1_760_000_600_000));
+
+	server.push(
+		{
+			_: 'updateReadHistoryOutbox',
+			peer: toPeer(GROUP),
+			maxId: 9,
+			...server.count(),
+		},
+		{
+			_: 'updateReadHistoryOutbox',
+			peer: toPeer(ALICE),
+			maxId: 11,
+			...server.count(),
+		},
+	);
+	await until(() => getEvents('seen').length === 1);
+	const later = await client.openPerson(alice);
+	t.is(later.seenId, `${alice}/11`);
+	// In a group nobody can tell who
+	const several = await client.openPerson(group);
+	t.is(several.seenId, undefined);
+});
+
 test('a message taken back is no longer to read', async t => {
 	const {server, getEvents} = await openChats(t);
 	const getLatest = (id: string) =>

@@ -208,6 +208,7 @@ export class Chats {
 		const contact = people.get(id);
 		const chat = this.chats.get(id);
 		const isAlone = contact && ['person', 'bot'].includes(contact.kind);
+		const seen = isAlone ? this.getSeen(chat) : undefined;
 		return {
 			id,
 			title: contact?.kind === 'self' ? 'Saved Messages' : people.getName(id),
@@ -220,7 +221,8 @@ export class Chats {
 			isPinned: chat?.isPinned,
 			isReadOnly: contact?.isReadOnly,
 			isGroup: contact?.kind === 'group' || contact?.kind === 'channel',
-			seenAt: isAlone ? this.getSeenAt(chat) : undefined,
+			seenAt: seen?.timestamp,
+			seenId: seen?.id,
 		};
 	}
 
@@ -241,9 +243,9 @@ export class Chats {
 	}
 
 	/** In a group nobody can tell who has read: only for a single person */
-	private getSeenAt(chat: Chat | undefined): Date | undefined {
+	private getSeen(chat: Chat | undefined): Message | undefined {
 		if (!chat?.readByOthers) return undefined;
-		return this.options.getLatest(chat.id, chat.readByOthers)?.timestamp;
+		return this.options.getLatest(chat.id, chat.readByOthers);
 	}
 }
 

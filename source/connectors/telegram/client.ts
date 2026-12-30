@@ -264,12 +264,11 @@ export class TelegramClient
 		options: PageOptions & {readonly cursor?: string},
 	): Promise<MessagePage> {
 		return this.attempt('load the messages', async () => {
-			const getSeenAt = () =>
-				this.lists.toThread(threadId).seenAt?.getTime() ?? 0;
-			const seenBefore = getSeenAt();
+			const getSeenId = () => this.lists.toThread(threadId).seenId;
+			const seenBefore = getSeenId();
 			const page = await loadHistory(this.access, threadId, options);
 			// Until when the other has read is known only with the message in hand
-			if (getSeenAt() !== seenBefore) this.live.tellThread(threadId);
+			if (getSeenId() !== seenBefore) this.live.tellThread(threadId);
 			return page;
 		});
 	}
