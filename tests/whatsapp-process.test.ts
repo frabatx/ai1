@@ -8,12 +8,15 @@ import net, {type AddressInfo} from 'node:net';
 import path from 'node:path';
 import test from 'ava';
 import * as esbuild from 'esbuild';
+import type {Message} from '../source/chat/types.js';
 import {dataDir} from './_temporary-home.js';
 import {skipWaits} from './_whatsapp.js';
 import {FakeProcess, makeStarter, until} from './_whatsapp-process.js';
 
 const {startProcess, WorkerProcess} =
 	await import('../source/connectors/whatsapp/worker-process.js');
+const {parseLiveEvent} =
+	await import('../source/connectors/whatsapp/protocol.js');
 type Options = ConstructorParameters<typeof WorkerProcess>[0];
 
 const WORKER = 'connectors/whatsapp/worker';
@@ -263,6 +266,42 @@ test('an answer that is not as expected is an error, and texts are cleaned', asy
 		worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'}),
 		{message: 'It may have been sent'},
 	);
+});
+
+test('nothing that could draw on the screen comes through', t => {
+	const base = {
+		id: 'a@lid/A',
+		timestamp: new Date(),
+		userId: 'a@lid',
+		username: 'Anna',
+		isOutgoing: false,
+		threadId: 'a@lid',
+	};
+	const text = {...base, itemType: 'text', text: 'Hi'};
+	const parse = (value: unknown) =>
+		parseLiveEvent('message', value)?.value as Message | undefined;
+	const answering = (itemType: string) =>
+		parse({
+			...text,
+			repliedTo: {id: 'a@lid/B', userId: 'a@lid', username: 'Anna', itemType},
+		});
+	const linking = (url: string) =>
+		parse({...base, itemType: 'link', link: {url, text: 'Look'}});
+
+	t.truthy(answering('voice'));
+	t.truthy(linking('https://example.com/a?b=%07#c'));
+	// Written as they are, not to have them in this file
+	for (const code of [0x07, 0x1b, 0x0a, 0x9b, 0x20_2e]) {
+		const character = String.fromCodePoint(code);
+		t.is(answering(`text${character}`), undefined);
+		const linked = linking(`https://example.com/${character}a`);
+		// A new line is taken away, as browsers do
+		const url = linked?.itemType === 'link' ? linked.link.url : undefined;
+		t.is(url, character === '\n' ? 'https://example.com/a' : undefined);
+	}
+
+	t.is(answering('anything'), undefined);
+	t.is(linking('https://example.com/a b'), undefined);
 });
 
 test('a process that says something else is stopped at once', async t => {

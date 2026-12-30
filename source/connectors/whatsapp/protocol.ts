@@ -49,9 +49,11 @@ export type EndCode = (typeof endCodes)[number];
 /** The longest things that can come: the process makes them shorter */
 export const limits = {id: 300, text: 100_000, name: 500, emoji: 50};
 
-/** What an id can have: nothing to draw with, and nothing to hide */
+/** Nothing to draw with, and nothing to hide */
+const isPlain = (value: string): boolean => /^[\u0021-\u007E]+$/.test(value);
+
 export const isSafeId = (value: string): boolean =>
-	value.length <= limits.id && /^[\u0021-\u007E]+$/.test(value);
+	value.length <= limits.id && isPlain(value);
 
 const id = zod.string().refine(value => isSafeId(value));
 const text = zod
@@ -81,6 +83,15 @@ const emoji = zod
 	.max(limits.emoji)
 	.transform(value => sanitizeText(value));
 const reaction = zod.object({emoji, senderId: id});
+const itemTypes = [
+	'text',
+	'media',
+	'file',
+	'link',
+	'placeholder',
+	'view_once',
+	'voice',
+] as const satisfies ReadonlyArray<Message['itemType']>;
 const base = {
 	id,
 	timestamp: zod.date(),
@@ -96,11 +107,18 @@ const base = {
 			userId: id,
 			username: name,
 			text: text.optional(),
-			itemType: zod.string().max(50),
+			// It is written as it is
+			itemType: zod.enum(itemTypes),
 		})
 		.optional(),
 	isEdited: zod.boolean().optional(),
 };
+
+// The rest is written with numbers, as when it is copied from a browser
+const address = zod
+	.url({protocol: /^https?$/})
+	.max(10_000)
+	.refine(value => isPlain(value));
 
 // Only the kinds WhatsApp has: a post, for example, would open other ways
 const message = zod.discriminatedUnion('itemType', [
@@ -122,7 +140,7 @@ const message = zod.discriminatedUnion('itemType', [
 	zod.object({
 		...base,
 		itemType: zod.literal('link'),
-		link: zod.object({url: zod.url({protocol: /^https?$/}).max(10_000), text}),
+		link: zod.object({url: address, text}),
 	}),
 	zod.object({
 		...base,
