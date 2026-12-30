@@ -257,20 +257,28 @@ export class Engine implements WorkerMethods {
 	}
 
 	public async markAsSeen(threadId: string, messageId: string): Promise<void> {
-		const chat = this.getChat(threadId);
-		const message = this.getStored(chat, messageId);
-		const unread = this.store.getUnread(chat, message);
-		if (unread.length > 0) {
+		const message = this.getStored(this.getChat(threadId), messageId);
+		const told = new Set<string>();
+		for (;;) {
+			// Again each time: others can have come, and the chat can be another one
+			const chat = this.getChat(threadId);
+			const unread = this.store
+				.getUnread(chat, message)
+				.filter(({id}) => !told.has(id ?? ''));
+			if (unread.length === 0) break;
 			this.checkConnection();
+			// eslint-disable-next-line no-await-in-loop -- until there are no others
 			await this.socket.readMessages(this.toReceiptKeys(chat, unread));
+			for (const {id} of unread) told.add(id ?? '');
 		}
 
 		// At once: the others know it, also if what comes next goes wrong
+		const chat = this.getChat(threadId);
 		this.store.setRead(chat, message);
 		if (!chat.isMarkedUnread) return;
 		this.checkConnection();
 		await this.markRead(chat, true, message.raw.key, message.time);
-		this.store.setMarkedUnread(chat, false);
+		this.store.setMarkedUnread(this.getChat(threadId), false);
 	}
 
 	public async markAsUnread(threadId: string): Promise<void> {
@@ -278,7 +286,7 @@ export class Engine implements WorkerMethods {
 		this.checkConnection();
 		const {last} = chat;
 		if (last) await this.markRead(chat, false, last, last.time);
-		this.store.setMarkedUnread(chat, true);
+		this.store.setMarkedUnread(this.getChat(threadId), true);
 	}
 
 	public async getMessages(
@@ -320,7 +328,7 @@ export class Engine implements WorkerMethods {
 		try {
 			// For WhatsApp it is the same for what is seen once and for a voice
 			await this.socket.sendReceipts(
-				this.toReceiptKeys(chat, [stored]),
+				this.toReceiptKeys(chat, [stored.raw.key]),
 				'played',
 			);
 			// The chat can be another one, and what is in memory too
@@ -491,9 +499,9 @@ export class Engine implements WorkerMethods {
 	/** The receipts go where each message came from, if it is still theirs. */
 	private toReceiptKeys(
 		chat: Chat,
-		messages: readonly StoredMessage[],
+		keys: readonly WAMessageKey[],
 	): WAMessageKey[] {
-		return messages.map(({raw: {key}}) =>
+		return keys.map(key =>
 			this.store.isStillOf(chat, key.remoteJid)
 				? key
 				: {...key, remoteJid: this.getRecipient(chat)},

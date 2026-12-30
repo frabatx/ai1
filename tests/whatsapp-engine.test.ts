@@ -515,8 +515,8 @@ test('the first time: the code, the yes of the phone, then its chats', async t =
 		Record<string, unknown>
 	>;
 	t.like(chats[0], {id: anna, last: {id: 'B'}});
-	// One, after the one that was already read
-	t.deepEqual(chats[0]!['unread'], [1, (start + 2) * 1000 - 1]);
+	// Only the one that was not already read
+	t.deepEqual(chats[0]!['missed'], [{id: 'B', time: (start + 2) * 1000}]);
 	t.false(JSON.stringify(chats).includes('Not kept'));
 	t.true(socket.calls.includes('destroy'));
 });

@@ -51,7 +51,7 @@ Each message changes the keys that open the next ones, so an old copy of them is
 
 WhatsApp doesn't keep them on its servers: they are on the phone. The new ones come here too, while the old ones have to be asked to the phone.
 
-No message is ever on this computer's disk. In the encrypted file, next to the keys, there are only the chats: their ids (which can be phone numbers, also former ones), the id and time of the last message, how many are to read, and how long messages last. No texts, no names. Who a chat is with is saved as soon as it is known; the rest can wait 2 seconds.
+No message is ever on this computer's disk. In the encrypted file, next to the keys, there are only the chats: their ids (which can be phone numbers, also former ones), the id and time of the last message, the ids of those to read (the latest 100 of each chat, and how many there are before them), and how long messages last. No texts, no names. Who a chat is with is saved as soon as it is known; the rest can wait 2 seconds.
 
 So when the app opens:
 
@@ -81,7 +81,7 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 
 ## What the others see
 
-- Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`, and only until the message that was really seen. Writing in a chat doesn't tell that you have read it. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
+- Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`, and only until the message that was really seen. What is to read is known by its id (`Chat.missed`), also when it is no longer in memory or the app was closed: each is told once, and seeing one never reads another. Of the ones beyond the latest 100, only those that came back from the phone are told. Writing in a chat doesn't tell that you have read it. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
 - The app never says that you are online or writing. The library did say it when your profile name changed: `patches/` fixes that.
 - While the app is open a signal without contents goes to WhatsApp every 30 seconds, as from WhatsApp Web, to keep the connection open. It is the only thing that leaves when nothing happens.
 - They can't tell that you wrote from here, but your phone lists AI1 among the linked devices.

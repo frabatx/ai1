@@ -23,9 +23,10 @@ import {
 	type EngineOptions,
 } from '../source/connectors/whatsapp/worker/engine.js';
 import {Keys} from '../source/connectors/whatsapp/worker/keys.js';
-import type {
-	Socket,
-	SocketOptions,
+import {
+	socketConfig,
+	type Socket,
+	type SocketOptions,
 } from '../source/connectors/whatsapp/worker/library.js';
 
 // Nobody has these numbers: they are of the ones kept for films
@@ -186,9 +187,16 @@ export class FakeSocket {
 		this.receipts.push({keys, type});
 	}
 
-	public async chatModify(change: unknown, jid: string): Promise<void> {
+	public async chatModify(
+		change: {readonly markRead?: boolean},
+		jid: string,
+	): Promise<void> {
 		this.calls.push('chatModify');
 		this.changes.push({change, jid});
+		// The library tells its own changes too, unless it is asked not to
+		if (!socketConfig.emitOwnEvents) return;
+		const unreadCount = change.markRead ? 0 : -1;
+		this.emit('chats.update', [{id: jid, unreadCount}]);
 	}
 
 	public async updateMediaMessage(message: WAMessage): Promise<WAMessage> {

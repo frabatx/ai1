@@ -398,7 +398,15 @@ test('on the disk: which chats and until when, never names or texts', async t =>
 	>;
 	t.deepEqual(
 		Object.keys(chats[0]!).sort(),
-		['address', 'id', 'jids', 'last', 'unread'].sort(),
+		['address', 'id', 'jids', 'last', 'missed'].sort(),
+	);
+	// Of what is to read, only how to name it to WhatsApp
+	t.deepEqual(
+		chats.map(({missed}) => missed),
+		[
+			[{id: 'B', participant: bruno, time: (start + 2) * 1000}],
+			[{id: 'A', time: (start + 1) * 1000}],
+		],
 	);
 });
 

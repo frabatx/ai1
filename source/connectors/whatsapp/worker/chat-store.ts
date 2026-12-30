@@ -51,6 +51,17 @@ const lastMessage = anchor.extend({
 	isGone: zod.boolean().optional(),
 });
 
+/** Something others sent that is still to read, and is not in memory */
+const missedMessage = anchor.omit({fromMe: true}).extend({
+	/** How WhatsApp called the chat, if not as its last message */
+	remoteJid: zod.string().optional(),
+	expiresAt: zod.number().optional(),
+});
+type Missed = zod.infer<typeof missedMessage> & {
+	/** Its place among the others, as in `StoredMessage` */
+	readonly order: number;
+};
+
 /**
  * What is kept of a chat when the app closes: which one, and until when. No
  * names and no texts: those come again from WhatsApp and from the phone.
@@ -67,7 +78,9 @@ const savedChats = zod.array(
 		address: zod.string(),
 		/** Missing if it was only opened: nothing was ever written there */
 		last: lastMessage.optional(),
-		/** How many are to read, and after when */
+		/** Which ones are to read, from the oldest */
+		missed: zod.array(missedMessage).optional(),
+		/** How many more there are before them, and after when */
 		unread: zod.tuple([zod.number(), zod.number()]).optional(),
 		isMarkedUnread: zod.boolean().optional(),
 		/** For how many seconds messages stay, and since when */
@@ -98,7 +111,10 @@ export type StoredMessage = {
 	isOpened: boolean;
 };
 
-/** What is to read among what is not in memory, which comes before the rest */
+/**
+ * What is to read and is known only by how many there are: it comes before all
+ * the messages that are known
+ */
 type Unread = {
 	/** How many at most: it can be known that there are, and not which */
 	readonly count: number;
@@ -113,6 +129,8 @@ export type Chat = {
 	address: string;
 	messages: StoredMessage[];
 	last?: zod.infer<typeof lastMessage>;
+	/** What is to read and is not in memory, by id */
+	missed: Map<string, Missed>;
 	unread: Unread;
 	isMarkedUnread: boolean;
 	mutedUntil: number;
@@ -186,6 +204,8 @@ const MAX_MESSAGES = 5000;
 const MESSAGES_LEFT = 4000;
 /** How many are left in a chat, and in the end only what the list shows */
 const LEFT_IN_CHAT = [50, 1];
+/** In each chat, to tell who wrote them: beyond that it is known how many */
+const MAX_MISSED = 100;
 const nothingUnread: Unread = {count: 0, after: 0};
 
 const toMs = (seconds: unknown): number =>
@@ -207,13 +227,29 @@ const addUnread = (...all: readonly Unread[]): Unread => {
 			};
 };
 
-/** What is to read of some messages, for when they will not be in memory */
-const toUnread = (messages: readonly StoredMessage[]): Unread =>
-	addUnread(
-		...messages
-			.filter(({isRead}) => !isRead)
-			.map(({time}) => ({count: 1, after: time - 1})),
-	);
+/** Those to read, as they are known once they are not in memory */
+const getMissed = (messages: readonly StoredMessage[]): Missed[] =>
+	messages
+		.filter(({isRead}) => !isRead)
+		.map(({raw, id, time, order, expiresAt}) => ({
+			id,
+			participant: raw.key.participant ?? undefined,
+			remoteJid: raw.key.remoteJid ?? undefined,
+			time,
+			order,
+			expiresAt,
+		}));
+
+/** From the oldest: only the latest ones are kept by id. */
+function splitMissed(all: readonly Missed[]): [Missed[], Unread] {
+	const sorted = [...all].sort((a, b) => a.order - b.order);
+	const [oldest] = sorted;
+	const count = Math.max(sorted.length - MAX_MISSED, 0);
+	return [
+		sorted.slice(count),
+		oldest && count > 0 ? {count, after: oldest.time - 1} : nothingUnread,
+	];
+}
 
 /** The id of a message has that of its chat before: together they have to fit */
 const isShortId = (id: string): boolean =>
@@ -273,7 +309,8 @@ export class ChatStore {
 	public restore(text: string): void {
 		for (const saved of savedChats.parse(JSON.parse(text || '[]'))) {
 			const {formerIds, jids, formerPhone, ...chatOnly} = saved;
-			const {id, isMarkedUnread = false, unread, ...rest} = chatOnly;
+			const {id, isMarkedUnread = false, ...others} = chatOnly;
+			const {unread, missed = [], ...rest} = others;
 			const [count, after] = unread ?? [0, 0];
 			if (!isGroupJid(id)) {
 				this.people.restore({id, formerIds, jids, formerPhone});
@@ -285,9 +322,16 @@ export class ChatStore {
 				unread: {count, after},
 				isMarkedUnread,
 			};
+			// From the latest: what comes from now on is after them
+			for (const one of missed.toReversed()) {
+				const {remoteJid = chat.address, time} = one;
+				const order = this.getOrder(time, true);
+				chat.missed.set(one.id, {...one, remoteJid, order});
+			}
+
 			this.chats.set(id, chat);
 			// While the app was closed
-			if (Number(chat.last?.expiresAt) <= Date.now()) this.loseLast(chat);
+			this.dropExpired(chat);
 		}
 	}
 
@@ -300,7 +344,11 @@ export class ChatStore {
 			const {id, address, last, timer} = chat;
 			// Of those never written to, only the ones the screen can have
 			if (!last && chat.usedAt === 0) continue;
-			const {count, after} = this.getAllUnread(chat);
+			const [missed, before] = splitMissed([
+				...chat.missed.values(),
+				...getMissed(chat.messages),
+			]);
+			const {count, after} = addUnread(chat.unread, before);
 			const {formerIds, jids, formerPhone} = this.people.getKnown(id);
 			saved.push({
 				id,
@@ -309,6 +357,13 @@ export class ChatStore {
 				formerPhone,
 				address,
 				last,
+				missed:
+					missed.length > 0
+						? missed.map(({order, remoteJid, ...one}) => ({
+								...one,
+								remoteJid: remoteJid === address ? undefined : remoteJid,
+							}))
+						: undefined,
 				unread: count > 0 ? [count, after] : undefined,
 				isMarkedUnread: chat.isMarkedUnread || undefined,
 				timer: timer && [...timer],
@@ -618,7 +673,7 @@ export class ChatStore {
 			const chat = this.findChatOf(key);
 			const stored = chat && this.findMessage(chat, key.id ?? '');
 			if (chat && stored) this.remove(chat, [stored]);
-			else if (chat && this.isLast(chat, key)) this.loseLast(chat);
+			else if (chat) this.loseMissing(chat, key);
 		}
 	}
 
@@ -626,8 +681,10 @@ export class ChatStore {
 	public empty(jid: string): void {
 		const chat = this.findByJid(jid);
 		if (!chat) return;
+		chat.missed.clear();
 		chat.unread = nothingUnread;
 		this.remove(chat, chat.messages);
+		this.loseLast(chat);
 	}
 
 	/** What the phone changed of a chat: pinned, muted, archived or read. */
@@ -766,6 +823,9 @@ export class ChatStore {
 			chat.address = other.address;
 		}
 
+		chat.missed = new Map(
+			[...chat.missed, ...other.missed].filter(([id]) => !messages.has(id)),
+		);
 		chat.unread = addUnread(chat.unread, other.unread);
 		chat.isMarkedUnread ||= other.isMarkedUnread;
 		chat.timer ??= other.timer;
@@ -786,37 +846,47 @@ export class ChatStore {
 
 	// What the user does
 
-	/** Those that were not read yet, until one of them. */
-	public getUnread(chat: Chat, until: StoredMessage): StoredMessage[] {
-		return chat.messages.filter(
+	/** Those that were not read yet until one of them, as WhatsApp calls them. */
+	public getUnread(chat: Chat, until: StoredMessage): WAMessageKey[] {
+		const missed = [...chat.missed.values()]
+			.filter(({order}) => order <= until.order)
+			.sort((a, b) => a.order - b.order)
+			.map(({id, remoteJid, participant}) => ({
+				id,
+				remoteJid,
+				participant,
+				fromMe: false,
+			}));
+		const here = chat.messages.filter(
 			({isRead, order}) => !isRead && order <= until.order,
 		);
+		return [...missed, ...here.map(({raw}) => raw.key)];
 	}
 
 	/** @param until - the last one that was seen, or none for all of them */
-	public setRead(chat: Chat, until?: StoredMessage): void {
+	public setRead(chat: Chat, until?: Pick<StoredMessage, 'order'>): void {
 		if (!this.isUnread(chat)) return;
+		const isBefore = ({order}: Pick<StoredMessage, 'order'>) =>
+			!until || order <= until.order;
 		for (const stored of chat.messages) {
-			if (!until || stored.order <= until.order) stored.isRead = true;
+			if (isBefore(stored)) stored.isRead = true;
 		}
 
-		const {last, unread} = chat;
-		if (until && last && this.isMissing(chat)) {
-			// That one is after what was seen, also if in the same second
-			const after = Math.min(until.time, last.time - 1);
-			chat.unread = {...unread, after: Math.max(unread.after, after)};
-		} else {
-			chat.unread = nothingUnread;
+		for (const missed of chat.missed.values()) {
+			if (isBefore(missed)) chat.missed.delete(missed.id);
 		}
 
+		chat.unread = nothingUnread;
 		this.change(chat);
 	}
 
 	/** The phone has nothing older than what was asked for. */
 	public setWhole(chat: Chat): void {
 		chat.isWhole = true;
-		if (chat.unread.count === 0 || this.isMissing(chat)) return;
+		if (this.isMissing(chat)) return;
+		if (chat.unread.count === 0 && chat.missed.size === 0) return;
 		// Then what was still to read is no longer there
+		chat.missed.clear();
 		chat.unread = nothingUnread;
 		this.change(chat);
 	}
@@ -875,7 +945,12 @@ export class ChatStore {
 		const dropped = chat.messages.slice(0, -left);
 		if (dropped.length === 0) return 0;
 		chat.messages = chat.messages.slice(-left);
-		chat.unread = addUnread(chat.unread, toUnread(dropped));
+		const [missed, before] = splitMissed([
+			...chat.missed.values(),
+			...getMissed(dropped),
+		]);
+		chat.missed = new Map(missed.map(one => [one.id, one]));
+		chat.unread = addUnread(chat.unread, before);
 		// The phone has them, and is asked again
 		chat.isWhole = false;
 		chat.reached = undefined;
@@ -887,12 +962,12 @@ export class ChatStore {
 		return chat.isArchived && !(this.unarchives && this.isUnread(chat));
 	}
 
-	private getAllUnread(chat: Chat): Unread {
-		return addUnread(chat.unread, toUnread(chat.messages));
-	}
-
-	private isUnread(chat: Chat): boolean {
-		return this.getAllUnread(chat).count > 0;
+	private isUnread({messages, missed, unread}: Chat): boolean {
+		return (
+			unread.count > 0 ||
+			missed.size > 0 ||
+			messages.some(({isRead}) => !isRead)
+		);
 	}
 
 	private isToRead({
@@ -903,44 +978,66 @@ export class ChatStore {
 	}
 
 	/** On the phone, or on another computer. */
-	private setReadElsewhere(chat: Chat, until?: StoredMessage): void {
+	private setReadElsewhere(
+		chat: Chat,
+		until?: Pick<StoredMessage, 'order'>,
+	): void {
 		this.setRead(chat, until);
 		if (this.isUnread(chat) || !chat.isMarkedUnread) return;
 		chat.isMarkedUnread = false;
 		this.change(chat);
 	}
 
-	/** Something is told of a message that is not here: the last one is known. */
+	/**
+	 * Something is told of a message that is not here: if it is to read, or the
+	 * last one, it is known.
+	 */
 	private updateMissing(
 		chat: Chat,
 		key: WAMessageKey,
 		{isRemoved = false, isRead = false},
 	): void {
-		if (!this.isLast(chat, key)) return;
-		if (isRead) this.setReadElsewhere(chat);
-		if (!isRemoved) return;
-		const senderId = this.getSender(chat, chat.last!);
-		if (this.canRemove(chat, {senderId}, key)) this.loseLast(chat);
+		const missed = key.fromMe ? undefined : chat.missed.get(key.id ?? '');
+		const last = this.isLast(chat, key) ? chat.last : undefined;
+		if (isRead && (missed ?? last)) this.setReadElsewhere(chat, missed);
+		const known = missed ?? last;
+		if (!isRemoved || !known) return;
+		const senderId = this.getSender(chat, known);
+		if (this.canRemove(chat, {senderId}, key)) this.loseMissing(chat, key);
 	}
 
 	private isLast({last}: Chat, {id, fromMe}: WAMessageKey): boolean {
 		return last?.id === id && last?.fromMe === (fromMe === true);
 	}
 
+	/** A message that is not here is gone. */
+	private loseMissing(chat: Chat, key: WAMessageKey): void {
+		const wasToRead = !key.fromMe && chat.missed.delete(key.id ?? '');
+		if (this.isLast(chat, key)) this.loseLast(chat);
+		else if (wasToRead) this.change(chat);
+	}
+
 	/** The last message is gone, and it never came here. */
 	private loseLast(chat: Chat): void {
-		const {last, unread} = chat;
+		const {last} = chat;
 		if (!last || last.isGone) return;
 		chat.last = {...last, isGone: true};
-		const wasToRead = !last.fromMe && last.time > unread.after;
-		if (wasToRead) this.takeUnread(chat);
+		if (!last.fromMe) chat.missed.delete(last.id);
 		this.change(chat);
 	}
 
-	/** One of those to read is no longer among what is not in memory. */
-	private takeUnread(chat: Chat): void {
-		const {count, after} = chat.unread;
-		chat.unread = count > 1 ? {count: count - 1, after} : nothingUnread;
+	/** Some disappear on their own, also those that are not here. */
+	private dropExpired(chat: Chat): void {
+		const now = Date.now();
+		const isOver = ({expiresAt = Infinity}: {readonly expiresAt?: number}) =>
+			expiresAt <= now;
+		const expired = chat.messages.filter(stored => isOver(stored));
+		if (expired.length > 0) this.remove(chat, expired);
+		for (const missed of chat.missed.values()) {
+			if (isOver(missed)) this.loseMissing(chat, {...missed, fromMe: false});
+		}
+
+		if (chat.last && isOver(chat.last)) this.loseLast(chat);
 	}
 
 	private applyUpdate(chat: Chat, update: ChatUpdate): void {
@@ -1010,6 +1107,7 @@ export class ChatStore {
 			isGroup: isGroupJid(id),
 			address: id,
 			messages: [],
+			missed: new Map(),
 			unread: nothingUnread,
 			isMarkedUnread: false,
 			mutedUntil: 0,
@@ -1201,13 +1299,18 @@ export class ChatStore {
 		const expiresAt = expiration ? time + expiration * SECOND : undefined;
 		if (!content || (expiresAt && expiresAt < Date.now())) return undefined;
 
-		const position = isPast ? --this.oldest : ++this.newest;
 		const type = raw.messageStubType ?? 0;
 		const isWritten = type === 0 || type === Stub.CIPHERTEXT;
 		const isToRead = this.isToRead({fromMe, isWritten});
-		const wasToRead = chat.unread.count > 0 && time > chat.unread.after;
+		const missed = isToRead ? this.takeMissed(chat, id, senderId) : undefined;
 		// It was already known that there was one more
-		if (isPast && isToRead && wasToRead) this.takeUnread(chat);
+		const isOneMore =
+			isPast &&
+			isToRead &&
+			!missed &&
+			chat.unread.count > 0 &&
+			time > chat.unread.after;
+		if (isOneMore) this.takeUnread(chat);
 		const stored: StoredMessage = {
 			raw,
 			content,
@@ -1215,10 +1318,10 @@ export class ChatStore {
 			fromMe,
 			senderId,
 			time,
-			order: time * 1000 + 500_000 + position,
+			order: missed?.time === time ? missed.order : this.getOrder(time, isPast),
 			isWritten,
 			isPast,
-			isRead: !isToRead || (isPast && !wasToRead),
+			isRead: !isToRead || (isPast && !missed && !isOneMore),
 			reactions: new Map(),
 			readers: new Set(),
 			expiresAt,
@@ -1248,6 +1351,33 @@ export class ChatStore {
 		}
 
 		return chat;
+	}
+
+	/** Of those of the same second, what comes from the past is before. */
+	private getOrder(time: number, isPast: boolean): number {
+		return time * 1000 + 500_000 + (isPast ? --this.oldest : ++this.newest);
+	}
+
+	/** One of those to read has come: from now on it is with the others. */
+	private takeMissed(
+		chat: Chat,
+		id: string,
+		senderId: string,
+	): Missed | undefined {
+		const missed = chat.missed.get(id);
+		if (!missed) return undefined;
+		const {participant} = missed;
+		const sender = this.getSender(chat, {participant}, 'history');
+		// In a group someone else could choose the same id
+		if (!this.people.isSame(sender, senderId)) return undefined;
+		chat.missed.delete(id);
+		return missed;
+	}
+
+	/** One of those known only by how many they are has come. */
+	private takeUnread(chat: Chat): void {
+		const {count, after} = chat.unread;
+		chat.unread = count > 1 ? {count: count - 1, after} : nothingUnread;
 	}
 
 	private insert(chat: Chat, stored: StoredMessage): void {
@@ -1422,23 +1552,22 @@ export class ChatStore {
 	private planExpiry(): void {
 		clearTimeout(this.expiry);
 		let next = Infinity;
-		for (const {messages} of this.chats.values()) {
+		for (const {messages, missed, last} of this.chats.values()) {
 			for (const {expiresAt = Infinity} of messages) {
 				next = Math.min(next, expiresAt);
 			}
+
+			for (const {expiresAt = Infinity} of missed.values()) {
+				next = Math.min(next, expiresAt);
+			}
+
+			if (last && !last.isGone) next = Math.min(next, last.expiresAt ?? next);
 		}
 
 		if (next === Infinity) return;
 		const wait = Math.min(Math.max(next - Date.now(), 0) + SECOND, MAX_WAIT_MS);
 		this.expiry = setTimeout(() => {
-			const now = Date.now();
-			for (const chat of this.chats.values()) {
-				const expired = chat.messages.filter(
-					({expiresAt = Infinity}) => expiresAt <= now,
-				);
-				if (expired.length > 0) this.remove(chat, expired);
-			}
-
+			for (const chat of this.chats.values()) this.dropExpired(chat);
 			this.planExpiry();
 		}, wait);
 		this.expiry.unref();

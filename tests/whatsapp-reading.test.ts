@@ -194,7 +194,9 @@ test('nor does one that disappeared on its own', async t => {
 
 test('one taken back while the app was closed is not to read, and is not looked for', async t => {
 	const chats = [
-		makeSavedChat(anna, 'B', 2, {unread: [1, (start + 1) * 1000]}),
+		makeSavedChat(anna, 'B', 2, {
+			missed: [{id: 'B', time: (start + 2) * 1000}],
+		}),
 	];
 	const opened = await openEngine({chats});
 	const {engine, getSocket} = opened;
@@ -239,7 +241,12 @@ test('what the phone has read is read here too, also if it did not come yet', as
 });
 
 test('until the last one comes, seeing those before does not read it', async t => {
-	const chats = [makeSavedChat(anna, 'C', 3, {unread: [2, start * 1000]})];
+	const time = (start + 3) * 1000;
+	const missed = [
+		{id: 'B', time},
+		{id: 'C', time},
+	];
+	const chats = [makeSavedChat(anna, 'C', 3, {missed})];
 	const opened = await openEngine({chats});
 	const {engine, getSocket} = opened;
 	const give = (...messages: Array<ReturnType<typeof makeMessage>>) => {
