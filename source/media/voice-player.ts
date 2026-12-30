@@ -20,6 +20,8 @@ type VoicePlayerOptions = {
 	readonly getSpeed: () => number;
 	/** What to play once a message ends, if there is something */
 	readonly getNext?: (message: VoiceMessage) => VoiceMessage | undefined;
+	/** Called each time the sound of a message really starts */
+	readonly onSound?: (message: VoiceMessage) => void;
 	/** Called when the speed changes, to start from it the next time */
 	readonly onSpeed: (speed: number) => void;
 	readonly onError: (message: string) => void;
@@ -85,6 +87,7 @@ export function formatVoiceTime(
 export function createVoicePlayer({
 	getSpeed,
 	getNext,
+	onSound,
 	onSpeed,
 	onError,
 	play = startPlayback,
@@ -143,12 +146,17 @@ export function createVoicePlayer({
 			latest = {ref, media: download(message.file)};
 		}
 
+		let hasSound = false;
 		stopSound = play({
 			media: latest.media,
 			hasSound: true,
 			startAt: position,
 			speed,
-			onProgress: follow,
+			onProgress(position) {
+				if (!hasSound) onSound?.(message);
+				hasSound = true;
+				follow(position);
+			},
 			onEnd() {
 				if (!playNext()) end();
 			},

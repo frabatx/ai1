@@ -125,6 +125,8 @@ export type VoiceMessage = BaseMessage & {
 	readonly durationMs?: number;
 	/** How loud it is from the beginning to the end */
 	readonly waveform?: readonly number[];
+	/** Nobody listened to it yet, and who sent it can see that */
+	readonly isUnheard?: boolean;
 };
 
 export type Message =

@@ -1,4 +1,11 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from 'react';
 import type {Hub, ServiceFolder} from '../../chat/hub.js';
 import type {Inbox} from '../../chat/inbox.js';
 import {getTabs, joinFolders, type Place} from '../../chat/tabs.js';
@@ -49,8 +56,23 @@ export function useThreadList({
 	onChange,
 	onError,
 }: ThreadListOptions) {
-	const tabs = useMemo(() => getTabs(hub.folders), [hub]);
-	const [place, setPlace] = useState(tabs[0]!.places[0]!);
+	const folders = useSyncExternalStore(
+		useCallback(
+			(onFolders: () => void) => {
+				hub.on('folders', onFolders);
+				return () => {
+					hub.off('folders', onFolders);
+				};
+			},
+			[hub],
+		),
+		() => hub.folders,
+	);
+	const tabs = useMemo(() => getTabs(folders), [folders]);
+	const [placeId, setPlaceId] = useState<string | undefined>(undefined);
+	const places = tabs.flatMap(tab => tab.places);
+	// A folder can go away while it is on screen
+	const place = places.find(({id}) => id === placeId) ?? places[0]!;
 	const placeRef = useRef(place);
 	placeRef.current = place;
 	const rowsRef = useRef(rows);
@@ -62,6 +84,7 @@ export function useThreadList({
 	// Until the first chats are here, or it is known why they are not
 	const [isStarting, setIsStarting] = useState(true);
 	const automaticPagesRef = useRef(0);
+	const loadingRef = useRef(new Set<string>());
 	const refreshingRef = useRef(new Set<string>());
 
 	const positionsRef = useRef(new Map<string, ThreadListPosition>());
@@ -108,7 +131,10 @@ export function useThreadList({
 			const {id} = folder;
 			const list = inbox.getList(id);
 			if (list && Date.now() - list.loadedAt < FOLDER_CACHE_MS) return;
+			// It was opened already, and its chats are on their way
+			if (loadingRef.current.has(id)) return;
 
+			loadingRef.current.add(id);
 			automaticPagesRef.current = 0;
 			changeState(id, () => ({isLoading: true}));
 			try {
@@ -118,6 +144,8 @@ export function useThreadList({
 					problem: describe(folder, error),
 					isLost: isConnectionProblem(error),
 				}));
+			} finally {
+				loadingRef.current.delete(id);
 			}
 		};
 
@@ -195,7 +223,7 @@ export function useThreadList({
 
 		// At once: another key can come before the next render
 		placeRef.current = next;
-		setPlace(next);
+		setPlaceId(next.id);
 		setPosition(undefined);
 	};
 

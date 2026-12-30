@@ -1,4 +1,4 @@
-import type {Hub, ServiceFolder} from './hub.js';
+import type {Hub} from './hub.js';
 import type {Message, MessagePage, Thread} from './types.js';
 import {ReadState, SETTLE_MS} from './read-state.js';
 import {
@@ -9,6 +9,8 @@ import {
 	replaceThread,
 	updateThreadByMessage,
 } from './thread-utils.js';
+
+type InboxHub = Pick<Hub, 'folders' | 'getService' | 'markAsSeen'>;
 
 type FolderList = {
 	readonly threads: Thread[];
@@ -38,15 +40,13 @@ export class Inbox {
 	private readonly changedAt = new Map<string, number>();
 	private readonly accepted = new Map<string, {at: number; clock: number}>();
 
-	private readonly folders: readonly ServiceFolder[];
-	private readonly getServiceId: (threadId: string) => string;
+	private readonly hub: InboxHub;
 
-	constructor(hub: Pick<Hub, 'folders' | 'getService' | 'markAsSeen'>) {
-		this.folders = hub.folders;
-		this.getServiceId = threadId => hub.getService(threadId).id;
+	constructor(hub: InboxHub) {
+		this.hub = hub;
 		this.readState = new ReadState(
 			async (...receipt) => hub.markAsSeen(...receipt),
-			this.getServiceId,
+			threadId => hub.getService(threadId).id,
 		);
 	}
 
@@ -136,7 +136,7 @@ export class Inbox {
 
 	/** The folders of a service load again when they are opened, but for some. */
 	public expireOthers(serviceId: string, kept: readonly string[]): void {
-		for (const {id, service} of this.folders) {
+		for (const {id, service} of this.hub.folders) {
 			if (service.id === serviceId && !kept.includes(id)) this.expire(id);
 		}
 	}
@@ -199,8 +199,8 @@ export class Inbox {
 
 	/** A request that was accepted is now in one of the other folders. */
 	public accept(thread: Thread): void {
-		const serviceId = this.getServiceId(thread.id);
-		const requests = this.folders.filter(
+		const serviceId = this.hub.getService(thread.id).id;
+		const requests = this.hub.folders.filter(
 			({isRequests, service}) => isRequests && service.id === serviceId,
 		);
 		for (const {id: folder} of requests) {
@@ -237,7 +237,8 @@ export class Inbox {
 		threads: Thread[],
 		askedAt: number,
 	): Thread[] {
-		if (!this.folders.find(({id}) => id === folder)?.isRequests) return threads;
+		const {folders} = this.hub;
+		if (!folders.find(({id}) => id === folder)?.isRequests) return threads;
 		return threads.filter(({id}) => {
 			const accepted = this.accepted.get(id);
 			return (
