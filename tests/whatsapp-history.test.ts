@@ -331,3 +331,55 @@ test.serial('a chat deleted on the phone meanwhile goes away', async t => {
 	});
 	t.deepEqual(getIds(threads), [bruno]);
 });
+
+test.serial(
+	'two authors using one id do not end the history early',
+	async t => {
+		const {engine, receive, socket, answer} = await openWithPhone(1, -100);
+		receive(makeMessage({id: 'SAME', fromMe: true}, 'Mine', 3));
+		socket.onOlderAsked = (id, key) => {
+			if (key.fromMe) answer(id, [makeMessage({id: 'SAME'}, 'Theirs', 2)]);
+			else
+				answer(
+					id,
+					[makeMessage({id: 'OLD'}, 'Before', 1)],
+					End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+				);
+		};
+
+		const {messages} = await engine.getMessages(anna, {limit: 3});
+		t.deepEqual(
+			messages.map(message => 'text' in message && message.text),
+			['Before', 'Theirs', 'Mine'],
+		);
+	},
+);
+
+test.serial(
+	'the list cannot bring back a deleted chat while waiting for another',
+	async t => {
+		const {engine, receive, getSocket} = await openEngine({
+			chats: [makeSavedChat(bruno, 'B', 5)],
+		});
+		receive(makeMessage({id: 'OLD'}, 'Gone', 1));
+		const socket = getSocket();
+		socket.onLastAsked = () => {
+			socket.emit('chats.delete', [anna]);
+			receive(makeMessage({id: 'NEW'}, 'After', 8));
+			socket.emit('messages.upsert', {
+				messages: [makeMessage({id: 'B', remoteJid: bruno}, 'Hi', 5)],
+				requestId: 'last',
+				type: 'notify',
+			});
+		};
+
+		const {threads} = await engine.getThreads('chats', {
+			limit: 20,
+			isNextPage: false,
+		});
+		t.is(
+			threads.find(({id}) => id === anna)?.lastMessage?.id,
+			inChat(anna, 'NEW'),
+		);
+	},
+);

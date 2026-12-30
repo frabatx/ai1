@@ -81,7 +81,7 @@ export class History {
 	/** Of which chat each question was: also for an answer that comes late */
 	private readonly questions = new Map<string, string>();
 	/** The chats whose last message was asked for: which one, and if it came */
-	private readonly asked = new Map<string, {id: string; hasCome: boolean}>();
+	private readonly asked = new Map<string, {name: string; hasCome: boolean}>();
 	/** Those that were given without waiting any longer */
 	private readonly late = new Set<string>();
 	private readonly checks = new Set<() => void>();
@@ -193,7 +193,7 @@ export class History {
 	/** The chat that a message was asked for. */
 	private findAsked({key}: WAMessage): Chat | undefined {
 		return [...this.asked]
-			.filter(([, {id}]) => id === key.id)
+			.filter(([, {name}]) => name === toName(key))
 			.map(([chatId]) => this.store.lookUp(chatId))
 			.find(chat => chat && this.store.canBeOf(chat, key.remoteJid));
 	}
@@ -250,7 +250,9 @@ export class History {
 			);
 			remember(this.questions, id, chat.id, 100);
 			const hasCome = await this.waitFor(
-				() => this.answers.has(id) || this.getOldest(chat)?.id !== before.id,
+				() =>
+					this.answers.has(id) ||
+					toName(this.getOldest(chat) ?? {}) !== toName(before),
 				timeout,
 			);
 			if (!hasCome) {
@@ -281,7 +283,7 @@ export class History {
 		if (!answer) return;
 		const {oldest, isEnd} = answer;
 		const isFurther =
-			oldest && oldest.id !== before.id && oldest.time <= before.time;
+			oldest && toName(oldest) !== toName(before) && oldest.time <= before.time;
 		if (isFurther) chat.reached = oldest;
 		if (!isFurther || isEnd) this.store.setWhole(chat);
 	}
@@ -289,7 +291,7 @@ export class History {
 	/** @returns whether the question left */
 	private async askLast(chats: readonly Chat[]): Promise<boolean> {
 		for (const {id, last} of chats) {
-			this.asked.set(id, {id: last!.id, hasCome: false});
+			this.asked.set(id, {name: toName(last!), hasCome: false});
 		}
 
 		try {

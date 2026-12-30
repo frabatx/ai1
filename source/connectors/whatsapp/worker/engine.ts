@@ -231,12 +231,15 @@ export class Engine implements WorkerMethods {
 			if (chat) this.removeChat(chat);
 		}
 
-		const threads = page
-			.filter(({id}) => this.store.lookUp(id) !== undefined)
+		// A chat can have been deleted, reopened or joined to another meanwhile.
+		const current = new Set(page.map(({id}) => this.store.lookUp(id)));
+		const threads = [...current]
+			.filter(chat => chat !== undefined)
+			.filter(chat => chat.last)
 			.map(chat => this.store.toThread(chat));
 		this.given.set(
 			folder,
-			new Set([...(given ?? []), ...page.map(({id}) => id)]),
+			new Set([...(given ?? []), ...threads.map(({id}) => id)]),
 		);
 		return {threads, hasMore: left.length > page.length};
 	}
