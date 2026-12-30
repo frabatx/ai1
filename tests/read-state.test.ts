@@ -330,7 +330,7 @@ test.serial('a late answer keeps what is new on both sides', t => {
 
 	// Changed here, but the answer has something newer
 	let askedAt = inbox.now();
-	inbox.setSeenByOthers('a', new Date());
+	inbox.setSeenByOthers(makeItem('a8', 8, {threadId: 'a'}));
 	load([make('a', 10, {unread: true, muted: true}), make('b', 9)], askedAt);
 	t.is(show(), '*a10 b9');
 	t.true(inbox.getThread('a')!.muted);

@@ -72,7 +72,7 @@ export function useLiveEvents(options: LiveEventsOptions): void {
 					(lastMessage?.id === messageId ? lastMessage : undefined);
 				// Of something never shown here there is nothing to say
 				if (!seen) return;
-				inbox.setSeenByOthers(threadId, seen.timestamp);
+				inbox.setSeenByOthers(seen);
 				change();
 			},
 			reaction(event) {

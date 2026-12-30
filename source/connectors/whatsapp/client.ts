@@ -7,6 +7,7 @@ import type {
 	ConnectorEvents,
 	PageOptions,
 	ServiceReport,
+	TextOptions,
 } from '../../chat/connector.js';
 import type {
 	MediaFile,
@@ -250,7 +251,7 @@ export class WhatsAppClient
 	public async sendText(
 		threadId: string,
 		text: string,
-		replyTo?: Message,
+		{replyTo}: Partial<TextOptions> = {},
 	): Promise<string> {
 		return this.send('The message', 'sendText', threadId, text, replyTo?.id);
 	}

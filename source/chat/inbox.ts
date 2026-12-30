@@ -189,10 +189,12 @@ export class Inbox {
 		this.change(thread.id, threads => replaceThread(threads, thread));
 	}
 
-	public setSeenByOthers(threadId: string, seenAt: Date): void {
+	/** @param last - the last message they have seen */
+	public setSeenByOthers(last: Message): void {
+		const {id: seenId, threadId, timestamp: seenAt} = last;
 		this.change(threadId, threads =>
 			threads.map(thread =>
-				thread.id === threadId ? {...thread, seenAt} : thread,
+				thread.id === threadId ? {...thread, seenAt, seenId} : thread,
 			),
 		);
 	}

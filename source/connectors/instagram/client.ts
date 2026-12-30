@@ -15,6 +15,7 @@ import type {
 	ConnectorEvents,
 	PageOptions,
 	ServiceReport,
+	TextOptions,
 } from '../../chat/connector.js';
 import {SETTLE_MS} from '../../chat/read-state.js';
 import {isUncertain, UncertainSendError} from '../../chat/send-problem.js';
@@ -441,7 +442,7 @@ export class InstagramClient
 	public async sendText(
 		threadId: string,
 		text: string,
-		replyTo?: Message,
+		{replyTo}: TextOptions,
 	): Promise<string> {
 		this.assertAccepted(threadId);
 		return this.broadcast('The message', async () => {

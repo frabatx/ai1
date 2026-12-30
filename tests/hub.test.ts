@@ -33,6 +33,8 @@ const photo: Media = {
 	videos: [],
 };
 
+const sendingId = '1';
+
 test('what is written only goes to the service of its chat', async t => {
 	const {red, blue, hub} = makeTwo();
 	const {threads} = await hub.getThreads('blue:primary', {limit: 30});
@@ -42,7 +44,10 @@ test('what is written only goes to the service of its chat', async t => {
 	t.is(message!.id, 'blue:alice:hello from alice');
 	t.is(message!.threadId, 'blue:alice');
 
-	t.is(await hub.sendText('blue:alice', 'hi', message), 'blue:sent:hi');
+	t.is(
+		await hub.sendText('blue:alice', 'hi', {sendingId, replyTo: message}),
+		'blue:sent:hi',
+	);
 	await hub.markAsSeen('blue:alice', message!.id, true);
 	await hub.markAsUnread('blue:alice');
 	await hub.sendReaction('blue:alice', message!.id, '❤️');
@@ -60,6 +65,7 @@ test('what is written only goes to the service of its chat', async t => {
 		['blue:sent:1x2'],
 	);
 
+	t.deepEqual(blue.sendingIds, [sendingId]);
 	t.deepEqual(blue.names(), [
 		'reply alice hi alice:hello from alice',
 		'seen alice alice:hello from alice',
@@ -72,8 +78,8 @@ test('what is written only goes to the service of its chat', async t => {
 		'photo alice 1x2 keep',
 	]);
 	t.deepEqual(red.names(), []);
-	await t.throwsAsync(hub.sendText('alice', 'hi'));
-	await t.throwsAsync(hub.sendText('green:alice', 'hi'));
+	await t.throwsAsync(hub.sendText('alice', 'hi', {sendingId}));
+	await t.throwsAsync(hub.sendText('green:alice', 'hi', {sendingId}));
 	t.throws(() => hub.getService('blue'));
 });
 

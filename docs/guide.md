@@ -1,6 +1,6 @@
 # Guide
 
-[Install](#install) · [Commands of the shell](#commands-of-the-shell) · [Keys](#keys) · [Settings](#settings) · [Where the files are](#where-the-files-are)
+[Install](#install) · [Logging in](#logging-in) · [Commands of the shell](#commands-of-the-shell) · [Keys](#keys) · [Settings](#settings) · [Where the files are](#where-the-files-are)
 
 ## Install
 
@@ -19,22 +19,30 @@ npm ci
 npm run build
 npm link                # makes the ai1 command
 
-ai1 login instagram     # asks for username, password and, if needed, the code
+ai1 login instagram     # or telegram, or whatsapp: only those you use
 ai1                     # opens your chats
 ```
 
-The password is asked for on the screen and never kept. It can't be given on the command line, because it would stay in the history of the shell.
+To update: `git pull`, `npm ci` and `npm run build`. To remove it: `ai1 logout` for each service, then `npm unlink -g ai1`. If you also want to delete the folders [below](#where-the-files-are), first move elsewhere the photos and videos you downloaded: they are in there too.
 
-To update: `git pull`, `npm ci` and `npm run build`. To remove it: `ai1 logout instagram`, then `npm unlink -g ai1`. If you also want to delete the folders [below](#where-the-files-are), first move elsewhere the photos and videos you downloaded: they are in there too.
+## Logging in
+
+- **Instagram** asks for username, password and, if needed, the code. The password is asked for on the screen and never kept. It can't be given on the command line, because it would stay in the history of the shell.
+- **Telegram** wants to know which app is connecting, so the first time you need two codes, free and only yours: [here is where to find them](telegram.md#logging-in). Then you frame a QR code with the phone.
+- **WhatsApp** shows a QR code to frame with the phone, in Settings, Linked devices. It allows only its own apps and can block your number, for some time or for good: the command reminds you, and goes on only if you write `yes`.
+
+With more than one service, the first list has the chats of all of them. If one can't be opened the others work as usual, and the app says why.
 
 ## Commands of the shell
 
-| Command                    | What it does                                                             |
-| -------------------------- | ------------------------------------------------------------------------ |
-| `ai1`                      | Opens your chats                                                         |
-| `ai1 login instagram`      | Logs in. `--sms` asks for the code with a text message                   |
-| `ai1 logout instagram`     | Removes the session from this computer                                   |
-| `ai1 config [key] [value]` | Shows or changes the settings; `default` as value goes back to the usual |
+| Command                     | What it does                                                                            |
+| --------------------------- | --------------------------------------------------------------------------------------- |
+| `ai1`                       | Opens your chats                                                                        |
+| `ai1 login <service>`       | Logs in to `instagram`, `telegram` or `whatsapp`                                        |
+| `ai1 login instagram --sms` | Asks for the code with a text message                                                   |
+| `ai1 login telegram --new`  | Logs in again, or with another account                                                  |
+| `ai1 logout <service>`      | Removes what keeps you logged in from this computer. Telegram and WhatsApp are told too |
+| `ai1 config [key] [value]`  | Shows or changes the settings; `default` as value goes back to the usual                |
 
 ## Keys
 
@@ -82,6 +90,7 @@ Press `s` in the list, or use `ai1 config <key> <value>`:
 | `instagram.gifs`                                               | `true`, `false`                                             | `false`      | Show GIFs, which are kept by Giphy                                 |
 | `instagram.backgroundLimit`                                    | a number, `0` for no limit                                  | `20`         | Most requests the app makes on its own in an hour                  |
 | `instagram.strictConnection`                                   | `true`, `false`                                             | `true`       | Talk only to the servers of Instagram, and of Giphy if GIFs are on |
+| `telegram.backgroundLimit`                                     | a number, `0` for no limit                                  | `60`         | Most requests the app makes on its own in an hour                  |
 | `image.protocol`                                               | `kitty`, `iterm2`, `sixel`, `halfBlock`, `braille`, `ascii` | the best one | How the terminal draws pictures                                    |
 | `advanced.dataDir`, `advanced.downloadDir`, `advanced.logsDir` | a folder                                                    | see below    | Where the app keeps its files                                      |
 

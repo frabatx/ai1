@@ -176,6 +176,8 @@ export type Thread = {
 	readonly isGroup?: boolean;
 	/** The others have seen what was written until this moment */
 	readonly seenAt?: Date;
+	/** The last message they have seen, if known: many can have the same time */
+	readonly seenId?: string;
 	/** Someone found by searching: the chat with them is still to be opened */
 	readonly personId?: string;
 };

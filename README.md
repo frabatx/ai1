@@ -11,7 +11,7 @@
   <img alt="Made on macOS" src="https://img.shields.io/badge/made%20on-macOS-black?logo=apple">
   <img alt="Node.js 22 or 24" src="https://img.shields.io/badge/Node.js-22%20%7C%2024-5FA04E?logo=nodedotjs&logoColor=white">
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-2ea44f">
-  <img alt="Unofficial" src="https://img.shields.io/badge/unofficial-not%20by%20Meta-orange">
+  <img alt="Unofficial" src="https://img.shields.io/badge/unofficial-not%20by%20Meta%20or%20Telegram-orange">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6f42c1">
 </p>
 
@@ -24,10 +24,10 @@
   <a href="docs/guide.md">Guide</a>
 </p>
 
-AI1 stands for **all in one**: one screen for the chats of every service. Today it speaks **Instagram**. Telegram is next.
+AI1 stands for **all in one**: one screen for the chats of every service. It speaks **Instagram**, **Telegram** and **WhatsApp**, all in one list or each on its own. You log in only to the ones you use.
 
 > [!WARNING]
-> **This is not an official app.** It is an independent project, not affiliated with, authorized or endorsed by Instagram or Meta. Using it may go against their terms of service, and nothing here guarantees that they will not limit your account. Use it at your own risk.
+> **This is not an official app.** It is an independent project, not affiliated with, authorized or endorsed by Instagram, WhatsApp, Meta or Telegram. Telegram allows other apps, the other two don't: they can limit your account, and WhatsApp can block your number for good. Use it at your own risk.
 
 ---
 
@@ -52,7 +52,8 @@ AI1 keeps the message and leaves out the rest. It is a window next to your work:
   <br><sub><b>Listen and write at the same time:</b> the voice goes on, at the speed you like, while you answer someone else</sub>
 </p>
 
-- **Messages.** Read, write, reply, react with an emoji, take back what you sent. What you don't finish stays there as a draft.
+- **All together.** The chats of every service in one list, the latest first, with two letters that say where each comes from. A number shows one service at a time, with its folders. If one is offline, the others go on.
+- **Messages.** Read, write, reply, react with an emoji, take back what you sent. What you don't finish stays there as a draft. Chats you have already opened are there at once.
 - **Voice messages.** They play inside the conversation, with their wave, at 1x, 1.5x or 2x. When one ends, the next one of the same person starts.
 - **Photos and videos.** You see them in the terminal, framed in the chat or on the whole window. The posts, reels and stories people send you as well.
 - **Send photos and videos.** Paste or drop as many as you want, go on writing while they leave, and choose how long they stay: in the chat, to view once, or to replay.
@@ -89,32 +90,33 @@ An unofficial app has to earn your trust before you give it your chats. This is 
 
 ```mermaid
 flowchart LR
-    A["AI1<br/>on your computer"] --> B{"Is it really<br/>Instagram?"}
-    B -- "Yes: one of its servers,<br/>with a certificate of Meta" --> C["Your messages<br/>go through"]
+    A["AI1<br/>on your computer"] --> B{"Is it really<br/>who it says?"}
     B -- "No: a proxy, an antivirus,<br/>an unknown server" --> D["Closed before<br/>anything is sent"]
+    B -- "Yes: a server of that service,<br/>that can prove it" --> C["Your messages<br/>go through"]
 ```
 
-- **It checks who answers.** Every connection to Instagram must reach one of its servers, with a certificate that belongs to Meta and comes from a public authority. If something in the middle tries to read the traffic, such as a company proxy, the app stops instead of going through it. Only you can turn this off.
+- **It checks who answers.** Every connection to Instagram and WhatsApp must reach one of their servers, with a certificate that belongs to Meta and comes from a public authority. For Telegram the addresses and the keys of its servers are written in the app. If something in the middle tries to read the traffic, such as a company proxy, the app stops instead of going through it. Only for Instagram you can turn this off.
 - **Your messages are not written to the disk.** Messages, photos, videos and voices stay in memory and go away when you close it. Only what you choose to download is saved. Desktop notifications start turned off, because the system can keep them.
-- **What keeps you logged in is encrypted.** On a Mac the key is in the Keychain. The password is never kept.
-- **Nobody else is told.** There is no telemetry and no server of this project. The app talks only to Instagram. GIFs are the one exception: they are kept by Giphy, so they are not loaded until you turn them on.
+- **What keeps you logged in is encrypted.** On a Mac the key is in the Keychain. Passwords are never kept.
+- **WhatsApp stays apart.** The library that speaks its language runs in a process of its own, that can't read your files, start programs or see the other chats.
+- **Nobody else is told.** There is no telemetry and no server of this project. The app talks only to the services you logged in to. The GIFs of Instagram are the one exception: they are kept by Giphy, so they are not loaded until you turn them on.
 - **The logs don't know your friends.** No messages and no names in them. Those older than two weeks are deleted when you open the app.
 - **It asks for little.** New messages arrive on a connection that stays open, so there is no need to keep asking. When that connection drops the app checks on its own, more and more rarely, and those checks have a limit for each hour that you can change.
 
-You don't have to take it on trust: the settings show the servers that were checked, who they belong to and how many requests were counted.
+You don't have to take it on trust: the settings show how each service is doing, with the servers of Instagram that were checked and how many requests were counted.
 
 <p align="center">
   <img src="docs/readme/settings.png" alt="The settings, with the servers that were checked and the number of requests" width="640">
   <br><sub>An example: the numbers are made up, and there is nothing of a real account in it</sub>
 </p>
 
-What it can't do is just as important: Instagram still reads what you write, as with its own app, and a program that runs on your computer with your user can see what you see. All the details are in [What stays private, and how](docs/privacy.md).
+What it can't do is just as important: Instagram and Telegram can still read what you write, as with their own apps, and a program that runs on your computer with your user can see what you see. All the details are in [What stays private, and how](docs/privacy.md).
 
 ---
 
 ## Try it without an account
 
-The demo is the same screen with made-up chats, like the ones in these pictures, and connects to nothing. The settings are the ones of the real app, and pasting and downloading work on your computer as usual.
+The demo is the same screen with made-up chats of the three services, like the ones in these pictures, and connects to nothing. The settings are the ones of the real app, and pasting and downloading work on your computer as usual.
 
 ```bash
 git clone https://github.com/frabatx/ai1.git
@@ -132,10 +134,12 @@ npm run build
 npm link                # makes the ai1 command
 
 ai1 login instagram     # asks for username, password and, if needed, the code
+ai1 login telegram      # asks for two codes, free, and shows a QR code for the phone
+ai1 login whatsapp      # shows a QR code for the phone
 ai1                     # opens your chats
 ```
 
-It is made and tried on macOS, and it should work on Linux too. The [guide](docs/guide.md) has all the steps, and how to update or remove it.
+It is made and tried on macOS, and it should work on Linux too. The [guide](docs/guide.md) has all the steps, where to find the two codes of Telegram, and how to update or remove it.
 
 ## The keys to start with
 
@@ -144,6 +148,7 @@ The last row of the screen suggests the keys that are useful at that moment, so 
 | Key           | What it does                                                        |
 | ------------- | ------------------------------------------------------------------- |
 | `Enter`       | Opens a chat, sends a message, plays a voice, opens a photo         |
+| `1` to `4`    | All the chats, or those of one service                              |
 | `Tab`         | From writing to the messages, and back                              |
 | `j` `k`       | Move among chats and messages, as the arrows do                     |
 | `r` `a`       | Reply to a message, react to it                                     |
@@ -156,7 +161,9 @@ The mouse works too. All the keys, the commands and the settings are in the [gui
 
 ## Good to know
 
-- **Chats encrypted end to end** on Instagram are not supported.
+- **Chats encrypted end to end** on Instagram, and the secret ones on Telegram, are not supported.
+- **The old messages of WhatsApp** are only on your phone: it has to be on and connected to show them. WhatsApp also works in one window of AI1 at a time.
+- **Stickers** are shown only when they come with a normal picture: the others are told in words.
 - **Calls, the feed and browsing stories** are left out on purpose. A story that someone sends you in a chat is there.
 - **Videos** need a terminal with the Kitty graphics protocol. Without it you still have the rest.
 - **It is a chat for people.** Contributions for bots, mass messages or collecting data are not accepted.
@@ -165,9 +172,8 @@ The mouse works too. All the keys, the commands and the settings are in the [gui
 
 No dates: each piece comes out when it has been used for real.
 
-1. **Telegram**, on the same screen and with the same keys.
-2. **One list** with the chats of every service, and one for each.
-3. **WhatsApp**, maybe: only if there is a way that doesn't put the account at risk.
+1. **Stickers**, also those that are not a normal picture.
+2. **Who a message was forwarded from**, and how many people reacted in the big groups.
 
 ---
 
@@ -178,7 +184,7 @@ AI1 is written with strong help from AI coding agents (Claude Code and Codex), w
 ## Under the hood
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): how the project is made and how to work on it.
-- [docs/connectors.md](docs/connectors.md): how to add a service.
+- [docs/connectors.md](docs/connectors.md): how to add a service. [Telegram](docs/telegram.md) and [WhatsApp](docs/whatsapp.md) have a page of their own.
 - [docs/interface.md](docs/interface.md): how the screen behaves, and why.
 - [docs/privacy.md](docs/privacy.md): what stays private, and how.
 
@@ -186,6 +192,6 @@ AI1 is written with strong help from AI coding agents (Claude Code and Codex), w
 
 AI1 started from [instagram-cli](https://github.com/supreme-gg-gg/instagram-cli) by Jet Chiang and James Zheng: the access to Instagram and a part of the screen come from there. If you want feeds, stories, or commands for scripts, that is the project to look at.
 
-It stands on [Ink](https://github.com/vadimdemedes/ink), [Ink Picture](https://github.com/endernoke/ink-picture), [instagram-private-api](https://github.com/dilame/instagram-private-api), [instagram_mqtt](https://github.com/Nerixyz/instagram_mqtt) and, for the login, on what [instagrapi](https://github.com/subzeroid/instagrapi) found out.
+It stands on [Ink](https://github.com/vadimdemedes/ink), [Ink Picture](https://github.com/endernoke/ink-picture), [instagram-private-api](https://github.com/dilame/instagram-private-api), [instagram_mqtt](https://github.com/Nerixyz/instagram_mqtt), [mtcute](https://github.com/mtcute/mtcute), [Baileys](https://github.com/WhiskeySockets/Baileys) and, for the login to Instagram, on what [instagrapi](https://github.com/subzeroid/instagrapi) found out.
 
 [MIT](LICENSE)

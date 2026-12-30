@@ -10,6 +10,7 @@ import type {
 	PageOptions,
 	ServiceInfo,
 	ServiceReport,
+	TextOptions,
 } from './connector.js';
 import {mapMessage, mapPost, mapThread} from './map-ids.js';
 import type {
@@ -266,15 +267,14 @@ export class Hub extends EventEmitter<HubEvents> {
 	public async sendText(
 		threadId: string,
 		text: string,
-		replyTo?: Message,
+		{sendingId, replyTo}: TextOptions,
 	): Promise<string> {
 		const {connector, id, add, remove} = this.find(threadId);
 		return add(
-			await connector.sendText(
-				id,
-				text,
-				replyTo && mapMessage(replyTo, remove),
-			),
+			await connector.sendText(id, text, {
+				sendingId,
+				replyTo: replyTo && mapMessage(replyTo, remove),
+			}),
 		);
 	}
 

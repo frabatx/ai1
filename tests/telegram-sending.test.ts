@@ -95,7 +95,10 @@ test('a reply answers the right message', async t => {
 			},
 		),
 	);
-	t.is(await client.sendText(bigGroup, 'Yes', messages[0]), `${bigGroup}/20`);
+	t.is(
+		await client.sendText(bigGroup, 'Yes', {replyTo: messages[0]}),
+		`${bigGroup}/20`,
+	);
 	const [asked] = server.getAsked('messages.sendMessage');
 	t.is(asked!['peer'].channelId, BIG_GROUP);
 	t.is(asked!['replyTo'].replyToMsgId, 9);

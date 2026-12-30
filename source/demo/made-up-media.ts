@@ -42,10 +42,7 @@ function getColor(x: number, y: number, ratio: number): Color {
 }
 
 /** A view that is nowhere: mountains in front of the sun. */
-export async function makePhoto(
-	width: number,
-	height: number,
-): Promise<Uint8Array> {
+async function makePhoto(width: number, height: number): Promise<Uint8Array> {
 	const image = new Jimp({width, height});
 	image.scan((x, y, index) => {
 		const color = getColor(x / width, y / height, width / height);
@@ -63,7 +60,7 @@ export const makeWaveform = (length: number): number[] =>
 	});
 
 /** A low note that goes up and down: a WAV file. */
-export function makeSound(seconds: number): Uint8Array {
+function makeSound(seconds: number): Uint8Array {
 	const samples = seconds * SAMPLE_RATE;
 	const file = Buffer.alloc(44 + samples * 2);
 	file.write('RIFF', 0);
@@ -87,4 +84,26 @@ export function makeSound(seconds: number): Uint8Array {
 	}
 
 	return file;
+}
+
+/** What a `ref` of the demo stands for: `landscape`, `portrait` or `voice-8` */
+export async function makeFile(ref: string): Promise<Uint8Array> {
+	const [name, seconds] = ref.split('-');
+	switch (name) {
+		case 'landscape': {
+			return makePhoto(1200, 800);
+		}
+
+		case 'portrait': {
+			return makePhoto(800, 1200);
+		}
+
+		case 'voice': {
+			return makeSound(Number(seconds));
+		}
+
+		default: {
+			throw new Error('This is not one of the demo');
+		}
+	}
 }

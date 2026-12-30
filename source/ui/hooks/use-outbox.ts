@@ -20,6 +20,7 @@ import {
 	type MediaToSend,
 	type MediaView,
 } from '../../media/to-send.js';
+import {makeSendingId} from '../../media/photo.js';
 import {expandEmojis} from '../../utils/emoji.js';
 import {
 	cannotDisappearMessage,
@@ -40,6 +41,8 @@ export type Letter = {
 	 * can look like the path of another one
 	 */
 	readonly isPlain?: boolean;
+	/** Set on one that comes back: tried again, the text is still the same one */
+	readonly sendingId?: string;
 };
 
 type OutboxOptions = {
@@ -148,7 +151,7 @@ export function useOutbox({
 		letter: Letter,
 		previous: Promise<void> | undefined,
 	): Promise<void> => {
-		const {thread, attachments, replyTo} = letter;
+		const {thread, attachments, replyTo, sendingId = makeSendingId()} = letter;
 		const {id: threadId, title} = thread;
 		const view = attachments?.view ?? 'keep';
 		const media = [...(attachments?.media ?? [])];
@@ -224,7 +227,7 @@ export function useOutbox({
 			}
 
 			if (!words) return;
-			const id = await hub.sendText(threadId, words, replyTo);
+			const id = await hub.sendText(threadId, words, {sendingId, replyTo});
 			show(
 				{id, threadId, content: {text: words}, replyTo, delivery: 'sent'},
 				waiting.shift(),
@@ -239,6 +242,7 @@ export function useOutbox({
 				...letter,
 				text,
 				isPlain,
+				sendingId,
 				attachments:
 					left.length > 0
 						? {

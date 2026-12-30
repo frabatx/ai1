@@ -25,11 +25,14 @@ export function getSeenMessageId(
 	messages: Message[],
 	thread: Thread | undefined,
 ): string | undefined {
-	const {seenAt, users} = thread ?? {};
+	const {seenAt, seenId, users} = thread ?? {};
 	if (!seenAt || (users && users.length > 1)) return undefined;
+	const last = messages.findIndex(({id}) => id === seenId);
 	const seen = messages.filter(
-		({isOutgoing, delivery, timestamp}) =>
-			isOutgoing && delivery !== 'sending' && timestamp <= seenAt,
+		({isOutgoing, delivery, timestamp}, index) =>
+			isOutgoing &&
+			delivery !== 'sending' &&
+			(last === -1 ? timestamp <= seenAt : index <= last),
 	);
 	return seen.at(-1)?.id;
 }
