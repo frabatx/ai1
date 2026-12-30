@@ -306,3 +306,37 @@ serial('leaving does not touch what another window is using', async t => {
 	t.true(await hasSavedAccount());
 	await other.leave();
 });
+
+for (const reason of ['crash', 'logged-out']) {
+	serial(
+		`the login fails if the process stops while finishing: ${reason}`,
+		async t => {
+			const {answer, getFrame, processes, getLast} = open(t);
+			await answer('yes');
+			await until(() => processes.length === 1);
+			const child = getLast();
+			delete child.answers['finish'];
+			child.say({type: 'save', id: 1, change: {credentials: 'mine'}});
+			child.say({type: 'linked'});
+			child.say({type: 'settled'});
+			await until(() => child.getCall('finish') !== undefined);
+			if (reason === 'crash') child.exit();
+			else {
+				child.say({type: 'over', reason: 'logged-out'});
+				child.say({
+					type: 'answer',
+					id: child.getCall('finish')!.id,
+					value: undefined,
+				});
+			}
+
+			await until(() =>
+				/Not logged in|is linked to this computer/.test(getFrame()),
+			);
+			t.regex(getFrame(), /Not logged in/);
+			t.false(await hasSavedAccount());
+			if (reason === 'crash')
+				t.regex(getFrame().replaceAll(/\s+/g, ' '), /on your phone/i);
+		},
+	);
+}

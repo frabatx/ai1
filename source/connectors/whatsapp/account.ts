@@ -16,16 +16,23 @@ const FINISH_TIMEOUT_MS = 5000;
 /** It is told to end by the system: more than this is not a slow computer */
 const END_TIMEOUT_MS = 5000;
 
-/** @returns whether it was over in time */
+/** @returns whether it succeeded in time */
 const isDoneIn = async (ms: number, work: Promise<unknown>): Promise<boolean> =>
 	new Promise(resolve => {
 		const timer = setTimeout(resolve, ms, false);
-		const finish = () => {
+		const finish = (ok: boolean) => {
 			clearTimeout(timer);
-			resolve(true);
+			resolve(ok);
 		};
 
-		work.then(finish, finish);
+		work.then(
+			() => {
+				finish(true);
+			},
+			() => {
+				finish(false);
+			},
+		);
 	});
 
 export class AlreadyLinkedError extends Error {
@@ -142,8 +149,9 @@ export class WhatsAppAccount {
 		return this.inTurn(async () => {
 			// Now the phone can still be told
 			await this.checkKept();
-			await this.endProcess();
+			const finished = await this.endProcess();
 			await this.checkKept();
+			if (!finished || this.hasGivenUp) throw new WhatsAppError('failed');
 			await this.window.leave();
 		});
 	}
@@ -213,13 +221,15 @@ export class WhatsAppAccount {
 	}
 
 	/** Lets it say what it has to, then ends it. */
-	private async endProcess(): Promise<void> {
+	private async endProcess(): Promise<boolean> {
 		const {process} = this;
 		this.isOpen = false;
 		this.process = undefined;
-		if (process) await isDoneIn(FINISH_TIMEOUT_MS, process.call('finish'));
+		const finished =
+			process && (await isDoneIn(FINISH_TIMEOUT_MS, process.call('finish')));
 
 		await this.endLast();
+		return finished === true;
 	}
 
 	/** @throws if it is still there: another one would use the same keys */
@@ -263,6 +273,8 @@ export class WhatsAppAccount {
 	}
 
 	private async pass(news: AccountNews): Promise<void> {
+		// The login can still be refused while we wait for the last save.
+		if (this.isLinking && news.type === 'over') this.hasGivenUp = true;
 		if (news.type === 'over' && news.reason === 'logged-out') {
 			// Its keys open nothing anymore, and what it knew has to go with them
 			try {
