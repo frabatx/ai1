@@ -16,8 +16,8 @@ Two services can call different things with the same id. The `Hub` puts the name
 
 - **Who it is**, in the `info` of its `Service`: its name, two letters for the rows of the list and its colours, which go around what people share. The first one is also that of the two letters, so it has to be easy to read on a dark background.
 - **Data** in the neutral types of `chat/types.ts`: `Thread`, `Message`, `MediaFile` and the others. The ids are the ones of the service. That of a message is unique among all the chats: if for the service it is not, the connector adds that of the chat.
-- **Events** for what arrives on its own: `message`, `reaction`, `seen`, `activity` for something to read that is not a message, `change` for a message that is no longer as it was, `removal` for those taken back, `thread` for a chat read, muted or moved on another device, `incomplete` when something came but not whole, `status` and `problem` about the connection.
-- **Folders**, at least one. The first is also in the list with the chats of all the services. The one with `isRequests` has the chats of who waits to be accepted: nothing leaves for them before.
+- **Events** for what arrives on its own: `message`, `reaction`, `seen`, `activity` for something to read that is not a message, `change` for a message that is no longer as it was, `removal` for those taken back, `thread` for a chat read, muted or moved on another device, `incomplete` when something came but not whole, `folders` when they are no longer the same, `status` and `problem` about the connection.
+- **Folders**, at least one, which is there from the beginning: the others can come later, with the event `folders`. The first is also in the list with the chats of all the services. The one with `isRequests` has the chats of who waits to be accepted: nothing leaves for them before.
 - **Settings and report**: what can be changed only for that service, with keys such as `telegram.something`, and the lines about how it is doing.
 
 ## What to respect
@@ -30,6 +30,7 @@ Two services can call different things with the same id. The `Hub` puts the name
 - If something may have been sent without anyone saying so, throw `UncertainSendError` (`chat/send-problem.ts`): the screen says to check the chat before trying again.
 - Work that the user did not ask for comes through `runInBackground`, where the connector can limit it. While nothing happens there must be no requests.
 - `markAsSeen` and `markAsOpened` are the only ways to tell the others that something was read. A connector never does it on its own.
+- Where who sends a voice message can see whether it was heard, those still to hear have `isUnheard`: `markAsOpened` is called for them when the sound starts. Where nobody can see it there is no `isUnheard`, and nothing is told.
 - Media is given as a `MediaFile` and downloaded in memory by `download`, only when it is needed.
 - `close` leaves nothing open: no timers, no sockets.
 - What keeps the user logged in goes in a `SecretFile` (`storage/`), and nothing of the messages in the logs. See [privacy.md](privacy.md).

@@ -46,7 +46,7 @@ export function useVoicePlayer({
 	threadId,
 	onError,
 }: {
-	readonly hub: Pick<Hub, 'download'>;
+	readonly hub: Pick<Hub, 'download' | 'markAsOpened'>;
 	readonly play?: typeof startPlayback;
 	/** The open chat, once its messages are here */
 	readonly threadId: string | undefined;
@@ -55,6 +55,8 @@ export function useVoicePlayer({
 }): VoicePlayer {
 	// Those of the chat where the voice message is, even once it is left
 	const messagesRef = useRef(messages);
+	/** Those whose sender knows that they were heard */
+	const toldRef = useRef(new Set<string>());
 	const playerRef = useRef<VoicePlayer | undefined>(undefined);
 	playerRef.current ??= createVoicePlayer({
 		play,
@@ -65,6 +67,17 @@ export function useVoicePlayer({
 			getChatSettings().voiceAutoplay
 				? getNextVoice(messagesRef.current, message)
 				: undefined,
+		onSound({id, threadId, username, isUnheard}) {
+			const told = toldRef.current;
+			if (!isUnheard || told.has(id)) return;
+			told.add(id);
+			hub.markAsOpened(threadId, id, false).catch((error: unknown) => {
+				told.delete(id);
+				onError(
+					`${username} was not told that you listened: ${getErrorText(error)}`,
+				);
+			});
+		},
 		onSpeed(speed) {
 			ConfigManager.getInstance()
 				.set('chat.voiceSpeed', speed)

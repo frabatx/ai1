@@ -382,3 +382,36 @@ test.serial('one that was taken back does not start', async t => {
 	await delay(250);
 	t.is(connector.sounds.length, 1);
 });
+
+test.serial('who sent it is told once that it was heard', async t => {
+	const connector = makeVoiceConnector([
+		makeVoice('alice', 'old'),
+		makeVoice('alice', 'new', true),
+	]);
+	const tell = connector.markAsOpened.bind(connector);
+	connector.markAsOpened = async () => {
+		throw new Error('It did not work');
+	};
+
+	const {waitFor, press} = await listenToAlice(t, connector);
+	connector.sounds[0]!.onProgress!(1);
+	connector.sounds[0]!.onEnd();
+	await delay(250);
+	// Nobody is told before there is something to hear
+	t.is(connector.sounds.length, 2);
+	connector.sounds[1]!.onProgress!(1);
+	await waitFor('alice was not told that you listened: It did not work');
+
+	connector.markAsOpened = tell;
+	await press(PAUSE, PAUSE);
+	for (const _turn of [1, 2]) {
+		connector.sounds.at(-1)!.onProgress!(2);
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await press(PAUSE, PAUSE);
+	}
+
+	t.deepEqual(
+		connector.names().filter(name => name.startsWith('opened')),
+		['opened alice alice:new'],
+	);
+});
