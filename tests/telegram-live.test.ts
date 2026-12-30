@@ -180,6 +180,13 @@ test('a message taken back is no longer to read', async t => {
 	remove(12);
 	await until(() => getEvents('removal').length === 3);
 	t.false(getLatest(group)?.unread);
+	// One that was read, or written here, changes nothing
+	server.pushMessage(makeMessage(14, GROUP));
+	server.pushMessage(makeMessage(15, GROUP, {out: true}));
+	await until(() => getEvents('message').length === 5);
+	remove(9, 15);
+	await until(() => getEvents('removal').length === 4);
+	t.true(getLatest(group)?.unread);
 });
 
 test('what was marked by hand stays to read, and in a channel too it counts', async t => {

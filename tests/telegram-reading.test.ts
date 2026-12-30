@@ -105,6 +105,52 @@ const takeText = (server: FakeServer, id: number) => {
 	}));
 };
 
+test('answering quickly does not take the place of reading', async t => {
+	const {client, server, getEvents} = await openUnread(t);
+	await client.markAsSeen(alice, `${alice}/10`);
+	server.pushMessage(makeMessage(11, ALICE));
+	await until(() => getEvents('message').length === 1);
+	takeText(server, 12);
+	await client.sendText(alice, 'Yes', {sendingId: '1'});
+	await until(() => getEvents('message').length === 2);
+	t.true(await isUnread(client, alice));
+
+	await client.markAsSeen(alice, `${alice}/11`);
+	t.deepEqual(
+		server.getAsked('messages.readHistory').map(({maxId}) => maxId as number),
+		[10, 11],
+	);
+	t.false(await isUnread(client, alice));
+
+	// Nothing else is to read: there is nothing to tell
+	const before = server.asked.length;
+	await client.markAsSeen(alice, `${alice}/12`);
+	t.is(server.asked.length, before);
+	server.pushMessage(makeMessage(13, ALICE));
+	await until(() => getEvents('message').length === 3);
+	t.true(await isUnread(client, alice));
+});
+
+test('answering leaves the mark put by hand', async t => {
+	const {client, server, getEvents} = await openUnread(t);
+	await client.markAsSeen(alice, `${alice}/10`);
+	await client.markAsUnread(alice);
+	takeText(server, 11);
+	await client.sendText(alice, 'Yes', {sendingId: '1'});
+	await until(() => getEvents('message').length === 1);
+	const thread = await client.openPerson(alice);
+	t.true(thread.isMarkedUnread);
+
+	await client.markAsSeen(alice, `${alice}/11`);
+	t.deepEqual(
+		server
+			.getAsked('messages.markDialogUnread')
+			.map(({unread}) => unread as boolean),
+		[true, false],
+	);
+	t.false(await isUnread(client, alice));
+});
+
 const photoMedia: tl.RawMessageMediaPhoto = {
 	_: 'messageMediaPhoto',
 	photo: {

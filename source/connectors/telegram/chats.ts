@@ -37,6 +37,12 @@ type ChatsOptions = {
 		threadId: string,
 		maxNumber: number,
 	) => Message | undefined;
+	/** How many messages of the others are known here, after one number */
+	readonly countReceived: (
+		threadId: string,
+		after: number,
+		until?: number,
+	) => number;
 };
 
 /** The chats that were loaded, kept as they are now by what happens live. */
@@ -89,7 +95,10 @@ export class Chats {
 		return this.update(id, chat => ({...chat, ...changes}));
 	}
 
-	/** Takes note of a message that has just arrived. */
+	/**
+	 * Takes note of a message that has just arrived. One written by the user does
+	 * not say that the others were read: Telegram has to know that too.
+	 */
 	public receive({id, threadId, timestamp, isOutgoing}: Message): void {
 		const number = getNumber(id);
 		this.update(threadId, chat => {
@@ -100,12 +109,6 @@ export class Chats {
 				lastMessageId: id,
 				lastActivity: timestamp,
 				unreadCount: chat.unreadCount + (isToRead ? 1 : 0),
-				// Who writes in a chat has read it
-				...(isOutgoing && {
-					readByMe: number,
-					unreadCount: 0,
-					isMarkedUnread: false,
-				}),
 			};
 		});
 	}
@@ -145,9 +148,10 @@ export class Chats {
 			...chat,
 			readByMe: Math.max(chat.readByMe, number),
 			isMarkedUnread: false,
-			...(number >= getNumber(chat.lastMessageId ?? messageId) && {
-				unreadCount: 0,
-			}),
+			unreadCount: Math.min(
+				chat.unreadCount,
+				this.options.countReceived(id, number),
+			),
 		}));
 	}
 
@@ -181,7 +185,7 @@ export class Chats {
 		return (
 			chat !== undefined &&
 			!this.isUnread(id) &&
-			chat.readByMe >= getNumber(messageId)
+			this.options.countReceived(id, chat.readByMe, getNumber(messageId)) === 0
 		);
 	}
 

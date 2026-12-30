@@ -48,6 +48,8 @@ export class Memory {
 		people: this.people,
 		getMessage: id => this.getMessage(id),
 		getLatest: (threadId, maxNumber) => this.getLatest(threadId, maxNumber),
+		countReceived: (threadId, after, until) =>
+			this.countReceived(threadId, after, until),
 	});
 
 	/** By chat, so that a busy one does not make the others be forgotten */
@@ -220,5 +222,17 @@ export class Memory {
 		const current = before && wasOpened(before) ? toOpened(message) : message;
 		remember(known, id, current);
 		return current;
+	}
+
+	/** How many messages of the others are known, among those between two */
+	private countReceived(
+		threadId: string,
+		after: number,
+		until = Infinity,
+	): number {
+		return [...(this.messages.get(threadId)?.values() ?? [])].filter(
+			({id, isOutgoing}) =>
+				!isOutgoing && getNumber(id) > after && getNumber(id) <= until,
+		).length;
 	}
 }
