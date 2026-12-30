@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import type {Connector} from '../../chat/connector.js';
+import type {Hub} from '../../chat/hub.js';
+import type {ServiceInfo} from '../../chat/connector.js';
 import type {Thread} from '../../chat/types.js';
 import {getErrorText} from '../../utils/error-text.js';
 
@@ -7,11 +8,16 @@ export type SearchMode = 'chats' | 'people';
 
 const DEBOUNCE_MS = 600;
 
-type Search = {readonly mode: SearchMode; readonly query: string};
+type Search = {
+	readonly mode: SearchMode;
+	readonly query: string;
+	/** Where to look, if not everywhere */
+	readonly serviceId?: string;
+};
 type SearchResults = Search & {readonly threads: Thread[]};
 
 type ChatSearchOptions = {
-	readonly connector: Pick<Connector, 'searchThreads' | 'searchPeople'>;
+	readonly hub: Pick<Hub, 'searchThreads' | 'searchPeople'>;
 	readonly onError: (message: string) => void;
 };
 
@@ -21,16 +27,14 @@ export type ChatSearch = {
 	/** What was found for exactly this query; missing until the answer comes */
 	readonly results: Thread[] | undefined;
 	readonly isSearching: boolean;
-	readonly start: (mode: SearchMode) => void;
+	/** @param service - where to look, if not everywhere */
+	readonly start: (mode: SearchMode, service?: ServiceInfo) => void;
 	readonly change: (query: string) => void;
 	readonly close: () => void;
 };
 
 /** Search of chats and people: only the answer to the last query counts. */
-export function useChatSearch({
-	connector,
-	onError,
-}: ChatSearchOptions): ChatSearch {
+export function useChatSearch({hub, onError}: ChatSearchOptions): ChatSearch {
 	const [search, setSearch] = useState<Search | undefined>(undefined);
 	const [found, setFound] = useState<SearchResults | undefined>(undefined);
 	const [isSearching, setIsSearching] = useState(false);
@@ -43,16 +47,20 @@ export function useChatSearch({
 			return;
 		}
 
-		const {mode, query} = search;
+		const {mode, query, serviceId} = search;
 		let isCurrent = true;
 
 		const find = async () => {
 			try {
-				const threads = await (mode === 'chats'
-					? connector.searchThreads(query.trim())
-					: connector.searchPeople(query.trim()));
+				const {threads, missing} = await (mode === 'chats'
+					? hub.searchThreads(query.trim(), serviceId)
+					: hub.searchPeople(query.trim(), serviceId));
 				if (!isCurrent) return;
 				setFound({mode, query, threads});
+				if (missing.length > 0) {
+					const names = missing.map(({name}) => name).join(' and ');
+					onErrorRef.current(`${names} did not answer the search`);
+				}
 			} catch (error) {
 				if (!isCurrent) return;
 				onErrorRef.current(`Search failed: ${getErrorText(error)}`);
@@ -67,10 +75,10 @@ export function useChatSearch({
 			isCurrent = false;
 			clearTimeout(timer);
 		};
-	}, [connector, search]);
+	}, [hub, search]);
 
-	const start = useCallback((mode: SearchMode) => {
-		setSearch({mode, query: ''});
+	const start = useCallback((mode: SearchMode, service?: ServiceInfo) => {
+		setSearch({mode, query: '', serviceId: service?.id});
 	}, []);
 	const change = useCallback((query: string) => {
 		setSearch(previous => previous && {...previous, query});

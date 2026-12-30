@@ -40,7 +40,7 @@ source/
 └── utils/
 ```
 
-- `ui` and `chat` never import from `connectors`: they know only `chat/connector.ts`. See [docs/connectors.md](docs/connectors.md).
+- `ui` and `chat` never import from `connectors`: they know only `chat/hub.ts`, and it knows only `chat/connector.ts`. See [docs/connectors.md](docs/connectors.md).
 - What must be right (what is read, what was sent, what a key does) is outside of React, in plain functions and classes that can be tried on their own.
 - How the screen behaves, and why, is in [docs/interface.md](docs/interface.md). What must stay private is in [docs/privacy.md](docs/privacy.md). Read them before changing those parts, and change them too.
 - Comments say why, in simple English. No comment is better than one that repeats the code.

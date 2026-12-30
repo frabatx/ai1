@@ -1,25 +1,29 @@
 # Connectors
 
-A connector is what stands between the screen and a messaging service. The screen knows only the type `Connector` (`source/chat/connector.ts`): it never asks which service it is talking to, and never looks inside what the connector gives it to keep, such as a `ref` or a `cursor`.
+A connector is what stands between the screen and a messaging service, and has the type `Connector` (`source/chat/connector.ts`). The screen talks to the `Hub` (`source/chat/hub.ts`), which has all the connectors that are open and looks like a single one: it never asks which service it is talking to, and never looks inside what it is given to keep, such as a `ref` or a `cursor`.
 
 ```mermaid
 graph LR
-    UI["ui: the screen"] --> C["chat: Connector, Inbox, commands"]
-    I["connectors/instagram"] -. is a .-> C
-    D["demo: made-up chats"] -. is a .-> C
-    T["connectors/telegram, one day"] -. is a .-> C
+    UI["ui: the screen"] --> H["chat/hub.ts: Hub"]
+    H --> I["connectors/instagram"]
+    H --> T["connectors/telegram, one day"]
+    H --> D["demo: made-up chats"]
 ```
+
+Two services can call different things with the same id. The `Hub` puts the name of the service before each id, as in `telegram:42`, and takes it away before asking the connector: so an answer can only go to the chat it was written for, and a connector knows only its own ids.
 
 ## What to give
 
-- **Who it is**: `getService` gives its name, two letters for the rows of the list and its colours, which go around what people share.
-- **Data** in the neutral types of `chat/types.ts`: `Thread`, `Message`, `MediaFile` and the others. The ids are the ones of the service.
+- **Who it is**, in the `info` of its `Service`: its name, two letters for the rows of the list and its colours, which go around what people share. The first one is also that of the two letters, so it has to be easy to read on a dark background.
+- **Data** in the neutral types of `chat/types.ts`: `Thread`, `Message`, `MediaFile` and the others. The ids are the ones of the service. That of a message is unique among all the chats: if for the service it is not, the connector adds that of the chat.
 - **Events** for what arrives on its own: `message`, `reaction`, `seen`, `activity` for something to read that is not a message, `change` for a message that is no longer as it was, `removal` for those taken back, `thread` for a chat read, muted or moved on another device, `incomplete` when something came but not whole, `status` and `problem` about the connection.
-- **Folders**, at least one. The one with `isRequests` has the chats of who waits to be accepted: nothing leaves for them before.
+- **Folders**, at least one. The first is also in the list with the chats of all the services. The one with `isRequests` has the chats of who waits to be accepted: nothing leaves for them before.
 - **Settings and report**: what can be changed only for that service, with keys such as `telegram.something`, and the lines about how it is doing.
 
 ## What to respect
 
+- `open` says who is logged in, and does not wait for a network that does not answer: the live connection goes on opening on its own. The first screen waits for every service.
+- Every request ends, with an answer or an error, within half a minute or so.
 - `getThreads` and `getMessages` say how many to get (`limit`): that many come, if there are, and all together. If the service gives fewer at a time, the connector asks again before answering, so that the list does not grow under the eyes of the user.
 - `sendMedia` sends up to `maxMediaTogether` photos and videos, and the screen makes more messages of the others. More than 1 only if they all arrive or none does: whoever tries again must not send some of them twice. For that they also keep the same `sendingId`.
 - An error has a message for people, in plain words: the screen shows it as it is. `utils/error-text.ts` says whether the network is the reason, and then the screen tries again on its own.

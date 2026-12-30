@@ -1,5 +1,5 @@
 import {getChatSettings} from '../utils/chat-settings.js';
-import type {Connector} from './connector.js';
+import type {Hub} from './hub.js';
 import type {Inbox} from './inbox.js';
 import type {Message} from './types.js';
 import {getSettledIds} from './read-state.js';
@@ -39,11 +39,11 @@ export class History {
 	private readonly chats = new Map<string, Chat>();
 	/** When something of a chat was told to be missing */
 	private readonly expiredAt = new Map<string, number>();
-	private readonly connector: Pick<Connector, 'getMessages'>;
+	private readonly hub: Pick<Hub, 'getMessages'>;
 	private readonly inbox: Inbox;
 
-	constructor(connector: Pick<Connector, 'getMessages'>, inbox: Inbox) {
-		this.connector = connector;
+	constructor(hub: Pick<Hub, 'getMessages'>, inbox: Inbox) {
+		this.hub = hub;
 		this.inbox = inbox;
 	}
 
@@ -95,7 +95,7 @@ export class History {
 	public async load(threadId: string): Promise<boolean> {
 		const askedAt = this.inbox.now();
 		const before = getSettledIds(this.chats.get(threadId)?.messages ?? []);
-		const page = await this.connector.getMessages(threadId, {
+		const page = await this.hub.getMessages(threadId, {
 			limit: getChatSettings().messagesAtOnce,
 		});
 		const chat = this.chats.get(threadId);
@@ -148,7 +148,7 @@ export class History {
 		const {cursor} = this.chats.get(threadId) ?? {};
 		if (!cursor) return;
 
-		const page = await this.connector.getMessages(threadId, {
+		const page = await this.hub.getMessages(threadId, {
 			cursor,
 			limit: getChatSettings().messagesAtOnce,
 		});

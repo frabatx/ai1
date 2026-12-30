@@ -49,7 +49,10 @@ const makeHistory = (length: number) => {
 			};
 		},
 	};
-	const history = new History(connector, new Inbox(connector as never));
+	const history = new History(
+		connector,
+		new Inbox({...connector, getService: () => ({id: 'service'})} as never),
+	);
 	const getShown = () => history.getShown('alice').map(({id}) => Number(id));
 	return {history, messages, requests, getShown};
 };

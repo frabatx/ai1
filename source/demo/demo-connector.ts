@@ -23,7 +23,7 @@ const MINUTE_MS = 60_000;
 const DAY = 24 * 60;
 const ME = 'me';
 
-const demo: ServiceInfo = {
+export const demo: ServiceInfo = {
 	id: 'demo',
 	name: 'the demo',
 	shortName: 'DM',
@@ -68,10 +68,6 @@ export class DemoConnector
 
 	public get maxMediaTogether() {
 		return 1;
-	}
-
-	public getService() {
-		return demo;
 	}
 
 	public getMediaViews(): readonly MediaView[] {

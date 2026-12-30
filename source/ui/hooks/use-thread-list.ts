@@ -1,6 +1,7 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
-import type {Connector} from '../../chat/connector.js';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import type {Hub, ServiceFolder} from '../../chat/hub.js';
 import type {Inbox} from '../../chat/inbox.js';
+import {getTabs, joinFolders, type Place} from '../../chat/tabs.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
 import {getErrorText, isConnectionProblem} from '../../utils/error-text.js';
 import type {ThreadListPosition} from '../components/thread-list.js';
@@ -10,11 +11,24 @@ import {useRetry} from './use-retry.js';
 const FOLDER_CACHE_MS = 5 * 60_000;
 // Pages loaded on their own to fill the screen, before waiting for the user
 const MAX_AUTOMATIC_PAGES = 5;
+// Once some chats are here, the first screen waits this long for the others
+const START_GRACE_MS = 5000;
+
+/** How it is going with a folder: nothing, when all is well */
+type FolderState = {
+	readonly isLoading?: boolean;
+	readonly isLoadingMore?: boolean;
+	readonly problem?: string;
+	/** It could not be loaded because the network was down */
+	readonly isLost?: boolean;
+	/** Its older chats could not be loaded */
+	readonly isStuck?: boolean;
+};
 
 type ThreadListOptions = {
-	readonly connector: Connector;
+	readonly hub: Hub;
 	readonly inbox: Inbox;
-	/** The state of the live connection: a change may mean that it is back */
+	/** The state of the live connections: a change may mean that one is back */
 	readonly connection: string;
 	/** Whether the whole list is on screen, and not a search or a chat */
 	readonly isShown: boolean;
@@ -25,9 +39,9 @@ type ThreadListOptions = {
 	readonly onError: (text: string) => void;
 };
 
-/** The folders, and the chats of the one on screen a page at a time. */
+/** The chats of the folder on screen, or of several, a page at a time. */
 export function useThreadList({
-	connector,
+	hub,
 	inbox,
 	connection,
 	isShown,
@@ -35,142 +49,220 @@ export function useThreadList({
 	onChange,
 	onError,
 }: ThreadListOptions) {
-	const [folder, setFolder] = useState(connector.folders[0]!.id);
-	const folderRef = useRef(folder);
-	folderRef.current = folder;
+	const tabs = useMemo(() => getTabs(hub.folders), [hub]);
+	const [place, setPlace] = useState(tabs[0]!.places[0]!);
+	const placeRef = useRef(place);
+	placeRef.current = place;
 	const rowsRef = useRef(rows);
 	rowsRef.current = rows;
+	const [states, setStates] = useState<ReadonlyMap<string, FolderState>>(
+		// The first ones start to load right away
+		() => new Map(place.folders.map(({id}) => [id, {isLoading: true}])),
+	);
 	// Until the first chats are here, or it is known why they are not
 	const [isStarting, setIsStarting] = useState(true);
-	const [isLoading, setIsLoading] = useState(true);
-	const [isLoadingMore, setIsLoadingMore] = useState(false);
-	const [problem, setProblem] = useState<string | undefined>(undefined);
-	// It could not be loaded because the network was down
-	const [isLost, setIsLost] = useState(false);
 	const automaticPagesRef = useRef(0);
-	const isRefreshingRef = useRef(false);
+	const refreshingRef = useRef(new Set<string>());
 
 	const positionsRef = useRef(new Map<string, ThreadListPosition>());
 	const [position, setPosition] = useState<ThreadListPosition | undefined>(
 		undefined,
 	);
 
+	const changeState = useCallback(
+		(
+			folder: string,
+			getState: (previous: FolderState | undefined) => FolderState,
+		) => {
+			setStates(previous =>
+				new Map(previous).set(folder, getState(previous.get(folder))),
+			);
+		},
+		[],
+	);
+
+	const describe = useCallback(
+		({service}: ServiceFolder, error: unknown) =>
+			hub.sign(service, getErrorText(error)),
+		[hub],
+	);
+
 	/** Asks for the first page, which goes on top of what is there. */
 	const loadFirstPage = useCallback(
-		async (asked: string) => {
+		async (folder: string) => {
 			const askedAt = inbox.now();
-			const page = await connector.getThreads(asked, {
+			const page = await hub.getThreads(folder, {
 				// Enough to fill the screen at once
 				limit: Math.max(getChatSettings().chatsAtOnce, rowsRef.current),
 			});
-			inbox.addFirstPage(asked, {...page, askedAt});
+			inbox.addFirstPage(folder, {...page, askedAt});
 			onChange();
-			if (folderRef.current !== asked) return;
-			setIsLost(false);
-			setIsLoading(false);
-			setProblem(undefined);
+			changeState(folder, () => ({}));
 		},
-		[connector, inbox, onChange],
+		[hub, inbox, onChange, changeState],
 	);
 
-	// At the beginning and when the folder changes
+	// At the beginning and when the place changes
 	useEffect(() => {
-		let isCurrent = true;
-
-		const load = async () => {
-			const list = inbox.getList(folder);
+		const load = async (folder: ServiceFolder) => {
+			const {id} = folder;
+			const list = inbox.getList(id);
 			if (list && Date.now() - list.loadedAt < FOLDER_CACHE_MS) return;
 
 			automaticPagesRef.current = 0;
-			setIsLost(false);
-			setIsLoading(true);
+			changeState(id, () => ({isLoading: true}));
 			try {
-				await loadFirstPage(folder);
+				await loadFirstPage(id);
 			} catch (error) {
-				if (!isCurrent) return;
-				setIsLost(isConnectionProblem(error));
-				setIsLoading(false);
-				setProblem(getErrorText(error));
-			} finally {
-				setIsStarting(false);
+				changeState(id, () => ({
+					problem: describe(folder, error),
+					isLost: isConnectionProblem(error),
+				}));
 			}
 		};
 
-		void load();
-		return () => {
-			isCurrent = false;
-		};
-	}, [folder, inbox, loadFirstPage]);
+		for (const folder of place.folders) void load(folder);
+	}, [place, inbox, loadFirstPage, changeState, describe]);
 
-	/** Asks for the folder on screen again. */
-	const refresh = useCallback(async () => {
-		if (isRefreshingRef.current) return;
+	/** Asks for some folders again: all are asked for, also if one fails. */
+	const refresh = useCallback(
+		async (folders: readonly ServiceFolder[]) => {
+			const load = async (folder: ServiceFolder) => {
+				const {id} = folder;
+				if (refreshingRef.current.has(id)) return;
 
-		isRefreshingRef.current = true;
-		const refreshed = folderRef.current;
-		try {
-			await loadFirstPage(refreshed);
-		} catch (error) {
-			// What is missing arrives on its own when the network is back
-			if (folderRef.current === refreshed && isConnectionProblem(error)) {
-				setIsLost(true);
-			}
+				refreshingRef.current.add(id);
+				try {
+					await loadFirstPage(id);
+				} catch (error) {
+					changeState(id, (previous = {}) => {
+						// What is missing arrives on its own when the network is back
+						if (isConnectionProblem(error)) return {...previous, isLost: true};
+						return previous.isLost
+							? {problem: describe(folder, error)}
+							: previous;
+					});
+					throw error;
+				} finally {
+					refreshingRef.current.delete(id);
+				}
+			};
 
-			throw error;
-		} finally {
-			isRefreshingRef.current = false;
-		}
-	}, [loadFirstPage]);
-
-	useRetry(isLost, async () => connector.runInBackground(refresh), {
-		startAgain: connection,
-		scope: folder,
-		onGiveUp(error) {
-			setIsLost(false);
-			setProblem(getErrorText(error));
+			const answers = await Promise.allSettled(
+				folders.map(async folder => load(folder)),
+			);
+			const problems = answers.flatMap((answer, index) =>
+				answer.status === 'rejected'
+					? [{folder: folders[index]!, error: answer.reason as unknown}]
+					: [],
+			);
+			return (
+				problems.find(({error}) => isConnectionProblem(error)) ?? problems[0]
+			);
 		},
-	});
+		[loadFirstPage, changeState, describe],
+	);
 
-	const switchFolder = (next: string | undefined) => {
-		if (!next || next === folderRef.current) return;
+	/** Asks again for what is on screen of a service: the rest can wait. */
+	const refreshService = useCallback(
+		async (serviceId: string) => {
+			const shown = placeRef.current.folders.filter(
+				({service}) => service.id === serviceId,
+			);
+			inbox.expireOthers(
+				serviceId,
+				shown.map(({id}) => id),
+			);
+			const problem = await refresh(shown);
+			if (problem) throw problem.error;
+		},
+		[inbox, refresh],
+	);
+
+	const lost = place.folders.filter(({id}) => states.get(id)?.isLost);
+	useRetry(
+		lost.length > 0,
+		async () =>
+			hub.runInBackground(async () => {
+				const problem = await refresh(lost);
+				if (problem) throw problem.error;
+			}),
+		{startAgain: connection, scope: place.id},
+	);
+
+	const switchPlace = (next: Place | undefined) => {
+		if (!next || next === placeRef.current) return;
 
 		// At once: another key can come before the next render
-		folderRef.current = next;
-		setFolder(next);
-		setIsLost(false);
-		setIsLoading(!inbox.getList(next));
-		setIsLoadingMore(false);
-		setProblem(undefined);
+		placeRef.current = next;
+		setPlace(next);
 		setPosition(undefined);
 	};
 
-	const list = inbox.getList(folder);
+	const {threads, next} = joinFolders(
+		place.folders.flatMap(({id}) => {
+			const list = inbox.getList(id);
+			return list
+				? [{...list, id, isStuck: Boolean(states.get(id)?.isStuck)}]
+				: [];
+		}),
+	);
+	/** Those without anything to show yet */
+	const missing = place.folders.filter(({id}) => !inbox.getList(id));
+	const isWaiting = missing.some(({id}) => states.get(id)?.isLoading);
+	const isLoading = place.folders.some(({id}) => states.get(id)?.isLoading);
+	const isLoadingMore = place.folders.some(
+		({id}) => states.get(id)?.isLoadingMore,
+	);
+
+	const hasSome = threads.length > 0;
+	useEffect(() => {
+		if (!isStarting || (isWaiting && !hasSome)) return;
+		// Nobody waits long for a service that does not answer
+		const timer = setTimeout(
+			() => {
+				setIsStarting(false);
+			},
+			isWaiting ? START_GRACE_MS : 0,
+		);
+		return () => {
+			clearTimeout(timer);
+		};
+	}, [isStarting, isWaiting, hasSome]);
 
 	const loadMore = async (isAutomatic = false) => {
-		if (!list?.hasMore || isLoadingMore) return;
+		const folder = place.folders.find(({id}) => id === next);
+		if (!folder || isLoadingMore) return;
 
-		setIsLoadingMore(true);
+		const {id} = folder;
+		changeState(id, previous => ({...previous, isLoadingMore: true}));
 		try {
 			const askedAt = inbox.now();
 			const load = async () =>
-				connector.getThreads(folder, {
+				hub.getThreads(id, {
 					isNextPage: true,
 					limit: getChatSettings().chatsAtOnce,
 				});
-			const page = isAutomatic
-				? await connector.runInBackground(load)
-				: await load();
-			inbox.addNextPage(folder, {...page, askedAt});
+			const page = isAutomatic ? await hub.runInBackground(load) : await load();
+			inbox.addNextPage(id, {...page, askedAt});
 			onChange();
+			changeState(id, previous => ({
+				...previous,
+				isLoadingMore: false,
+				isStuck: false,
+			}));
 		} catch (error) {
 			// Don't retry on its own after a failure
 			automaticPagesRef.current = MAX_AUTOMATIC_PAGES;
+			changeState(id, previous => ({
+				...previous,
+				isLoadingMore: false,
+				isStuck: true,
+			}));
 			if (!isAutomatic) {
-				onError(`Other chats not loaded: ${getErrorText(error)}`);
+				onError(`Other chats not loaded: ${describe(folder, error)}`);
 			}
 		}
-
-		if (folderRef.current === folder) setIsLoadingMore(false);
 	};
 
 	// The window can have become taller
@@ -178,8 +270,8 @@ export function useThreadList({
 		isShown &&
 		!isLoading &&
 		!isLoadingMore &&
-		list?.hasMore === true &&
-		list.threads.length < rows;
+		next !== undefined &&
+		threads.length < rows;
 	useEffect(() => {
 		if (!isShort || automaticPagesRef.current >= MAX_AUTOMATIC_PAGES) return;
 		automaticPagesRef.current++;
@@ -187,23 +279,34 @@ export function useThreadList({
 	});
 
 	return {
-		folder,
+		tabs,
+		place,
 		/** The same, also before the next render */
-		getFolder: useCallback(() => folderRef.current, []),
-		threads: list?.threads ?? [],
+		getPlace: useCallback(() => placeRef.current, []),
+		threads,
+		hasMore: next !== undefined,
 		position,
-		initialPosition: positionsRef.current.get(folder),
+		initialPosition: positionsRef.current.get(place.id),
 		isStarting,
 		isLoading,
 		isLoadingMore,
-		isLost,
-		problem,
-		isRefreshing: useCallback(() => isRefreshingRef.current, []),
-		refresh,
+		/** The services whose chats are still to come, with others on screen */
+		late: isWaiting && hasSome ? missing.map(({service}) => service) : [],
+		isLost: lost.length > 0,
+		problem: place.folders
+			.map(({id}) => states.get(id)?.problem)
+			.find(text => text !== undefined),
+		isRefreshing: useCallback(() => refreshingRef.current.size > 0, []),
+		/** Asks again for all that is on screen, and says what went wrong */
+		async refresh(): Promise<string | undefined> {
+			const problem = await refresh(placeRef.current.folders);
+			return problem && describe(problem.folder, problem.error);
+		},
+		refreshService,
 		loadMore,
-		switchFolder,
+		switchPlace,
 		keepPosition: useCallback((latest: ThreadListPosition) => {
-			positionsRef.current.set(folderRef.current, latest);
+			positionsRef.current.set(placeRef.current.id, latest);
 			setPosition(latest);
 		}, []),
 	};

@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import type {Connector} from '../../chat/connector.js';
+import type {Hub} from '../../chat/hub.js';
 import type {Thread} from '../../chat/types.js';
 import type {ClipboardContent} from '../../media/clipboard.js';
 import {getRefusal} from '../../chat/chat-commands.js';
@@ -25,13 +25,13 @@ export type Attachments = {
 
 /** For how long all of these can be seen; the first is the usual one. */
 export function getCommonViews(
-	connector: Pick<Connector, 'getMediaViews'>,
+	hub: Pick<Hub, 'getMediaViews'>,
 	threadId: string,
 	media: readonly MediaToSend[],
 ): readonly MediaView[] {
 	const kinds = [...new Set(media.map(({kind}) => kind))];
 	const [first = [], ...others] = kinds.map(kind =>
-		connector.getMediaViews(threadId, kind),
+		hub.getMediaViews(threadId, kind),
 	);
 	return first.filter(view => others.every(views => views.includes(view)));
 }
@@ -40,7 +40,7 @@ export const cannotDisappearMessage =
 	'Videos cannot disappear here: send them apart from what does';
 
 type AttachmentsOptions = {
-	readonly connector: Pick<Connector, 'getMediaViews'>;
+	readonly hub: Pick<Hub, 'getMediaViews'>;
 	readonly thread: Thread | undefined;
 	readonly readClipboard: () => Promise<ClipboardContent>;
 	readonly onMessage: (text: string) => void;
@@ -70,7 +70,7 @@ export type AttachmentsActions = {
 
 /** The photos and videos waiting to be sent, in each chat. */
 export function useAttachments({
-	connector,
+	hub,
 	thread,
 	readClipboard,
 	onMessage,
@@ -153,7 +153,7 @@ export function useAttachments({
 				...rest
 			} = byChatRef.current.get(id) ?? {};
 			const all = [...media, item];
-			if (!getCommonViews(connector, id, all).includes(view)) {
+			if (!getCommonViews(hub, id, all).includes(view)) {
 				throw new Error(cannotDisappearMessage);
 			}
 
@@ -166,9 +166,7 @@ export function useAttachments({
 
 	const current = thread && byChat.get(thread.id);
 	const views =
-		thread && current
-			? getCommonViews(connector, thread.id, current.media)
-			: [];
+		thread && current ? getCommonViews(hub, thread.id, current.media) : [];
 	return {
 		current,
 		views,
@@ -206,7 +204,7 @@ export function useAttachments({
 		changeView() {
 			const latest = getCurrent();
 			if (!thread || !latest) return;
-			const options = getCommonViews(connector, thread.id, latest.media);
+			const options = getCommonViews(hub, thread.id, latest.media);
 			const next = (options.indexOf(latest.view) + 1) % options.length;
 			change(thread.id, {...latest, view: options[next]!});
 		},

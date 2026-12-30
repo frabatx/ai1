@@ -67,7 +67,7 @@ const keepPinnedFirst = (threads: Thread[]): Thread[] => [
 ];
 
 /** When the oldest one was active; those above the others can be older */
-const getOldestTime = (threads: Thread[]): number =>
+export const getOldestTime = (threads: Thread[]): number =>
 	Math.min(
 		...threads
 			.filter(({isPinned}) => !isPinned)

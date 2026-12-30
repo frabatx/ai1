@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test, {type ExecutionContext} from 'ava';
+import type {ServiceInfo} from '../source/chat/connector.js';
 import type {Message, Thread} from '../source/chat/types.js';
 import {Inbox} from '../source/chat/inbox.js';
 import {makeGate} from './_fake-chat.js';
@@ -48,14 +49,22 @@ const makeThread = (
 	...changes,
 });
 
+const service: ServiceInfo = {
+	id: 'service',
+	name: 'Service',
+	shortName: 'SE',
+	colors: ['red'],
+};
+
 const makeInbox = (...threads: Thread[]) => {
 	const sent: string[] = [];
 	const answer: {gate?: Promise<void>; problem?: Error} = {};
 	const inbox = new Inbox({
 		folders: [
-			{id: 'primary', label: 'Primary'},
-			{id: 'requests', label: 'Requests', isRequests: true},
+			{id: 'primary', label: 'Primary', service},
+			{id: 'requests', label: 'Requests', isRequests: true, service},
 		],
+		getService: () => service,
 		async markAsSeen(_threadId, messageId, isLive) {
 			sent.push(`${messageId}${isLive ? ' live' : ''}`);
 			await answer.gate;
@@ -411,8 +420,8 @@ test.serial('after an interruption only a new page has it all', async t => {
 	const live = makeItem('live', 4);
 	const {inbox, read, load, openChat, sent} = makeInbox(makeThread(first));
 	openChat(first);
-	inbox.readState.interrupt();
-	inbox.readState.resume();
+	inbox.readState.interrupt(service.id);
+	inbox.readState.resume(service.id);
 	t.true(inbox.readState.isBehind('a'));
 
 	// The list tells of the like, and not of what came before it
@@ -429,7 +438,7 @@ test.serial('after an interruption only a new page has it all', async t => {
 	// Without a live connection a page is enough for what it has
 	const second = makeItem('second', 5);
 	openChat(first, missed, live, second);
-	inbox.readState.interrupt();
+	inbox.readState.interrupt(service.id);
 	inbox.receive(makeItem('third', 6));
 	t.is(await read(live, second, makeItem('third', 6)), 'second');
 });
@@ -440,13 +449,13 @@ test.serial(
 		const first = makeItem('first', 1);
 		const like = makeLike('like', 4);
 		const {inbox, read, load, openChat} = makeInbox(makeThread(first));
-		inbox.readState.interrupt();
+		inbox.readState.interrupt(service.id);
 		openChat(first);
 		t.true(inbox.readState.isBehind('a'));
 		// Live again, but not from where it stopped: something came at 3
 		inbox.receive(like);
 		t.is(await read(first), undefined);
-		inbox.readState.resume();
+		inbox.readState.resume(service.id);
 		t.is(await read(first), undefined);
 		t.true(inbox.readState.isBehind('a'));
 		openChat(first, makeItem('missed', 3));
@@ -454,7 +463,7 @@ test.serial(
 		t.is(await read(first, makeItem('missed', 3)), 'like');
 
 		// What was known before asking for the page has nothing missing before it
-		inbox.readState.interrupt();
+		inbox.readState.interrupt(service.id);
 		load([makeThread(makeLike('second like', 5), true)]);
 		openChat(first, makeItem('missed', 3));
 		t.is(await read(first, makeItem('missed', 3)), 'second like');

@@ -6,7 +6,7 @@ import {
 	getSettingLabel,
 } from '../../utils/app-settings.js';
 import {getErrorText} from '../../utils/error-text.js';
-import {useConnector} from '../context/connector-context.js';
+import {useHub} from '../context/hub-context.js';
 import FullScreen from './full-screen.js';
 
 type SettingsViewProperties = {
@@ -15,8 +15,8 @@ type SettingsViewProperties = {
 
 /** Changes the settings without leaving the app; each change is saved at once. */
 export default function SettingsView({onClose}: SettingsViewProperties) {
-	const connector = useConnector();
-	const settings = [...appSettings, ...connector.settings];
+	const hub = useHub();
+	const settings = [...appSettings, ...hub.getSettings()];
 	const labelWidth = Math.max(...settings.map(({label}) => label.length)) + 3;
 	const [selectedIndex, setSelectedIndex] = useState(0);
 	const [, refresh] = useReducer((count: number) => count + 1, 0);
@@ -79,7 +79,7 @@ export default function SettingsView({onClose}: SettingsViewProperties) {
 				<Text>{selected.help}</Text>
 				{problem && <Text color="red">{problem}</Text>}
 				<Box flexDirection="column" marginTop={1}>
-					{connector.getReport().map(({text, isWarning}) => (
+					{hub.getReport().map(({text, isWarning}) => (
 						<Text
 							key={text}
 							color={isWarning ? 'yellow' : undefined}

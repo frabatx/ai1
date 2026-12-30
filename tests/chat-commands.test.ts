@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'ava';
 import {Jimp} from 'jimp';
+import type {Hub} from '../source/chat/hub.js';
 import type {ChatCommandContext} from '../source/chat/chat-commands.js';
 import {notLoadedMessage} from '../source/utils/error-text.js';
 import {FakeConnector, makeMessage, makeThread} from './_fake-chat.js';
@@ -19,7 +20,8 @@ const thread = makeThread('alice');
 function makeContext(changes: Partial<ChatCommandContext> = {}) {
 	const connector = new FakeConnector();
 	const context: ChatCommandContext = {
-		connector,
+		// With one service, what is asked of it is the same
+		hub: connector as unknown as Hub,
 		thread,
 		messages: [],
 		isReady: true,

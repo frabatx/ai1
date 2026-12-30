@@ -23,7 +23,19 @@ alice                                                  bob +2   Live
 Enter send   Tab messages   : commands   ^V photo              Esc inbox
 ```
 
-- **First row**: the folders, or the name of the open chat; then what arrived in the other chats, which stays there until they are opened, and the state of the connection.
+With more than one service the first number has the chats of all of them together, and each of the others a service with its folders. The two letters say where a chat is:
+
+```
+[1 All 3]   2 IG 1    3 TG 2                          1-21 of 60+   Live
+>*  IG alice          Are you coming tonight?                      13:14
+ *  TG Book club      dave  I like it                              13:02
+```
+
+```
+ 1 All 3    2 Instagram [Primary 1] General ?  Requests ?    3 TG 2
+```
+
+- **First row**: the folders, or the name of the open chat; then what arrived in the other chats, which stays there until they are opened, and the state of the connection. With more services, `Live` if they all are, or else which ones are not.
 - **Rows of the list**: `>` selected, `*` new messages, `m` muted. The number of new messages of a folder is known only after loading it; before that there is a `?`.
 - **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Photos, videos, posts, reels and stories have a thin frame (`PixelFrame`) that goes through the colours of their service; with small thumbnails there is no frame, and in narrow windows no picture. The number in brackets is the one for `:view` and never changes while the chat is open.
 - **Last row**: the keys that work at that moment, or for a few seconds the result of the last action.
@@ -66,6 +78,15 @@ The list, the pages of messages and the live connection tell the same things at 
 - a receipt goes out once for each item, even when `u` and the open chat ask for it together, and is tried again if the connection was down. What arrives before it is answered stays to read.
 
 `u` in the list marks the selected chat as read, which the others can see, or as unread. The help line says which of the two, and if something changes right before the key is pressed nothing is marked.
+
+### More than one service
+
+`Hub` makes all the open services look like one: see [connectors.md](connectors.md). `getTabs` says what each number opens, and `joinFolders` makes one list of the first folder of every service:
+
+- The chats are by the time of the last message. A busy service gets less far back with the same number of chats: what is older than its last one stays hidden until its next page is here, or those chats would come up in the middle of the list.
+- There is one copy of each folder, whichever number shows it: a service opened after the list with all of them asks for nothing.
+- What goes wrong with a service stays there. If its chats don't come, those of the others are shown after a few seconds; if its connection drops, only its chats are caught up later; if it can't be opened at all, the app says why and opens the others.
+- A search looks in the service on screen, or in all of them.
 
 ### Texts are not lost
 
@@ -127,30 +148,31 @@ Ink knows nothing about the mouse. `MouseProvider` asks the terminal for its eve
 
 ## Components
 
-| Component or hook                         | What it does                                                                                     |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `ChatView`                                | Puts together the hooks below, decides what is on screen and who gets the keys                   |
-| `StartScreen`, `Loader`                   | What there is while the chats, or the messages, load                                             |
-| `MediaPreview`, `PixelFrame`              | A photo, video or post in a conversation, and its frame                                          |
-| `QrCode`                                  | A code to log in with the phone                                                                  |
-| `VoiceBar`, `VoiceNote`                   | The voice message being listened to, and each of them in a conversation                          |
-| `ChatHeader`, `KeyHelp`                   | First and last row                                                                               |
-| `ThreadList`                              | Draws only the visible rows; `onPositionChange` lets `ChatView` restore the position             |
-| `ScrollView`                              | Draws all its content and shows a part of it by means of negative margins                        |
-| `MessageList`                             | Days, senders, messages and thumbnails                                                           |
-| `InputBox`, `TextInput`                   | Composer with suggestions for commands and paths                                                 |
-| `ViewOncePrompt`, `ReactionPicker`        | Take the place of the composer and have their own keys                                           |
-| `useChatSearch`                           | Searches while typing and discards late answers                                                  |
-| `useThreadList`, `useOpenChat`            | The list of a folder and the open chat: loading, trying again, older ones                        |
-| `useAttachments`, `useOutbox`             | See [Photos to send](#photos-to-send)                                                            |
-| `useLiveEvents`                           | Puts what comes live in `Inbox` and `History`                                                    |
-| `useMediaOpener`                          | Opens photos, videos and reels, with the confirmation for view-once media                        |
-| `useVoicePlayer`, `useVoicePlayback`      | See [Voice messages](#voice-messages)                                                            |
-| `useSeenMarker`, `useWindowFocus`         | See [Seen](#seen)                                                                                |
-| `useEscapeSequences`                      | See [Navigation](#navigation), with `useEscapeLock`                                              |
-| `useConnection`, `useCatchUp`, `useRetry` | See [Without a connection](#without-a-connection)                                                |
-| `useIncompleteNews`                       | See [Requests and view-once media](#requests-and-view-once-media)                                |
-| `Inbox`, `ReadState`, `History`           | Not components: what the screen shows, see [Chats in memory](#chats-in-memory) and [Seen](#seen) |
+| Component or hook                          | What it does                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `ChatView`                                 | Puts together the hooks below, decides what is on screen and who gets the keys                   |
+| `StartScreen`, `Loader`                    | What there is while the chats, or the messages, load                                             |
+| `MediaPreview`, `PixelFrame`               | A photo, video or post in a conversation, and its frame                                          |
+| `QrCode`                                   | A code to log in with the phone                                                                  |
+| `ServiceBadge`                             | The two letters of a service                                                                     |
+| `VoiceBar`, `VoiceNote`                    | The voice message being listened to, and each of them in a conversation                          |
+| `ChatHeader`, `KeyHelp`                    | First and last row                                                                               |
+| `ThreadList`                               | Draws only the visible rows; `onPositionChange` lets `ChatView` restore the position             |
+| `ScrollView`                               | Draws all its content and shows a part of it by means of negative margins                        |
+| `MessageList`                              | Days, senders, messages and thumbnails                                                           |
+| `InputBox`, `TextInput`                    | Composer with suggestions for commands and paths                                                 |
+| `ViewOncePrompt`, `ReactionPicker`         | Take the place of the composer and have their own keys                                           |
+| `useChatSearch`                            | Searches while typing and discards late answers                                                  |
+| `useThreadList`, `useOpenChat`             | The list on screen and the open chat: loading, trying again, older ones                          |
+| `useAttachments`, `useOutbox`              | See [Photos to send](#photos-to-send)                                                            |
+| `useLiveEvents`                            | Puts what comes live in `Inbox` and `History`                                                    |
+| `useMediaOpener`                           | Opens photos, videos and reels, with the confirmation for view-once media                        |
+| `useVoicePlayer`, `useVoicePlayback`       | See [Voice messages](#voice-messages)                                                            |
+| `useSeenMarker`, `useWindowFocus`          | See [Seen](#seen)                                                                                |
+| `useEscapeSequences`                       | See [Navigation](#navigation), with `useEscapeLock`                                              |
+| `useConnections`, `useCatchUp`, `useRetry` | See [Without a connection](#without-a-connection)                                                |
+| `useIncompleteNews`                        | See [Requests and view-once media](#requests-and-view-once-media)                                |
+| `Inbox`, `ReadState`, `History`            | Not components: what the screen shows, see [Chats in memory](#chats-in-memory) and [Seen](#seen) |
 
 ### ScrollView
 
@@ -163,5 +185,5 @@ Ink knows nothing about the mouse. `MouseProvider` asks the terminal for its eve
 ## Performance
 
 - A list redraws only its visible rows.
-- Requests are made only when needed: one page of chats at the start (more only to fill the screen), a folder when it is opened, older messages when scrolling to the top.
+- Requests are made only when needed: one page of chats for each service at the start (more only to fill the screen), a folder when it is opened, older messages when scrolling to the top.
 - New messages arrive through the realtime connection. After an interruption the open chat is caught up with its latest page.

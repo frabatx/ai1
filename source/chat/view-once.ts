@@ -8,7 +8,7 @@ import {
 	isPlayerInstalled,
 	missingPlayerMessage,
 } from '../media/video-player.js';
-import type {Connector} from './connector.js';
+import type {Hub} from './hub.js';
 import type {ViewOnceMessage} from './types.js';
 import {toViewerItem, type OpenResult, type ViewerItem} from './viewable.js';
 
@@ -91,10 +91,7 @@ export type ViewOnceOptions = {
  */
 export async function openViewOnce(
 	message: ViewOnceMessage,
-	connector: Pick<
-		Connector,
-		'getService' | 'getMessage' | 'markAsOpened' | 'download'
-	>,
+	hub: Pick<Hub, 'getService' | 'getMessage' | 'markAsOpened' | 'download'>,
 	{
 		signal,
 		canShowVideos,
@@ -103,7 +100,7 @@ export async function openViewOnce(
 	}: ViewOnceOptions,
 ): Promise<OpenResult> {
 	const {mediaKind, viewMode, username, threadId, id} = message;
-	const {name} = connector.getService(threadId);
+	const {name} = hub.getService(threadId);
 	const getItem = async (current: ViewOnceMessage) => {
 		if (!current.media) {
 			throw new ViewOnceProblem(`${name} did not send it here`);
@@ -130,13 +127,13 @@ export async function openViewOnce(
 
 		return prepare(
 			{...item, isEphemeral: true},
-			connector.download(item.file),
+			hub.download(item.file),
 			signal,
 		);
 	};
 
 	const askAgain = async (): Promise<OpenResult | ViewOnceMessage> => {
-		const latest = await connector.getMessage(threadId, id);
+		const latest = await hub.getMessage(threadId, id);
 		if (latest?.itemType !== 'view_once') {
 			throw new ViewOnceProblem(`${name} no longer has it in this chat`);
 		}
@@ -183,7 +180,7 @@ export async function openViewOnce(
 	}
 
 	signal.throwIfAborted();
-	await connector.markAsOpened(threadId, id, current.openCount > 0);
+	await hub.markAsOpened(threadId, id, current.openCount > 0);
 	return {item, updated: withOpenCount(current, current.openCount + 1)};
 }
 

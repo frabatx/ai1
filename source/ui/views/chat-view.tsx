@@ -21,6 +21,7 @@ import MessageList from '../components/message-list.js';
 import InputBox from '../components/input-box.js';
 import ChatHeader, {
 	type Notice as ChatNotice,
+	type PlaceSummary,
 } from '../components/chat-header.js';
 import KeyHelp from '../components/key-help.js';
 import FreeSpace from '../components/free-space.js';
@@ -30,7 +31,7 @@ import ScrollView, {
 	type ScrollPosition,
 	type ScrollViewRef,
 } from '../components/scroll-view.js';
-import {useConnector} from '../context/connector-context.js';
+import {useHub} from '../context/hub-context.js';
 import {
 	acceptFirstMessage,
 	getRefusal,
@@ -48,7 +49,7 @@ import ReactionPicker from '../components/reaction-picker.js';
 import VoiceBar from '../components/voice-bar.js';
 import {useAttachments} from '../hooks/use-attachments.js';
 import {useCatchUp} from '../hooks/use-catch-up.js';
-import {useConnection} from '../hooks/use-connection.js';
+import {useConnections} from '../hooks/use-connections.js';
 import {useEscapeLock, useEscapeSequences} from '../hooks/use-escape.js';
 import {getImageProtocol} from '../image-protocol.js';
 import {useIncompleteNews} from '../hooks/use-incomplete-news.js';
@@ -69,6 +70,7 @@ import {useSeenMarker} from '../hooks/use-seen-marker.js';
 import {replaceMessage} from '../../chat/chat-updates.js';
 import {History} from '../../chat/history.js';
 import {Inbox} from '../../chat/inbox.js';
+import {getNextPlace, type Place} from '../../chat/tabs.js';
 import {getMessagePreviewText} from '../../chat/thread-utils.js';
 import {readClipboard as readSystemClipboard} from '../../media/clipboard.js';
 import {describeMedia} from '../../media/to-send.js';
@@ -114,8 +116,7 @@ export default function ChatView({
 	playVoice,
 }: ChatViewProps) {
 	const {exit} = useApp();
-	const connector = useConnector();
-	const {folders} = connector;
+	const hub = useHub();
 	const {columns: width, rows: height} = useWindowSize();
 	const isWindowFocused = useWindowFocus();
 	const imageProtocol = getImageProtocol();
@@ -124,11 +125,8 @@ export default function ChatView({
 	// The chats and their messages are kept outside of React, up to date with
 	// whatever arrives: to call after each change, for the screen to show it
 	const [, showChanges] = useReducer((version: number) => version + 1, 0);
-	const inbox = useMemo(() => new Inbox(connector), [connector]);
-	const history = useMemo(
-		() => new History(connector, inbox),
-		[connector, inbox],
-	);
+	const inbox = useMemo(() => new Inbox(hub), [hub]);
+	const history = useMemo(() => new History(hub, inbox), [hub, inbox]);
 	const {readState} = inbox;
 
 	const [notices, setNotices] = useState<ReadonlyMap<string, ChatNotice>>(
@@ -160,29 +158,34 @@ export default function ChatView({
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
 	const {notice, showMessage, showError} = useNotice();
-	const [reconnections, setReconnections] = useState(0);
-	const {
-		status,
-		problem: liveProblem,
-		reconnect,
-	} = useConnection({
-		connector,
-		onDropped() {
-			readState.interrupt();
+	const {connections, reconnect} = useConnections({
+		hub,
+		onDropped(serviceId) {
+			readState.interrupt(serviceId);
 		},
-		onBack() {
-			readState.resume();
-			setReconnections(count => count + 1);
+		onBack(serviceId) {
+			readState.resume(serviceId);
 		},
 		onMessage: showMessage,
 		onError: showError,
 	});
 
+	const getConnection = (threadId: string) => {
+		const service = hub.getService(threadId);
+		return connections.find(connection => connection.service === service);
+	};
+
+	useEffect(() => {
+		for (const {service, problem} of hub.closed) {
+			showError(hub.sign(service, problem));
+		}
+	}, [hub, showError]);
+
 	const chat = useOpenChat({
-		connector,
+		hub,
 		inbox,
 		history,
-		connection: status,
+		getConnection: threadId => getConnection(threadId)?.status ?? '',
 		onChange: showChanges,
 		onFound(person, thread) {
 			const typed = drafts.get(person.id);
@@ -194,20 +197,29 @@ export default function ChatView({
 	const {thread: currentThread, status: chatStatus} = chat;
 	const messages = history.getShown(currentThread?.id);
 	const selectedMessage = messages.find(({id}) => id === selectedId);
+	const openService = currentThread && hub.getService(currentThread.id);
+	const openConnection = currentThread && getConnection(currentThread.id);
 
-	const search = useChatSearch({connector, onError: showError});
+	const search = useChatSearch({hub, onError: showError});
 	const list = useThreadList({
-		connector,
+		hub,
 		inbox,
-		connection: status,
+		connection: connections.map(({status}) => status).join(' '),
 		isShown: currentThread === undefined && search.mode === undefined,
 		rows: height - LIST_CHROME_ROWS,
 		onChange: showChanges,
 		onError: showError,
 	});
+	/** If it fails, the list stays as it is */
+	const refreshOnItsOwn = (threadId: string) => {
+		const {id} = hub.getService(threadId);
+		hub
+			.runInBackground(async () => list.refreshService(id))
+			.catch(() => undefined);
+	};
 
 	const voice = useVoicePlayer({
-		connector,
+		hub,
 		play: playVoice,
 		messages,
 		threadId: chatStatus === 'ready' ? currentThread?.id : undefined,
@@ -219,7 +231,7 @@ export default function ChatView({
 		voice,
 	);
 	const media = useMediaOpener({
-		connector,
+		hub,
 		isRequest: Boolean(currentThread?.isRequest),
 		// Opening something and leaving the chat is changing one's mind
 		getVisit: chat.getVisit,
@@ -262,17 +274,17 @@ export default function ChatView({
 	isReadingRef.current = isReading;
 
 	useSeenMarker({
-		connector,
+		hub,
 		threadId: currentThread?.id,
 		messages,
 		readState,
 		isReading,
-		connection: status,
+		connection: openConnection?.status ?? '',
 		onSeen: showChanges,
 	});
 
 	useLiveEvents({
-		connector,
+		hub,
 		inbox,
 		history,
 		onChange: showChanges,
@@ -283,61 +295,63 @@ export default function ChatView({
 			if (thread?.muted === true || (isOpen && isReadingRef.current)) return;
 
 			const title = thread?.title ?? `@${message.username}`;
+			const {name, shortName} = hub.getService(threadId);
 			if (!isOpen) {
 				setNotices(previous => {
 					// The latest goes last
 					const updated = new Map(previous);
 					updated.delete(threadId);
 					return updated.set(threadId, {
-						title,
+						title: hub.hasMany ? `${shortName} ${title}` : title,
 						count: (previous.get(threadId)?.count ?? 0) + 1,
 					});
 				});
 			}
 
-			sendDesktopNotification({title, message: getMessagePreviewText(message)});
+			sendDesktopNotification({
+				title: hub.hasMany ? `${title} (${name})` : title,
+				message: getMessagePreviewText(message),
+			});
 		},
-		onUnlisted() {
-			inbox.expireOthers(list.getFolder());
-			// On its own: if it fails, the list stays as it is
-			connector.runInBackground(list.refresh).catch(() => undefined);
+		onUnlisted(threadId) {
+			refreshOnItsOwn(threadId);
 		},
 	});
 
 	useIncompleteNews({
-		connector,
+		hub,
 		getOpenThreadId: chat.getId,
 		// What is loading now was asked for before
 		isLoading: () =>
 			list.isRefreshing() ||
 			(chat.getId() !== undefined && chat.getStatus() === 'loading'),
 		refreshMessages: chat.refresh,
-		async refreshThreads() {
-			inbox.expireOthers(list.getFolder());
-			await list.refresh();
+		async refreshThreads(threadIds) {
+			const ids = new Set(threadIds.map(id => hub.getService(id).id));
+			await Promise.all([...ids].map(async id => list.refreshService(id)));
 		},
 	});
 
 	useCatchUp({
-		connector,
-		status,
-		reconnections,
+		hub,
+		connections,
 		openThreadId: currentThread?.id,
+		openConnection,
 		isBehind:
 			chatStatus === 'ready' &&
 			currentThread !== undefined &&
 			history.isBehind(currentThread.id),
 		visit: chat.visit,
 		refreshMessages: chat.refresh,
-		refreshThreads: list.refresh,
+		refreshThreads: list.refreshService,
 	});
 
 	// Close the live connection when leaving, not every time its status changes
 	useEffect(
 		() => () => {
-			void connector.close();
+			void hub.close();
 		},
-		[connector],
+		[hub],
 	);
 
 	/** From the list, without opening the chat */
@@ -369,7 +383,7 @@ export default function ChatView({
 						: 'Not marked: open the chat to read it',
 				);
 			} else {
-				await connector.markAsUnread(id);
+				await hub.markAsUnread(id);
 				readState.markUnread(id);
 				showMessage(`Marked as unread: ${title}`);
 			}
@@ -417,13 +431,14 @@ export default function ChatView({
 
 	const refreshByHand = async () => {
 		showMessage('Refreshing...');
-		try {
-			await list.refresh();
-			await reconnect();
-			showMessage('Up to date');
-		} catch (error) {
-			showError(getErrorText(error));
-		}
+		const {folders} = list.getPlace();
+		const problems = [
+			await list.refresh(),
+			await reconnect(folders.map(({service}) => service)),
+		];
+		const problem = problems.find(text => text !== undefined);
+		if (problem) showError(problem);
+		else showMessage('Up to date');
 	};
 
 	const handleOpenSettings = useCallback(() => {
@@ -434,7 +449,7 @@ export default function ChatView({
 	}, []);
 
 	const attachments = useAttachments({
-		connector,
+		hub,
 		thread: currentThread,
 		readClipboard,
 		onMessage: showMessage,
@@ -449,7 +464,7 @@ export default function ChatView({
 	};
 
 	const outbox = useOutbox({
-		connector,
+		hub,
 		inbox,
 		history,
 		messages,
@@ -504,7 +519,7 @@ export default function ChatView({
 
 		const isPlain = restsRef.current.get(thread.id) === typed;
 		const result = await parseAndDispatchChatCommand(typed, {
-			connector,
+			hub,
 			thread,
 			messages: history.getShown(thread.id),
 			// The selection can have moved since the last render
@@ -520,9 +535,9 @@ export default function ChatView({
 				inbox.accept(accepted);
 				showChanges();
 				// The other folders load again when they are opened
-				const folder = folders.find(({id}) => id === list.getFolder());
-				if (!folder?.isRequests) {
-					connector.runInBackground(list.refresh).catch(() => undefined);
+				const {folders} = list.getPlace();
+				if (!folders.some(({isRequests}) => isRequests)) {
+					refreshOnItsOwn(accepted.id);
 				}
 			},
 			onUnsent(message) {
@@ -568,7 +583,7 @@ export default function ChatView({
 		setIsReacting(false);
 		if (!currentThread || !selectedMessage) return;
 		try {
-			await connector.sendReaction(currentThread.id, selectedMessage.id, emoji);
+			await hub.sendReaction(currentThread.id, selectedMessage.id, emoji);
 			showMessage(`${emoji} sent`);
 		} catch (error) {
 			showError(getErrorText(error));
@@ -695,14 +710,13 @@ export default function ChatView({
 		if (key.ctrl) return;
 
 		if (key.tab) {
-			const step = key.shift ? folders.length - 1 : 1;
-			const index = folders.findIndex(({id}) => id === list.folder);
-			list.switchFolder(folders[(index + step) % folders.length]?.id);
+			const step = key.shift ? -1 : 1;
+			list.switchPlace(getNextPlace(list.tabs, list.place, step));
 			return;
 		}
 
 		if (/^[1-9]$/.test(input)) {
-			list.switchFolder(folders[Number(input) - 1]?.id);
+			list.switchPlace(list.tabs[Number(input) - 1]?.places[0]);
 			return;
 		}
 
@@ -713,12 +727,12 @@ export default function ChatView({
 			}
 
 			case '/': {
-				search.start('chats');
+				search.start('chats', list.place.service);
 				break;
 			}
 
 			case '@': {
-				search.start('people');
+				search.start('people', list.place.service);
 				break;
 			}
 
@@ -815,6 +829,11 @@ export default function ChatView({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [messages, isSettingsOpen]);
 
+	// Where they are all of the same service, the top of the screen says it
+	const getListService =
+		hub.hasMany && !list.place.service
+			? (threadId: string) => hub.getService(threadId)
+			: undefined;
 	const renderThreads = () => {
 		if (search.mode) {
 			const canChoose =
@@ -826,6 +845,7 @@ export default function ChatView({
 						isSearchMode
 						isActive={canChoose}
 						threads={search.results ?? list.threads}
+						getService={getListService}
 						emptyMessage={`Nobody found for "${search.query.trim()}"`}
 						onSelect={thread => {
 							search.close();
@@ -851,8 +871,9 @@ export default function ChatView({
 
 		return (
 			<ThreadList
-				key={list.folder}
+				key={list.place.id}
 				threads={list.threads}
+				getService={getListService}
 				drafts={drafts}
 				emptyMessage={
 					list.isLost
@@ -988,13 +1009,13 @@ export default function ChatView({
 								messages={messages}
 								selectedMessageId={selectedId ?? replyTo?.id}
 								viewNumbers={viewNumbers}
-								colors={connector.getService(thread.id).colors}
+								colors={hub.getService(thread.id).colors}
 							/>
 						</ScrollView>
 					) : chatStatus === 'loading' ? (
 						<Loader
 							text={emptyChatTexts.loading}
-							colors={connector.getService(thread.id).colors}
+							colors={hub.getService(thread.id).colors}
 						/>
 					) : (
 						<Box flexGrow={1} justifyContent="center" alignItems="center">
@@ -1011,8 +1032,21 @@ export default function ChatView({
 		</>
 	);
 
+	// In a list of them all, all of them; and also those that are closed, if
+	// there is only one left
+	const shownService =
+		openService ?? (hub.hasMany ? list.place.service : undefined);
+	const shownConnections = connections.filter(
+		({service}) => !shownService || service === shownService,
+	);
+	const getLiveProblem = () => {
+		const wrong = shownConnections.find(({problem}) => problem !== undefined);
+		return wrong && hub.sign(wrong.service, wrong.problem!);
+	};
+
 	// What went wrong with the list has nothing to do with the open chat
 	const getProblem = () => {
+		const liveProblem = getLiveProblem();
 		if (!currentThread) return list.problem ?? liveProblem;
 		// Something may have arrived all the same: then the text is not there
 		const isPartial = messages.length > 0;
@@ -1030,31 +1064,44 @@ export default function ChatView({
 			return {text: 'Loading older messages...', isError: false};
 		}
 
-		return list.isLoadingMore && !currentThread
+		if (currentThread) return undefined;
+		if (list.late.length > 0) {
+			const names = list.late.map(({name}) => name).join(' and ');
+			return {text: `Still loading ${names}...`, isError: false};
+		}
+
+		return list.isLoadingMore
 			? {text: 'Loading more chats...', isError: false}
 			: undefined;
 	};
 
+	const getSummary = ({folders}: Place): PlaceSummary => {
+		const loaded = folders
+			.map(({id}) => inbox.getList(id))
+			.filter(folder => folder !== undefined);
+		if (loaded.length === 0) return {};
+		const threads = loaded.flatMap(({threads}) => threads);
+		return {
+			unread: threads.filter(({unread}) => unread).length,
+			hasMore: loaded.some(({hasMore}) => hasMore),
+		};
+	};
+
 	const renderHeader = () => (
 		<ChatHeader
-			status={status}
+			connections={shownConnections}
 			searchMode={search.mode}
 			thread={currentThread}
+			service={hub.hasMany ? shownService : undefined}
 			notices={[...notices.values()]}
 			hasNewBelow={
 				Boolean(currentThread?.unread) && !isAtEnd && chatStatus === 'ready'
 			}
-			folder={list.folder}
-			folders={folders.map(({id, label}) => {
-				const loaded = inbox.getList(id);
-				return {
-					id,
-					label,
-					unread: loaded?.threads.filter(({unread}) => unread).length,
-					hasMore: loaded?.hasMore,
-				};
-			})}
+			tabs={list.tabs}
+			current={list.place}
+			getSummary={getSummary}
 			total={list.threads.length}
+			hasMore={list.hasMore}
 			offset={list.position?.offset ?? 0}
 			rows={list.position?.rows}
 		/>
@@ -1086,6 +1133,12 @@ export default function ChatView({
 		screen: search.mode ? 'search' : currentThread ? 'chat' : 'threads',
 		hasVimKeys: settings.vimKeys && messages.length > 0,
 		isSettingsQuery,
+		serviceTabs: hub.hasMany ? list.tabs.length : undefined,
+		hasFolders:
+			!hub.hasMany ||
+			list.tabs.some(
+				({places}) => places.length > 1 && places.includes(list.place),
+			),
 		isSelectedUnread: Boolean(
 			list.threads.find(({id}) => id === list.position?.threadId)?.unread,
 		),

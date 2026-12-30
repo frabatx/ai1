@@ -147,7 +147,9 @@ test('a draft waits in its own chat', async t => {
 	await waitFor(/alice +Draft {2}to alice/);
 	await press(DOWN, ENTER);
 	await waitFor(/^bob [^]*> Message/);
-	await press(ESCAPE, UP, ENTER);
+	await press(ESCAPE);
+	await waitFor('hello from carol');
+	await press(UP, ENTER);
 	await waitFor(/^alice [^]*> to alice/);
 });
 
@@ -407,7 +409,7 @@ test('d saves the photo that is selected when it is pressed', async t => {
 	write(`${UP}d`);
 	await waitFor('Saved in');
 	const directory = path.join(dataDir, 'downloads');
-	t.deepEqual(await fs.readdir(directory), ['media_alice_two.jpg']);
+	t.deepEqual(await fs.readdir(directory), ['media_service_alice_two.jpg']);
 });
 
 test('what others have read is told only of what is here', async t => {

@@ -1,13 +1,13 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
-import {ENTER, ESCAPE, TAB, openApp} from './_fake-chat.js';
+import {ENTER, ESCAPE, TAB, makeHub, openApp} from './_fake-chat.js';
 
 const {DemoConnector} = await import('../source/demo/demo-connector.js');
 
 test('the demo shows and answers without any service', async t => {
 	const connector = new DemoConnector();
-	const {waitFor, press} = await openApp(t, connector);
+	const {waitFor, press} = await openApp(t, makeHub(connector));
 	await waitFor(/>\* +Ada/);
 	await press(ENTER);
 	await waitFor('Wonderful! Where is it?');

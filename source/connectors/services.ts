@@ -9,7 +9,10 @@ export type Service = {
 	readonly settings: readonly AppSetting[];
 	/** Whether someone has logged in on this computer: nothing is asked for */
 	readonly isLoggedIn: () => boolean | Promise<boolean>;
-	/** Opens the chats of who has logged in, or throws why it cannot */
+	/**
+	 * Opens the chats of who has logged in, or throws why it cannot. The others
+	 * wait for it: what depends on the network goes on later, on its own
+	 */
 	readonly open: () => Promise<Connector>;
 };
 

@@ -40,13 +40,13 @@ To update: `git pull`, `npm ci` and `npm run build`. To remove it: `ai1 logout i
 
 The bottom row suggests the keys that are useful at that moment, as many as fit.
 
-| Where     | Keys                                                                                                                                                                                                                         |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chat list | `Enter` opens a chat, `/` searches chats, `@` searches people, `Tab` or a number changes folder, `u` marks as read or unread, `s` opens the settings, `r` refreshes, `q` quits                                               |
-| Writing   | `Enter` sends, `Tab` goes to the messages, `Ctrl+V` attaches the photos and videos you copied, `Tab` then chooses how long they stay, `Backspace` takes away the last one, `:` starts a command, `Esc` goes back to the list |
-| Messages  | `j`/`k` or the arrows move, `g`/`G` go to the first and the last one, `Enter` opens or plays, `r` replies, `a` reacts, `d` downloads, `:` writes a command about that message, `i`, `Tab` or `Esc` go back to writing        |
-| Listening | In the list and in every chat, also while writing: `Ctrl+P` pauses, `Ctrl+S` changes the speed, `Ctrl+B`/`Ctrl+F` go back and forward by 5 seconds, `Ctrl+X` closes                                                          |
-| Video     | `space` pauses, the arrows skip 5 seconds, `m` turns the sound on or off, `o` opens it in the browser if it can, `Esc` closes. One to view once can only be paused, muted or closed                                          |
+| Where     | Keys                                                                                                                                                                                                                                               |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chat list | `Enter` opens a chat, `/` searches chats, `@` searches people, `Tab` or a number changes folder (with more services, a number changes service and `Tab` its folder), `u` marks as read or unread, `s` opens the settings, `r` refreshes, `q` quits |
+| Writing   | `Enter` sends, `Tab` goes to the messages, `Ctrl+V` attaches the photos and videos you copied, `Tab` then chooses how long they stay, `Backspace` takes away the last one, `:` starts a command, `Esc` goes back to the list                       |
+| Messages  | `j`/`k` or the arrows move, `g`/`G` go to the first and the last one, `Enter` opens or plays, `r` replies, `a` reacts, `d` downloads, `:` writes a command about that message, `i`, `Tab` or `Esc` go back to writing                              |
+| Listening | In the list and in every chat, also while writing: `Ctrl+P` pauses, `Ctrl+S` changes the speed, `Ctrl+B`/`Ctrl+F` go back and forward by 5 seconds, `Ctrl+X` closes                                                                                |
+| Video     | `space` pauses, the arrows skip 5 seconds, `m` turns the sound on or off, `o` opens it in the browser if it can, `Esc` closes. One to view once can only be paused, muted or closed                                                                |
 
 For who is used to vim, `chat.vimKeys` makes `Esc` go from writing to the messages, and `i` back. The mouse works too: click a chat, a message or a point of the text, and scroll.
 

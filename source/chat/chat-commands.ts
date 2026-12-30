@@ -8,14 +8,14 @@ import {getChatSettings} from '../utils/chat-settings.js';
 import {findDroppedFiles, resolveUserPath} from '../utils/path-utils.js';
 import {readAll} from '../media/media-download.js';
 import {readMedia, type MediaToSend} from '../media/to-send.js';
-import type {Connector} from './connector.js';
+import type {Hub} from './hub.js';
 import type {Message, Thread} from './types.js';
 import {isViewable, pickFile} from './viewable.js';
 
 const logger = createContextualLogger('ChatCommands');
 
 export type ChatCommandContext = {
-	readonly connector: Connector;
+	readonly hub: Hub;
 	/** The open chat, and what is shown of it */
 	readonly thread: Thread;
 	readonly messages: readonly Message[];
@@ -161,7 +161,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 				}
 			}
 
-			await context.connector.sendReaction(
+			await context.hub.sendReaction(
 				context.thread.id,
 				messageToReactTo.id,
 				emojiInput,
@@ -196,7 +196,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 				return 'You can only unsend your own messages.';
 			}
 
-			await context.connector.unsend(context.thread.id, messageToUnsend.id);
+			await context.hub.unsend(context.thread.id, messageToUnsend.id);
 			context.onUnsent?.(messageToUnsend);
 			context.clearSelection();
 			return;
@@ -248,9 +248,9 @@ export const chatCommands: Record<string, ChatCommand> = {
 	accept: {
 		description: 'Accept this message request. Usage: :accept',
 		isQuiet: true,
-		async handler(_argument, {connector, thread, onAccepted}) {
+		async handler(_argument, {hub, thread, onAccepted}) {
 			if (!thread.isRequest) return 'This chat is not a message request.';
-			await connector.acceptRequest(thread.id);
+			await hub.acceptRequest(thread.id);
 			onAccepted?.(thread);
 			return 'Request accepted: the chat is now in your inbox.';
 		},
@@ -273,7 +273,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 			const target = path.extname(filePath)
 				? filePath
 				: `${filePath}${extension}`;
-			const data = await readAll(context.connector.download(file));
+			const data = await readAll(context.hub.download(file));
 			await fs.mkdir(path.dirname(target), {recursive: true});
 			try {
 				await fs.writeFile(target, data, {flag: 'wx', mode: 0o600});
