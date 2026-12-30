@@ -263,10 +263,10 @@ export class Engine implements WorkerMethods {
 		const message = this.getStored(this.getChat(threadId), messageId);
 		const told = new Set<string>();
 		for (;;) {
-			// Again each time: others can have come, and the chat can be another one
+			// Only older pages can add more. A new message can have an earlier time.
 			const chat = this.getChat(threadId);
 			const unread = this.store
-				.getUnread(chat, message)
+				.getUnread(chat, message, told.size > 0)
 				.filter(({id}) => !told.has(id ?? ''));
 			if (unread.length === 0) break;
 			this.checkConnection();
@@ -277,7 +277,7 @@ export class Engine implements WorkerMethods {
 
 		// At once: the others know it, also if what comes next goes wrong
 		const chat = this.getChat(threadId);
-		this.store.setRead(chat, message);
+		this.store.setRead(chat, message, told);
 		if (!chat.isMarkedUnread) return;
 		this.checkConnection();
 		await this.markRead(chat, true, message.raw.key, message.time);

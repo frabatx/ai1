@@ -16,6 +16,7 @@ import {
 	group,
 	inChat,
 	makeMessage,
+	mineIn,
 	openEngine,
 	start,
 } from './_whatsapp.js';
@@ -295,4 +296,35 @@ test('a chat that becomes another one while it is read is read too', async t => 
 	t.is(threads.length, 1);
 	t.like(threads[0], {unread: true, isMarkedUnread: undefined});
 	t.is(threads[0]!.lastActivity.getTime(), (start + 2) * 1000);
+});
+
+test('a late live message is not read while another receipt leaves', async t => {
+	const opened = await openEngine();
+	const {engine, receive, getSocket} = opened;
+	receive(makeMessage({id: 'A'}, 'On screen', 5));
+	const socket = getSocket();
+	const read = socket.readMessages.bind(socket);
+	socket.readMessages = async keys => {
+		await read(keys);
+		socket.readMessages = read;
+		receive(makeMessage({id: 'LATE'}, 'Not shown yet', 1));
+	};
+
+	await engine.markAsSeen(anna, inChat(anna, 'A'));
+	t.deepEqual(getReadIds(opened), ['A']);
+	t.true(await isUnread(opened));
+	await engine.markAsSeen(anna, inChat(anna, 'A'));
+	t.deepEqual(getReadIds(opened), ['A', 'LATE']);
+	t.false(await isUnread(opened));
+});
+
+test('the last outgoing message still follows one to read of the same second', async t => {
+	const first = await openEngine();
+	const mine = makeMessage({id: 'B', fromMe: true}, 'Mine');
+	first.receive(makeMessage({id: 'A'}, 'One'), mine);
+	const second = await openAgain(first);
+	give(second, mine);
+	await second.engine.markAsSeen(anna, mineIn(anna, 'B'));
+	t.deepEqual(getReadIds(second), ['A']);
+	t.false(await isUnread(second));
 });

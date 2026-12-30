@@ -297,6 +297,8 @@ export class ChatStore {
 			// While the app was closed
 			this.dropExpired(chat);
 		}
+
+		this.planExpiry();
 	}
 
 	/** @returns what to keep, if it is not as the last time */
@@ -840,9 +842,13 @@ export class ChatStore {
 	// What the user does
 
 	/** Those that were not read yet until one of them, as WhatsApp calls them. */
-	public getUnread(chat: Chat, until: StoredMessage): WAMessageKey[] {
+	public getUnread(
+		chat: Chat,
+		until: StoredMessage,
+		onlyHistory: boolean,
+	): WAMessageKey[] {
 		const missed = [...chat.missed.values()]
-			.filter(({order}) => order <= until.order)
+			.filter(({order}) => !onlyHistory && order <= until.order)
 			.sort((a, b) => a.order - b.order)
 			.map(({id, remoteJid, participant}) => ({
 				id,
@@ -851,16 +857,21 @@ export class ChatStore {
 				fromMe: false,
 			}));
 		const here = chat.messages.filter(
-			({isRead, order}) => !isRead && order <= until.order,
+			({isRead, order, isPast}) =>
+				!isRead && order <= until.order && (!onlyHistory || isPast),
 		);
 		return [...missed, ...here.map(({raw}) => raw.key)];
 	}
 
 	/** @param until - the last one that was seen, or none for all of them */
-	public setRead(chat: Chat, until?: Pick<StoredMessage, 'order'>): void {
+	public setRead(
+		chat: Chat,
+		until?: Pick<StoredMessage, 'order'>,
+		told?: ReadonlySet<string>,
+	): void {
 		if (!this.isUnread(chat)) return;
-		const isBefore = ({order}: Pick<StoredMessage, 'order'>) =>
-			!until || order <= until.order;
+		const isBefore = ({id, order}: Pick<StoredMessage, 'id' | 'order'>) =>
+			told ? told.has(id) : !until || order <= until.order;
 		for (const stored of chat.messages) {
 			if (isBefore(stored)) stored.isRead = true;
 		}
@@ -1453,7 +1464,10 @@ export class ChatStore {
 			fromMe,
 			senderId,
 			time,
-			order: missed?.time === time ? missed.order : this.getOrder(time, isPast),
+			order:
+				missed?.time === time
+					? missed.order
+					: this.getOrder(time, isPast, this.isLast(chat, key)),
 			isWritten,
 			isPast,
 			isRead: !isToRead || (isPast && !missed && !isOneMore),
@@ -1497,8 +1511,11 @@ export class ChatStore {
 	}
 
 	/** Of those of the same second, what comes from the past is before. */
-	private getOrder(time: number, isPast: boolean): number {
-		return time * 1000 + 500_000 + (isPast ? --this.oldest : ++this.newest);
+	private getOrder(time: number, isPast: boolean, isLast = false): number {
+		const middle = time * 1000 + 500_000;
+		// The last one on the disk follows all those still to read from then.
+		if (isPast && isLast) return middle;
+		return middle + (isPast ? --this.oldest : ++this.newest);
 	}
 
 	/** One of those to read has come: from now on it is with the others. */
@@ -1532,13 +1549,13 @@ export class ChatStore {
 	}
 
 	private noteLatest(chat: Chat, stored: StoredMessage): void {
-		const {raw, id, fromMe, time, order, isPast} = stored;
+		const {raw, fromMe, time, order, isPast} = stored;
 		const isSeen = fromMe && !chat.isGroup && (raw.status ?? 0) >= Status.READ;
 		if (isSeen && order > (chat.seen?.order ?? 0)) chat.seen = stored;
 		// The past comes from the newest: one of the same second is before it
 		const {last} = chat;
 		const isLatest = isPast
-			? time > (last?.time ?? 0) || id === last?.id
+			? time > (last?.time ?? 0) || this.isLast(chat, stored)
 			: time >= (last?.time ?? 0);
 		if (isLatest) {
 			chat.last = toLast(stored);

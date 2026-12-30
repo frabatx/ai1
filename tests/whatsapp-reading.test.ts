@@ -366,3 +366,17 @@ test('in a group too, what is read elsewhere and what is taken back count', asyn
 	takeBack(opened, 'B', from);
 	t.false(await isUnread(engine, group));
 });
+
+test('after opening again a message still expires without anything else coming', async t => {
+	const time = Date.now();
+	const expiresAt = time + 1000;
+	const chats = [
+		makeSavedChat(anna, 'LAST', 1, {
+			missed: [{id: 'A', time, expiresAt}],
+		}),
+	];
+	const {engine} = await openEngine({chats, isOpen: false});
+	t.true(await isUnread(engine));
+	await waitUntil(() => Date.now() > expiresAt + 1200);
+	t.false(await isUnread(engine));
+});
