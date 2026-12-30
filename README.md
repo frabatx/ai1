@@ -54,8 +54,8 @@ AI1 keeps the message and leaves out the rest. It is a window next to your work:
 
 - **Messages.** Read, write, reply, react with an emoji, take back what you sent. What you don't finish stays there as a draft.
 - **Voice messages.** They play inside the conversation, with their wave, at 1x, 1.5x or 2x. When one ends, the next one of the same person starts.
-- **Photos and videos.** You see them in the terminal, small in the chat or on the whole window. Reels as well.
-- **Send a photo.** Paste it from the clipboard and choose how long it stays: in the chat, to view once, or to replay.
+- **Photos and videos.** You see them in the terminal, framed in the chat or on the whole window. The posts, reels and stories people send you as well.
+- **Send photos and videos.** Paste or drop as many as you want, go on writing while they leave, and choose how long they stay: in the chat, to view once, or to replay.
 - **Read and unread.** A chat is marked as seen when its last messages are on screen and the window is in front, if the terminal can tell, as Ghostty does. You can also put it back among those to read.
 
 <table>
@@ -147,7 +147,7 @@ The last row of the screen suggests the keys that are useful at that moment, so 
 | `Tab`         | From writing to the messages, and back                              |
 | `j` `k`       | Move among chats and messages, as the arrows do                     |
 | `r` `a`       | Reply to a message, react to it                                     |
-| `Ctrl+V`      | Pastes a photo                                                      |
+| `Ctrl+V`      | Attaches the photos and videos you copied                           |
 | `Ctrl+P`      | Pauses a voice message, also while you write. `Ctrl+S` is its speed |
 | `u`           | Marks a chat as read or unread                                      |
 | `s` `Esc` `q` | Settings, back, quit                                                |

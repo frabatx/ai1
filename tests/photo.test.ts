@@ -5,7 +5,11 @@ import {Buffer} from 'node:buffer';
 import test from 'ava';
 import {IgApiClient} from 'instagram-private-api';
 import {Jimp} from 'jimp';
-import {preparePhoto} from '../source/media/photo.js';
+import {
+	PREVIEW_WIDTH,
+	preparePhoto,
+	preparePhotoApart,
+} from '../source/media/photo.js';
 import {prepareMedia, type MediaView} from '../source/media/to-send.js';
 import {RequestLimitError} from '../source/connectors/instagram/request-guard.js';
 import {
@@ -31,6 +35,9 @@ test('a picture becomes a JPEG that Instagram accepts', async t => {
 	t.is(photo.height, 1024);
 	t.is(photo.data[0], 0xff);
 	t.is(photo.data[1], 0xd8);
+	const preview = await Jimp.read(Buffer.from(photo.preview));
+	t.is(preview.width, PREVIEW_WIDTH);
+	t.is(preview.height, PREVIEW_WIDTH / 2);
 
 	// Small ones keep their size, and what is transparent is white, not black
 	const small = await preparePhoto(await makePicture(10, 20, 0x00_00_00_00));
@@ -43,6 +50,31 @@ test('a picture becomes a JPEG that Instagram accepts', async t => {
 		message: /cannot be read/,
 	});
 });
+
+test.serial(
+	'a big photo does not stop the rest while it is prepared',
+	async t => {
+		const file = await makePicture(4000, 3000, 0xff_00_00_ff);
+		let longest = 0;
+		let last = Date.now();
+		const timer = setInterval(() => {
+			longest = Math.max(longest, Date.now() - last);
+			last = Date.now();
+		}, 10);
+		const start = Date.now();
+		const photo = await preparePhotoApart(file);
+		clearInterval(timer);
+		t.like(photo, {kind: 'photo', width: 2048, height: 1536});
+		t.true(longest < (Date.now() - start) / 2, `stopped for ${longest} ms`);
+
+		// What goes wrong there is known here
+		const problem = await preparePhotoApart(Buffer.from('not a picture')).catch(
+			(error: unknown) => error,
+		);
+		t.true(problem instanceof Error);
+		t.regex(String(problem), /cannot be read/);
+	},
+);
 
 test('what can be sent is known from what is inside, not from its name', async t => {
 	const photo = await prepareMedia(await makePicture(10, 20, 0));

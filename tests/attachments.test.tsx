@@ -1,0 +1,665 @@
+/* eslint-disable @typescript-eslint/no-unsafe-call */
+/* eslint-disable @typescript-eslint/no-unsafe-return */
+
+import {Buffer} from 'node:buffer';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test, {type ExecutionContext} from 'ava';
+import {Jimp} from 'jimp';
+import {takePasteReports} from '../source/ui/hooks/use-paste-events.js';
+import {UncertainSendError} from '../source/chat/send-problem.js';
+import {
+	ENTER,
+	ESCAPE,
+	FakeConnector,
+	PASTE,
+	TAB,
+	delay,
+	makeConnector,
+	makeGate,
+	makeMessage,
+	open,
+	paste,
+	viewOnce,
+} from './_fake-chat.js';
+import {makeVideo} from './_made-up-video.js';
+
+const BACKSPACE = '\u007F';
+
+const picture = async (width = 40): Promise<Uint8Array> =>
+	new Jimp({width, height: 30, color: 0xff_00_00_ff}).getBuffer('image/png');
+
+/** Files with these names, gone at the end of the test */
+const makeFiles = async (
+	t: ExecutionContext,
+	files: Record<string, Uint8Array | string>,
+) => {
+	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ai1-media-'));
+	t.teardown(async () => fs.rm(directory, {recursive: true}));
+	return Promise.all(
+		Object.entries(files).map(async ([name, content]) => {
+			const file = path.join(directory, name);
+			await fs.writeFile(file, content);
+			return file;
+		}),
+	);
+};
+
+/** What was sent, in order */
+const getSent = (connector: FakeConnector) =>
+	connector.names().filter(name => /^(photo|video|send|reply)/.test(name));
+
+/** The chat with alice, open, with this in the clipboard */
+const openWith = async (
+	t: ExecutionContext,
+	clipboard: FakeConnector['clipboard'],
+	changes: Partial<FakeConnector> = {},
+) => {
+	const connector = Object.assign(makeConnector(), {clipboard}, changes);
+	const app = await open(t, connector);
+	await app.waitFor('hello from alice');
+	await app.press(ENTER);
+	await app.waitFor('Today');
+	return {connector, ...app};
+};
+
+test('a photo is pasted, seen and sent only when asked', async t => {
+	const {connector, waitFor, press, getFrame} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('Photo 40×30');
+	t.true(getFrame().includes('● Keep in chat'));
+	await waitFor('Enter send photo');
+	t.deepEqual(getSent(connector), []);
+
+	// Esc takes it away, without leaving the chat
+	await press(ESCAPE);
+	t.false(getFrame().includes('40×30'));
+	await waitFor('^V photo');
+
+	// Pressed twice by mistake, it goes only once
+	await press(PASTE);
+	await waitFor('40×30');
+	await press(ENTER, ENTER);
+	await delay(200);
+	t.false(getFrame().includes('40×30'));
+	t.deepEqual(getSent(connector), ['photo alice 40x30 keep']);
+});
+
+test('several photos and videos go with the same text', async t => {
+	const [video] = await makeFiles(t, {'clip.mp4': makeVideo()});
+	const {connector, waitFor, press} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('Photo 40×30');
+	connector.clipboard = {picture: await picture(50)};
+	await press(PASTE);
+	await waitFor('2 photos 40×30, 50×30');
+	await press(paste(video!));
+	await waitFor('2 photos and 1 video 40×30, 50×30, 0:05');
+	await waitFor('Enter send 2 photos and 1 video');
+
+	// The last one was a mistake
+	await press(BACKSPACE);
+	await waitFor('2 photos 40×30, 50×30');
+	await press(paste(video!));
+	await waitFor('0:05');
+	await press('look at these', ENTER);
+	await connector.waitForCall('send');
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30 keep',
+		'photo alice 50x30 keep',
+		'video alice 640x360 keep',
+		'send alice look at these',
+	]);
+});
+
+test('files copied or dropped together are attached together', async t => {
+	const [one, two, video, text] = await makeFiles(t, {
+		'one.png': await picture(),
+		'two of them.png': await picture(50),
+		'clip.mov': makeVideo(),
+		'notes.txt': 'private',
+	});
+	const {connector, waitFor, press} = await openWith(
+		t,
+		{files: [one!, video!]},
+		{maxMediaTogether: 2},
+	);
+	await press(PASTE);
+	await waitFor('1 photo and 1 video 40×30, 0:05');
+	await press(paste(`'${two!}' ${one!}`));
+	await waitFor('3 photos and 1 video 40×30, 0:05, 50×30, 40×30');
+
+	// Nothing else is read, and what was there stays
+	await press(paste(text!));
+	await waitFor('Not attached: Only photos and MP4 or MOV videos can be sent');
+	await press(ENTER);
+	await connector.waitForCall('photo', 2);
+	// As many together as the service takes
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30+640x360 keep',
+		'photo alice 50x30+40x30 keep',
+	]);
+});
+
+test('holding Backspace erases the text, not what goes with it', async t => {
+	const {waitFor, press, getFrame} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('40×30');
+	await press('abc', ...Array.from({length: 6}, () => BACKSPACE));
+	await waitFor(/> Message/);
+	t.true(getFrame().includes('40×30'));
+	await delay(450);
+	await press(BACKSPACE);
+	await waitFor('^V photo');
+	t.false(getFrame().includes('40×30'));
+});
+
+test('Tab chooses for how long they can be seen', async t => {
+	const {connector, waitFor, press} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('● Keep in chat');
+	await press(TAB);
+	await waitFor('● View once');
+
+	// The next one disappears too
+	connector.clipboard = {picture: await picture(50)};
+	await press(PASTE);
+	await waitFor('2 photos 40×30, 50×30');
+	await waitFor('● View once');
+	await press(TAB);
+	await waitFor('● Allow replay');
+	await press(TAB);
+	await waitFor('● Keep in chat');
+	await press(TAB, ENTER);
+	await waitFor('2 photos sent: view once');
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30 once',
+		'photo alice 50x30 once',
+	]);
+});
+
+test('what cannot disappear does not go with what does', async t => {
+	const [video] = await makeFiles(t, {'clip.mp4': makeVideo()});
+	const {connector, waitFor, press, getFrame} = await openWith(
+		t,
+		{picture: await picture()},
+		{
+			getMediaViews: (_threadId, kind) =>
+				kind === 'video' ? ['keep'] : ['keep', 'once'],
+		},
+	);
+	await press(PASTE);
+	await waitFor('40×30');
+	await press(TAB, paste(video!));
+	await waitFor('Not attached: Videos cannot disappear here');
+	t.regex(getFrame(), /Photo 40×30/);
+	await press(TAB);
+	await waitFor('● Keep in chat');
+	await press(paste(video!));
+	await waitFor('1 photo and 1 video');
+	// There is nothing left to choose
+	t.false(getFrame().includes('View once'));
+
+	// Nor if its path is in the text
+	await press(ESCAPE, PASTE);
+	await waitFor('Photo 40×30');
+	await press(TAB, `#${video!} look`, ENTER);
+	await waitFor('Videos cannot disappear here');
+	await waitFor('● View once');
+	t.deepEqual(getSent(connector), []);
+});
+
+test('the text goes after its photo, and both come back if refused', async t => {
+	const {connector, waitFor, press, getFrame} = await openWith(
+		t,
+		{picture: await picture()},
+		{sendProblem: new Error('No network')},
+	);
+	await press(PASTE);
+	await waitFor('40×30');
+	await press('look', ENTER);
+	await waitFor('Photo not sent to alice: No network');
+	t.regex(getFrame(), /40×30[^]*> look/);
+	t.false(getFrame().includes('Sending'));
+
+	// It may be there already: the user is told to look, not that it failed
+	connector.sendProblem = new UncertainSendError('The photo');
+	await press(ENTER);
+	await waitFor('The photo may have been sent');
+	t.false(getFrame().includes('not sent to'));
+	// It stays written next to the photo, also after another problem
+	connector.sendProblem = new Error('No network');
+	await press(ENTER);
+	await waitFor('Photo not sent to alice: No network');
+	await waitFor('40×30 · may have been sent: check the chat');
+
+	connector.sendProblem = undefined;
+	await press(ENTER);
+	await connector.waitForCall('send');
+	t.deepEqual(getSent(connector), [
+		...Array.from({length: 4}, () => 'photo alice 40x30 keep'),
+		'send alice look',
+	]);
+});
+
+test('only what was not sent comes back', async t => {
+	const {connector, waitFor, press, getFrame} = await openWith(t, {
+		picture: await picture(),
+	});
+	for (const width of [50, 60]) {
+		// eslint-disable-next-line no-await-in-loop
+		await press(PASTE);
+		// eslint-disable-next-line no-await-in-loop
+		connector.clipboard = {picture: await picture(width)};
+		// eslint-disable-next-line no-await-in-loop
+		await waitFor(`${width - 10}×30`);
+	}
+
+	const {gate, open: refuse} = makeGate();
+	const {sendMedia} = connector;
+	connector.sendMedia = async (threadId, media, view) => {
+		if (media[0]!.width === 40)
+			return sendMedia.call(connector, threadId, media, view);
+		await gate;
+		throw new Error('Refused');
+	};
+
+	await press('look', ENTER);
+	await connector.waitForCall('photo');
+	// Meanwhile something else is written, and another photo is attached
+	await press(PASTE);
+	await waitFor('60×30');
+	await press(TAB, 'and this');
+	refuse();
+	await waitFor('Only 1 of 2 were sent to alice: Refused');
+	await waitFor('2 photos 50×30, 60×30');
+	await waitFor('> look and this');
+	// Nobody must see for longer something chosen to disappear
+	await waitFor('● View once');
+	t.is(getFrame().split('Sending').length, 1);
+});
+
+test('writing goes on while something is being sent', async t => {
+	const {connector, waitFor, press, getFrame} = await openWith(
+		t,
+		{picture: await picture()},
+		{photoTime: 1200},
+	);
+	await press(PASTE);
+	await waitFor('40×30');
+	await press('first', ENTER);
+	// All of it is in the chat at once
+	await waitFor(/first +Sending/);
+	await press('second', ENTER, 'third');
+	await waitFor(/second +Sending/);
+	await waitFor('> third');
+	t.deepEqual(getSent(connector), ['photo alice 40x30 keep']);
+
+	await connector.waitForCall('send', 2);
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30 keep',
+		'send alice first',
+		'send alice second',
+	]);
+	await waitFor(/^(?![^]*Sending)/);
+	t.regex(getFrame(), /first[^]*second[^]*> third/);
+});
+
+test('a photo stays in its chat', async t => {
+	const {connector, waitFor, press, getFrame} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('40×30');
+	await press(TAB);
+	await waitFor('● View once');
+	// Two are sent to someone while another chat is open
+	connector.photoTime = 1000;
+	await press(ENTER);
+	await connector.waitForCall('photo');
+	await press(PASTE);
+	await waitFor('40×30');
+	await press(ESCAPE, ESCAPE);
+	await waitFor('hello from bob');
+	await press('j', ENTER);
+	await waitFor(/^bob /);
+	t.notRegex(getFrame(), /40×30|View once|Sending/);
+	await press('hello', ENTER);
+	await connector.waitForCall('send');
+	t.deepEqual(getSent(connector), ['photo alice 40x30 once', 'send bob hello']);
+});
+
+test('text in the clipboard is written, without its control characters', async t => {
+	const connector = makeConnector();
+	connector.clipboard = {text: 'two\u001B[31m words'};
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER, 'say ', PASTE);
+	await waitFor('> say two words');
+
+	connector.clipboard = {};
+	await press(PASTE);
+	await waitFor('Nothing to paste');
+	connector.clipboard = {picture: Buffer.from('broken')};
+	await press(PASTE);
+	await waitFor('Not attached: This picture cannot be read');
+});
+
+test('no photo to who has not been accepted yet', async t => {
+	const connector = makeConnector();
+	connector.threads.primary![0]!.isRequest = true;
+	connector.clipboard = {picture: await picture()};
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor(':accept to reply');
+	await press(PASTE);
+	await delay(200);
+	t.false(getFrame().includes('40×30'));
+});
+
+test('a photo that should disappear but stays is reported', async t => {
+	const connector = makeConnector();
+	connector.clipboard = {picture: await picture()};
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	const receive = (id: string, rest: Record<string, unknown>) => {
+		connector.receive({
+			...viewOnce,
+			...makeMessage('alice', '', true),
+			id,
+			...rest,
+		} as unknown as typeof viewOnce);
+	};
+
+	await press(ENTER, PASTE);
+	await waitFor('40×30');
+	await press(TAB, ENTER);
+	await waitFor('Photo sent: view once');
+	receive('sent:40x30', {itemType: 'view_once'});
+	await delay(100);
+	t.false(getFrame().includes('Careful'));
+
+	connector.clipboard = {picture: await picture(50)};
+	await press(PASTE);
+	await waitFor('50×30');
+	await press(TAB, ENTER);
+	await waitFor('Photo sent: view once');
+	receive('sent:50x30', {itemType: 'media'});
+	await waitFor('Careful: the service did not make that photo disappear');
+});
+
+test('that it stays can come out later, once the service tells all of it', async t => {
+	const connector = makeConnector();
+	connector.clipboard = {picture: await picture()};
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER, PASTE);
+	await waitFor('40×30');
+	await press(TAB, ENTER);
+	await waitFor('Photo sent: view once');
+	const sent = {...makeMessage('alice', '', true), id: 'sent:40x30'};
+	connector.receive({
+		...viewOnce,
+		...sent,
+		itemType: 'view_once',
+		media: undefined,
+	});
+	await delay(100);
+	t.false(getFrame().includes('Careful'));
+	connector.receive({...viewOnce, ...sent, itemType: 'media'});
+	await waitFor('Careful: the service did not make that photo disappear');
+});
+
+test('a photo that arrives late leaves the chat that is open where it is', async t => {
+	const connector = makeConnector();
+	connector.clipboard = {picture: await picture()};
+	connector.photoTime = 3000;
+	connector.messages['bob'] = Array.from({length: 60}, (_, index) =>
+		makeMessage('bob', `number ${index}`),
+	);
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER, PASTE);
+	await waitFor('40×30');
+	await press(TAB, ENTER);
+	await connector.waitForCall('photo');
+	await press(ESCAPE);
+	await waitFor('hello from bob');
+	await press('j', ENTER);
+	await waitFor('number 59');
+	await connector.waitForCall('seen bob');
+	await press(TAB, 'g');
+	await waitFor(/number 0 /);
+	connector.calls = [];
+	connector.receive(makeMessage('bob', 'the last one'));
+	await delay(3000);
+	t.regex(getFrame(), /number 0 /);
+	t.deepEqual(connector.names(), []);
+});
+
+test('a photo that disappears is in the chat as soon as it is sent', async t => {
+	const connector = makeConnector();
+	connector.clipboard = {picture: await picture()};
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER, PASTE);
+	await waitFor('40×30');
+	await press(TAB, ENTER);
+	await waitFor('Photo sent: view once');
+	await waitFor('View once photo');
+
+	// Then the one of the service takes its place
+	connector.receive({
+		...viewOnce,
+		...makeMessage('alice', '', true),
+		id: 'sent:40x30',
+		itemType: 'view_once',
+	} as unknown as typeof viewOnce);
+	await delay(100);
+	t.is(getFrame().split('View once photo').length, 2);
+	await press(ESCAPE);
+	await waitFor('hello from bob');
+	t.regex(getFrame(), /alice.*View once photo/);
+});
+
+test('the reports of a paste never become text', t => {
+	const report = (body: string, end = '\u001B\\') =>
+		`\u001B]5522;${body}${end}`;
+	const whole =
+		report('type=read:status=OK:pw=eA==') +
+		report('type=read:status=DATA:mime=Lg==:pw=eA==;aW1hZ2UvcG5n') +
+		report('type=read:status=DONE:pw=eA==', '\u0007');
+	t.deepEqual(takePasteReports(`a${whole}b`), {
+		rest: 'ab',
+		pending: '',
+		hasPasted: true,
+	});
+
+	// Cut anywhere, what is missing comes later
+	for (let index = 1; index < whole.length; index++) {
+		const first = takePasteReports(whole.slice(0, index));
+		const second = takePasteReports(first.pending + whole.slice(index));
+		t.is(first.rest + second.rest, '');
+		t.true(first.hasPasted || second.hasPasted);
+	}
+
+	// The key, and other sequences, go on as they are
+	for (const text of ['\u001B[A', 'plain', '\u001B]0;title\u0007']) {
+		t.deepEqual(takePasteReports(text), {
+			rest: text,
+			pending: '',
+			hasPasted: false,
+		});
+	}
+
+	// The key alone may be the beginning of one: who reads it waits a little
+	t.is(takePasteReports('a\u001B').pending, '\u001B');
+});
+
+test('a paste taken back, or left behind, never comes back', async t => {
+	const {connector, waitFor, press, getFrame} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('40×30');
+
+	// Taken back while the next one is being read
+	let give = () => {};
+	const content = {picture: await picture(50)};
+	connector.clipboard = new Promise(resolve => {
+		give = () => {
+			resolve(content);
+		};
+	});
+	await press(PASTE, ESCAPE);
+	await waitFor(/^(?![^]*40×30)/);
+	give();
+	await delay(400);
+	t.false(getFrame().includes('50×30'));
+
+	// Left with it on the way, it does not appear in the next chat either
+	connector.clipboard = new Promise(resolve => {
+		give = () => {
+			resolve(content);
+		};
+	});
+	await press(PASTE);
+	await press(ESCAPE, ESCAPE);
+	await waitFor('hello from bob');
+	await press('j', ENTER);
+	await waitFor(/^bob /);
+	give();
+	await delay(400);
+	t.false(getFrame().includes('50×30'));
+	t.deepEqual(getSent(connector), []);
+});
+
+test('Enter counts only for what is there', async t => {
+	const {connector, waitFor, press, getFrame} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('40×30');
+	// Escape and Enter so close that they come together
+	await press(`${ESCAPE}${ENTER}`);
+	await delay(200);
+	t.true(getFrame().includes('40×30'));
+
+	// The next one is not ready yet: nothing leaves without it
+	let give = () => {};
+	const content = {picture: await picture(50)};
+	connector.clipboard = new Promise(resolve => {
+		give = () => {
+			resolve(content);
+		};
+	});
+	await press(PASTE, 'look', ENTER);
+	await delay(200);
+	t.deepEqual(getSent(connector), []);
+	give();
+	await waitFor('2 photos 40×30, 50×30');
+	await waitFor('> look');
+
+	// One that cannot be read leaves the others where they are
+	connector.clipboard = {picture: Buffer.from('broken')};
+	await press(PASTE);
+	await waitFor('Not attached: This picture cannot be read');
+	await waitFor('2 photos 40×30, 50×30');
+	await press(ENTER);
+	await connector.waitForCall('send');
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30 keep',
+		'photo alice 50x30 keep',
+		'send alice look',
+	]);
+});
+
+test('a photo in the text goes with those attached, as they do', async t => {
+	const [photo, secret] = await makeFiles(t, {
+		'a.png': await picture(50),
+		'private.txt': 'private',
+	});
+	const {connector, waitFor, press} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(PASTE);
+	await waitFor('40×30');
+	await press(TAB);
+	// Never the path of something else, as if it were a word
+	await press(`look #${secret!} ok`, ENTER);
+	await waitFor('Only photos and MP4 or MOV videos can be sent');
+	await waitFor('● View once');
+	t.deepEqual(getSent(connector), []);
+
+	await press('\u0015', `#${photo!} look`, ENTER);
+	await connector.waitForCall('send');
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30 once',
+		'photo alice 50x30 once',
+		'send alice look',
+	]);
+});
+
+test('what is left of a text cannot send another photo by itself', async t => {
+	const [first, second] = await makeFiles(t, {
+		'a.png': await picture(),
+		'b.png': await picture(50),
+	});
+	const {connector, waitFor, press} = await openWith(t, {});
+	connector.sendText = async () => {
+		throw new Error('Refused');
+	};
+
+	await press(`#${first!} ${second!}`, ENTER);
+	await waitFor('Only the photo was sent to alice');
+
+	// Alone, the path of a photo is that photo, dropped there: not this one
+	Object.assign(connector, {sendText: FakeConnector.prototype.sendText});
+	await press(ENTER);
+	await connector.waitForCall('send');
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30 keep',
+		`send alice ${second!}`,
+	]);
+});
+
+test('photos go before the answer they are attached to', async t => {
+	const {connector, waitFor, press} = await openWith(t, {
+		picture: await picture(),
+	});
+	await press(TAB, 'r');
+	await waitFor('↪ alice: hello from alice');
+	await press(PASTE);
+	await waitFor('40×30');
+	await press('nice', ENTER);
+	await connector.waitForCall('reply');
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30 keep',
+		'reply alice nice alice:hello from alice',
+	]);
+});
+
+test('what is typed while pasting stays after it', async t => {
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	let give = () => {};
+	connector.clipboard = new Promise(resolve => {
+		give = () => {
+			resolve({text: 'two words'});
+		};
+	});
+	await press(ENTER, 'say ', PASTE, ' now');
+	give();
+	await waitFor('> say two words now');
+});

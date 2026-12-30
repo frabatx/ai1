@@ -5,29 +5,36 @@ import {createContextualLogger} from '../utils/logger.js';
 import {getEmojiByName} from '../utils/emoji.js';
 import {getErrorText, notLoadedMessage} from '../utils/error-text.js';
 import {getChatSettings} from '../utils/chat-settings.js';
-import {resolveUserPath} from '../utils/path-utils.js';
+import {findDroppedFiles, resolveUserPath} from '../utils/path-utils.js';
 import {readAll} from '../media/media-download.js';
-import {readMedia} from '../media/to-send.js';
+import {readMedia, type MediaToSend} from '../media/to-send.js';
 import type {Connector} from './connector.js';
-import type {ChatState, Message, Thread} from './types.js';
+import type {Message, Thread} from './types.js';
 import {isViewable, pickFile} from './viewable.js';
 
 const logger = createContextualLogger('ChatCommands');
 
 export type ChatCommandContext = {
 	readonly connector: Connector;
-	readonly chatState: ChatState;
+	/** The open chat, and what is shown of it */
+	readonly thread: Thread;
+	readonly messages: readonly Message[];
+	readonly selectedMessageId?: string;
 	/** Whether the open chat is loaded: before, it may not be the right one */
 	readonly isReady: boolean;
-	readonly setChatState: React.Dispatch<React.SetStateAction<ChatState>>;
+	readonly clearSelection: () => void;
 	/** Numbers shown next to the messages that can be opened */
 	readonly viewNumbers?: ReadonlyMap<string, number>;
 	/** Opens a message in the viewer; returns a message when it cannot */
 	readonly onOpenMessage?: (message: Message) => Promise<string | undefined>;
 	readonly onOpenSettings?: () => void;
 	readonly onAccepted?: (thread: Thread) => void;
+	/** Called when a message was taken back */
+	readonly onUnsent?: (message: Message) => void;
 	/** Sends a text as an answer to a message */
 	readonly onReply?: (text: string, original: Message) => Promise<void>;
+	/** Sends photos and videos that stay in the chat */
+	readonly onUpload?: (media: readonly MediaToSend[]) => Promise<void>;
 };
 
 /** Nothing was done: what was typed goes back to the user, with the reason */
@@ -63,19 +70,16 @@ export const getRefusal = ({
 
 /** Why nothing can be sent in a chat now, if so */
 const getSendProblem = ({
-	chatState,
+	thread,
 	isReady,
-}: ChatCommandContext): string | undefined => {
-	const refusal =
-		chatState.currentThread && getRefusal(chatState.currentThread);
-	return refusal ?? (isReady ? undefined : notLoadedMessage);
-};
+}: ChatCommandContext): string | undefined =>
+	getRefusal(thread) ?? (isReady ? undefined : notLoadedMessage);
 
 /** The selected message, unless it is still on its way. */
 const getSelected = ({
 	messages,
 	selectedMessageId,
-}: ChatState): Message | undefined =>
+}: ChatCommandContext): Message | undefined =>
 	messages.find(
 		({id, delivery}) => id === selectedMessageId && delivery !== 'sending',
 	);
@@ -105,11 +109,26 @@ function getFile(message: Message) {
 	};
 }
 
+/** The files that follow a command, however the terminal writes them */
+async function getPaths(argument: string): Promise<string[]> {
+	if (!argument) return [];
+	const dropped = await findDroppedFiles(argument);
+	if (dropped) return dropped;
+
+	// Autocomplete adds a "#" before each path, and quotes around it
+	const tagged = [...argument.matchAll(/#(?:"([^"]+)"|'([^']+)'|(\S+))/g)];
+	const typed =
+		tagged.length > 1
+			? tagged.map(([, double, single, plain]) => double ?? single ?? plain!)
+			: [argument.replace(/^#/, '').replaceAll(/^["']|["']$/g, '')];
+	return typed.map(filePath => resolveUserPath(filePath));
+}
+
 export const chatCommands: Record<string, ChatCommand> = {
 	reply: {
 		description: 'Reply to the selected message. Usage: :reply [text]',
-		async handler(text, {chatState, setChatState, onReply}) {
-			const original = getSelected(chatState);
+		async handler(text, context) {
+			const original = getSelected(context);
 			if (!original) {
 				return {
 					notDone: 'Select the message to reply to first: press Tab, then r.',
@@ -117,24 +136,19 @@ export const chatCommands: Record<string, ChatCommand> = {
 			}
 
 			if (!text) return 'Usage: :reply <text>';
-			setChatState(previous => ({
-				...previous,
-				selectedMessageId: undefined,
-			}));
-			await onReply?.(text, original);
+			context.clearSelection();
+			await context.onReply?.(text, original);
 			return;
 		},
 	},
 	react: {
 		description:
 			'React to the selected message. Usage: :react [emoji|:emoji_name:]',
-		async handler(argument, {connector, chatState, setChatState}) {
+		async handler(argument, context) {
 			let emojiInput = argument || '❤️';
 
-			const messageToReactTo = getSelected(chatState);
-			if (!messageToReactTo || !chatState.currentThread) {
-				return selectFirstMessage;
-			}
+			const messageToReactTo = getSelected(context);
+			if (!messageToReactTo) return selectFirstMessage;
 
 			// Check if input is in :emoji_name: format and convert it
 			if (emojiInput.startsWith(':') && emojiInput.endsWith(':')) {
@@ -147,62 +161,44 @@ export const chatCommands: Record<string, ChatCommand> = {
 				}
 			}
 
-			await connector.sendReaction(
-				chatState.currentThread.id,
+			await context.connector.sendReaction(
+				context.thread.id,
 				messageToReactTo.id,
 				emojiInput,
 			);
-
-			setChatState(previous => ({
-				...previous,
-				selectedMessageId: undefined,
-			}));
-
+			context.clearSelection();
 			return;
 		},
 	},
 	upload: {
 		description:
-			'Upload a photo or video to the current thread. Usage: :upload <path>',
-		async handler(argument, {connector, chatState}) {
-			if (!argument) return 'Usage: :upload <path-to-file>';
+			'Send photos and videos, as many as you want. Usage: :upload <path> [another path...]',
+		async handler(argument, {onUpload}) {
+			const paths = await getPaths(argument);
+			if (paths.length === 0) return 'Usage: :upload <path-to-file>';
 
-			// Autocomplete adds a "#", and terminals can put quotes around it
-			const filePath = resolveUserPath(
-				argument.replace(/^#/, '').replaceAll(/^["']|["']$/g, ''),
-			);
-
-			if (!chatState.currentThread) {
-				return;
+			const media: MediaToSend[] = [];
+			for (const filePath of paths) {
+				// eslint-disable-next-line no-await-in-loop -- each takes a lot of memory
+				media.push(await readMedia(filePath));
 			}
 
-			const media = await readMedia(filePath);
-			await connector.sendMedia(chatState.currentThread.id, [media], 'keep');
-			return `${media.kind === 'photo' ? 'Photo' : 'Video'} uploaded: ${filePath}`;
+			await onUpload?.(media);
+			return;
 		},
 	},
 	unsend: {
 		description: 'Unsend the selected message. Usage: :unsend',
-		async handler(_argument, {connector, chatState, setChatState}) {
-			const messageToUnsend = getSelected(chatState);
-			if (!messageToUnsend) {
-				return selectFirstMessage;
-			}
-
+		async handler(_argument, context) {
+			const messageToUnsend = getSelected(context);
+			if (!messageToUnsend) return selectFirstMessage;
 			if (!messageToUnsend.isOutgoing) {
 				return 'You can only unsend your own messages.';
 			}
 
-			if (!chatState.currentThread) {
-				return;
-			}
-
-			await connector.unsend(chatState.currentThread.id, messageToUnsend.id);
-			setChatState(previous => ({
-				...previous,
-				messages: previous.messages.filter(m => m.id !== messageToUnsend.id),
-				selectedMessageId: undefined,
-			}));
+			await context.connector.unsend(context.thread.id, messageToUnsend.id);
+			context.onUnsent?.(messageToUnsend);
+			context.clearSelection();
 			return;
 		},
 	},
@@ -210,15 +206,13 @@ export const chatCommands: Record<string, ChatCommand> = {
 		description:
 			'Open a photo, video or reel, or play a voice message. Usage: :view [number], where the number is shown in the message',
 		isQuiet: true,
-		async handler(
-			number,
-			{chatState, setChatState, viewNumbers, onOpenMessage},
-		) {
+		async handler(number, context) {
+			const {messages, viewNumbers, onOpenMessage} = context;
 			const settings = getChatSettings();
-			const viewable = chatState.messages.filter(message =>
+			const viewable = messages.filter(message =>
 				isViewable(message, settings),
 			);
-			const selected = getSelected(chatState);
+			const selected = getSelected(context);
 
 			let target: Message | undefined;
 			if (number) {
@@ -240,10 +234,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 					: 'Nothing to open in this conversation.';
 			}
 
-			setChatState(previous => ({
-				...previous,
-				selectedMessageId: undefined,
-			}));
+			context.clearSelection();
 			return onOpenMessage(target);
 		},
 	},
@@ -257,22 +248,9 @@ export const chatCommands: Record<string, ChatCommand> = {
 	accept: {
 		description: 'Accept this message request. Usage: :accept',
 		isQuiet: true,
-		async handler(_argument, {connector, chatState, setChatState, onAccepted}) {
-			const thread = chatState.currentThread;
-			if (!thread?.isRequest) {
-				return 'This chat is not a message request.';
-			}
-
+		async handler(_argument, {connector, thread, onAccepted}) {
+			if (!thread.isRequest) return 'This chat is not a message request.';
 			await connector.acceptRequest(thread.id);
-			setChatState(previous => ({
-				...previous,
-				// Another chat may be open by now
-				currentThread:
-					previous.currentThread?.id === thread.id
-						? {...previous.currentThread, isRequest: false}
-						: previous.currentThread,
-				threads: previous.threads.filter(({id}) => id !== thread.id),
-			}));
 			onAccepted?.(thread);
 			return 'Request accepted: the chat is now in your inbox.';
 		},
@@ -281,8 +259,8 @@ export const chatCommands: Record<string, ChatCommand> = {
 		description:
 			'Save the selected photo, video or file. Usage: :download [path]. A file that is already there is left as it is',
 		isQuiet: true,
-		async handler(typed, {connector, chatState, setChatState}) {
-			const message = getSelected(chatState);
+		async handler(typed, context) {
+			const message = getSelected(context);
 			if (!message) return selectFirstMessage;
 			const found = getFile(message);
 			if (!found) return 'Only photos, videos and files can be saved.';
@@ -295,7 +273,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 			const target = path.extname(filePath)
 				? filePath
 				: `${filePath}${extension}`;
-			const data = await readAll(connector.download(file));
+			const data = await readAll(context.connector.download(file));
 			await fs.mkdir(path.dirname(target), {recursive: true});
 			try {
 				await fs.writeFile(target, data, {flag: 'wx', mode: 0o600});
@@ -304,10 +282,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 				return `Already there: ${target}`;
 			}
 
-			setChatState(previous => ({
-				...previous,
-				selectedMessageId: undefined,
-			}));
+			context.clearSelection();
 			return `Saved in ${target}`;
 		},
 	},

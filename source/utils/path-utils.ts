@@ -35,31 +35,43 @@ export function resolveUserPath(
 	return path.resolve(cwdPath, expandedPath);
 }
 
+// One path as a terminal writes it when a file is dropped on it: with a
+// backslash before the special characters (Ghostty, Terminal.app) or in quotes
+// (VS Code). Names can have other kinds of spaces, such as those of screenshots
+const DROPPED_PATH = String.raw`'(/[^']*)'|"(/[^"]*)"|(/(?:\\.|[^ \t\r\n\\'"])*)`;
+const ONLY_PATHS = new RegExp(
+	String.raw`^[ \t\r\n]*(?:(?:${DROPPED_PATH})(?:[ \t\r\n]+|$))+$`,
+	's',
+);
+
+/** Whether a text is only made of what look like paths of files. */
+export const isOnlyPaths = (text: string): boolean => ONLY_PATHS.test(text);
+
 /**
- * Converts a message that consists solely of a raw drag-and-dropped absolute
- * file path into the existing `#path` syntax handled by preprocessMessage.
- * Terminals insert the path either with spaces escaped as `\ ` (Ghostty,
- * Terminal.app) or wrapped in quotes (VS Code). Anything else, including paths
- * inside other text and paths that are not existing files, is returned
- * unchanged.
+ * The files dropped on the terminal, which writes their paths as if they were
+ * typed.
+ *
+ * @returns `undefined` when the text is anything else, such as a path inside
+ * other words or one where there is no file
  */
-export async function normalizeDroppedPath(text: string): Promise<string> {
-	const quotedPath = (/^'(\/[^']*)'$/.exec(text) ??
-		/^"(\/[^"]*)"$/.exec(text))?.[1];
-	if (quotedPath === undefined && !/^\/(?:\\ |\S)*$/.test(text)) return text;
+export async function findDroppedFiles(
+	text: string,
+): Promise<string[] | undefined> {
+	if (!isOnlyPaths(text)) return undefined;
 
-	const filePath = quotedPath ?? text.replaceAll(String.raw`\ `, ' ');
-	try {
-		const stats = await fs.stat(filePath);
-		if (!stats.isFile()) return text;
-	} catch {
-		return text;
-	}
-
-	// Pick the existing #path form that can represent this path.
-	if (filePath.includes('#')) return text;
-	if (!filePath.includes('"')) return `#"${filePath}"`;
-	if (!filePath.includes("'")) return `#'${filePath}'`;
-	if (!/\s/.test(filePath)) return `#${filePath}`;
-	return text;
+	const paths = [...text.matchAll(new RegExp(DROPPED_PATH, 'gs'))].map(
+		([, single, double, plain = '']) =>
+			single ?? double ?? plain.replaceAll(/\\(.)/gs, '$1'),
+	);
+	const areFiles = await Promise.all(
+		paths.map(async filePath => {
+			try {
+				const stats = await fs.stat(filePath);
+				return stats.isFile();
+			} catch {
+				return false;
+			}
+		}),
+	);
+	return areFiles.every(Boolean) ? paths : undefined;
 }

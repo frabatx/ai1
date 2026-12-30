@@ -3,7 +3,7 @@ import {getAppSetting} from './app-settings.js';
 export type ChatSettings = {
 	/** Esc goes from the text to the messages, as from inserting in vim */
 	readonly vimKeys: boolean;
-	readonly previews: 'off' | 'small' | 'large';
+	readonly previews: 'off' | 'small' | 'medium' | 'large';
 	/** How many chats and messages load together */
 	readonly chatsAtOnce: number;
 	readonly messagesAtOnce: number;

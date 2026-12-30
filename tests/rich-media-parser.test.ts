@@ -234,6 +234,43 @@ test('voice messages, GIFs and expired stories', t => {
 	t.is(parseRichContent({item_type: 'something_new'}, me), undefined);
 });
 
+test('an answer to a story comes with the story, as long as it is there', t => {
+	const media = {
+		id: '7_1',
+		user: {username: 'bob'},
+		image_versions2: {candidates: [{url: 'https://cdn.example/s.jpg'}]},
+	};
+	const parse = (story: Record<string, unknown>) =>
+		parseRichContent({item_type: 'reel_share', reel_share: story}, me);
+
+	const answer = parse({type: 'reply', text: 'lovely', media});
+	t.like(answer, {itemType: 'share', shareKind: 'story', text: 'lovely'});
+	t.true(answer?.itemType === 'share' && answer.post.author === 'bob');
+	t.like(parse({type: 'mention', text: '', media}), {
+		itemType: 'share',
+		text: '[Mentioned in a story]',
+	});
+	t.like(parse({type: 'reaction', text: '😍', media}), {
+		text: '[Reacted to a story] 😍',
+	});
+
+	// Once it is over only who posted it is left
+	for (const rest of [undefined, {id: '7_1', user: {username: 'bob'}}]) {
+		t.deepEqual(parse({type: 'reply', text: 'lovely', media: rest}), {
+			itemType: 'placeholder',
+			text: '[Replied to a story] lovely',
+		});
+	}
+
+	t.like(
+		parseRichContent(
+			{item_type: 'story_share', story_share: {message: 'look', media}},
+			me,
+		),
+		{itemType: 'share', shareKind: 'story', text: 'look'},
+	);
+});
+
 test('a shared story is never an unknown type', t => {
 	const parse = (...shares: Array<Record<string, string>>) =>
 		parseRichContent(

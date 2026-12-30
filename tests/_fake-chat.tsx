@@ -6,6 +6,7 @@ import {stripVTControlCharacters} from 'node:util';
 import React from 'react';
 import type {ExecutionContext} from 'ava';
 import {render} from 'ink-testing-library';
+import {InkPictureProvider} from 'ink-picture';
 import type {
 	ConnectionStatus,
 	Connector,
@@ -165,6 +166,7 @@ export class FakeConnector
 	/** The tests never read the real one */
 	clipboard: ClipboardContent | Promise<ClipboardContent> = {};
 	messageRequests = 0;
+	listRequests = 0;
 	sounds: Sound[] = [];
 	/** The page before the one that opens */
 	older: Message[] = [];
@@ -247,6 +249,7 @@ export class FakeConnector
 	}
 
 	async getThreads(folder: string) {
+		this.listRequests++;
 		// As it was when it was asked
 		const threads = this.threads[folder]!;
 		await this.listDelay;
@@ -375,11 +378,13 @@ export const openApp = async (
 	properties: Parameters<typeof ChatView>[0] = {},
 ) => {
 	const app = render(
-		<MouseProvider>
-			<ConnectorContext.Provider value={connector}>
-				<ChatView {...properties} />
-			</ConnectorContext.Provider>
-		</MouseProvider>,
+		<InkPictureProvider>
+			<MouseProvider>
+				<ConnectorContext.Provider value={connector}>
+					<ChatView {...properties} />
+				</ConnectorContext.Provider>
+			</MouseProvider>
+		</InkPictureProvider>,
 	);
 	t.teardown(() => {
 		app.unmount();

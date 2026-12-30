@@ -25,7 +25,7 @@ Enter send   Tab messages   : commands   ^V photo              Esc inbox
 
 - **First row**: the folders, or the name of the open chat; then what arrived in the other chats, which stays there until they are opened, and the state of the connection.
 - **Rows of the list**: `>` selected, `*` new messages, `m` muted. The number of new messages of a folder is known only after loading it; before that there is a `?`.
-- **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Small thumbnails take two rows, and are hidden in narrow windows. The number in brackets is the one for `:view` and never changes while the chat is open.
+- **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Photos, videos, posts, reels and stories have a thin frame (`PixelFrame`) that goes through the colours of their service; with small thumbnails there is no frame, and in narrow windows no picture. The number in brackets is the one for `:view` and never changes while the chat is open.
 - **Last row**: the keys that work at that moment, or for a few seconds the result of the last action.
 
 ## Behavior
@@ -38,6 +38,14 @@ Enter send   Tab messages   : commands   ^V photo              Esc inbox
 - Several keys can arrive before the next render. The handlers read the selection from a ref, so `↓` and `Enter` work also when they come together.
 - Search results belong to the text they were searched for. `Enter` does nothing until the results for the current text are on screen.
 
+### Chats in memory
+
+The messages of the chats opened so far stay in `History`, outside of React, and what comes live goes there too, whichever chat is open. So a chat opened again shows its last messages (`chat.messagesAtOnce`) without asking for them, and the older ones come back while scrolling, first from memory and then from the service.
+
+It is asked for again only when something may be missing: after an interruption, after an event that did not say everything (`expire`), or half an hour after it was loaded, because not everything that changes is told live and the addresses of the photos expire. Meanwhile what is there can be read. If more than a page is missing, the chat starts again from the latest one, so there is never a hole in the middle.
+
+The first time, the list appears when all its chats are there (`chat.chatsAtOnce`): until then there is only `StartScreen`.
+
 ### Seen
 
 `useSeenMarker` marks a chat as seen only when all of these are true for half a second:
@@ -49,7 +57,7 @@ Enter send   Tab messages   : commands   ^V photo              Esc inbox
 
 A like leaves the chat to read too, without being a message: `getMessages` and the `activity` event give it apart, and marking it is what takes the chat away from those to read. A like that arrives in another chat updates the list without a notice. Marking an item marks also all that came before it: a message that the app knows of and the chat does not show stops the receipt right before it.
 
-The list, the pages of messages and the live connection tell the same things at different times, and each of them can be late. `Inbox` puts them together outside of React, for all the folders and for the chats found by searching, and the screen only copies it with `showInbox`. Inside it, `ReadState` knows which chats are to read and because of what:
+The list, the pages of messages and the live connection tell the same things at different times, and each of them can be late. `Inbox` puts them together outside of React, for all the folders and for the chats found by searching. The screen reads it while drawing, and `showChanges` draws it again after each change. Inside it, `ReadState` knows which chats are to read and because of what:
 
 - every request and every event takes a number from a counter (`now()`), so that an answer never cancels what arrived after it was asked for, nor a newer answer;
 - the list tells only the last thing of a chat, and after an interruption something can be missing before what comes live. In both cases nothing is marked until a page of messages asked for later is on screen;
@@ -73,7 +81,11 @@ When the live connection drops, the connector says why in plain words and the sc
 
 ### Photos to send
 
-A pasted photo stays above the composer until it is sent, one for each chat. `Tab` changes how long it can be seen, `Esc` removes it before anything else, `Enter` sends it and then the text. A photo that takes the place of another keeps its choice, and the old one goes away at once, so that it cannot be sent by mistake. `Esc`, or leaving the chat, also stops a photo still being prepared. A text with the path of another photo is refused while one is attached, because that one would stay in the chat. If sending fails, the photo and the text are still there, and trying again sends the same `Photo`, so that the service can tell that it is not another one. Only a clear refusal counts as not sent: after a lost answer the photo says that it may have been sent. If one sent as view once comes back as a normal photo, the app says so.
+`useAttachments` keeps what waits above the composer, a list for each chat: photos and videos that were pasted, dropped on the terminal or copied in the Finder. `Tab` changes how long the other person can see them, the same for all; `Backspace` on an empty composer takes away the last one, and `Esc` all of them, before it does anything else. `Esc`, or leaving the chat, also stops what is still being prepared. If one of them can't be seen for the time that was chosen, it is not attached.
+
+`Enter` gives everything to `useOutbox`, and the composer is free at once: photos and videos first, then the text, each already in the chat as `Sending`. What is written meanwhile leaves later, in the same order. The outbox makes as many messages as needed, each with at most `maxMediaTogether` of the connector. If something fails, only what did not leave goes back above the composer, before what was added since, and with the shorter of the two times. Trying again sends the same `Photo`, so that the service can tell that it is not another one. Only a clear refusal counts as not sent: after a lost answer the screen says that it may have been sent. If something sent as view once comes back as a normal photo, the app says so. Quitting while something is leaving takes the same key twice.
+
+A big photo takes a second or two to prepare, so it is done on a thread of its own (`media/photo-worker.ts`), together with a small copy for the screen.
 
 ### Voice messages
 
@@ -95,7 +107,7 @@ A pasted photo stays above the composer until it is sent, one for each chat. `Ta
 ### Navigation
 
 - `Tab` moves from the composer to the messages, where single keys work on the selected one: `r` reply, `a` react, `d` download, `Enter` open, `:` command. `i`, `Tab` or `Esc` go back to the composer.
-- With `chat.vimKeys`, `Esc` goes from the composer to the messages and from there to the list, after removing a photo or a reply not sent yet. A key pressed right after `Esc` reaches the app together with it, as if with `Alt`: it counts as `Esc` and then that key, and is never typed. In both cases an `Enter` that comes together with `Esc` doesn't send, whatever is between the two: `useEscapeLock` ignores the keys until what `Esc` did is on screen, and `useEscapeSequences` recognizes those that Ink gives as if pressed on their own. It holds each `Enter` for 25 ms: if a paste or an unknown sequence comes within that time, before or after, the `Enter` counts for nothing.
+- With `chat.vimKeys`, `Esc` goes from the composer to the messages and from there to the list, after removing the photos or a reply not sent yet. A key pressed right after `Esc` reaches the app together with it, as if with `Alt`: it counts as `Esc` and then that key, and is never typed. In both cases an `Enter` that comes together with `Esc` doesn't send, whatever is between the two: `useEscapeLock` ignores the keys until what `Esc` did is on screen, and `useEscapeSequences` recognizes those that Ink gives as if pressed on their own. It holds each `Enter` for 25 ms: if a paste or an unknown sequence comes within that time, before or after, the `Enter` counts for nothing.
 - Pasted text goes only where something can be written: elsewhere it is ignored, so that its letters don't act as keys.
 - `Enter` on a message that can't be opened goes back to the composer and keeps it selected, for commands such as `:react`.
 - `Esc` goes back one step, and in the list it does nothing: it is easy to press it twice. Only `q` closes the app.
@@ -107,7 +119,7 @@ A pasted photo stays above the composer until it is sent, one for each chat. `Ta
 
 `:` and `#` open the suggestions for commands and paths, chosen with the arrows and `Tab` or `Enter`. A complete command is sent by `Enter` at once.
 
-Before a text is sent, `chat/preprocess.ts` looks for `#path` in it. A photo is sent on its own, before the rest of the text; more than one, or other files, are refused before anything leaves. If the photo can't be sent nothing else is, and the text goes back to the composer as it was written. If only the photo was sent, what is left goes back, and trying again sends it as it is: until it is changed, no path in it counts. A text that is only the path of a file, as when a file is dropped on the terminal, counts as `#path`.
+Before a text is sent, `chat/preprocess.ts` looks for `#path` in it. Those photos and videos go with the ones that are attached, before the rest of the text; other files are refused before anything leaves. If nothing could be sent the text goes back to the composer as it was written. If only a part was, what is left goes back, and trying again sends it as it is: until it is changed, no path in it counts. A text made only of the paths of some files, as when they are dropped on the terminal, attaches them.
 
 ### Mouse
 
@@ -115,26 +127,30 @@ Ink knows nothing about the mouse. `MouseProvider` asks the terminal for its eve
 
 ## Components
 
-| Component or hook                         | What it does                                                                         |
-| ----------------------------------------- | ------------------------------------------------------------------------------------ |
-| `ChatView`                                | Holds the state, talks to the connector and decides what is on screen                |
-| `QrCode`                                  | A code to log in with the phone                                                      |
-| `VoiceBar`, `VoiceNote`                   | The voice message being listened to, and each of them in a conversation              |
-| `ChatHeader`, `KeyHelp`                   | First and last row                                                                   |
-| `ThreadList`                              | Draws only the visible rows; `onPositionChange` lets `ChatView` restore the position |
-| `ScrollView`                              | Draws all its content and shows a part of it by means of negative margins            |
-| `MessageList`                             | Days, senders, messages and thumbnails                                               |
-| `InputBox`, `TextInput`                   | Composer with suggestions for commands and paths                                     |
-| `ViewOncePrompt`, `ReactionPicker`        | Take the place of the composer and have their own keys                               |
-| `useChatSearch`                           | Searches while typing and discards late answers                                      |
-| `usePhotoDraft`                           | Keeps the pasted photo of each chat, its viewing option and the state of its sending |
-| `useMediaOpener`                          | Opens photos, videos and reels, with the confirmation for view-once media            |
-| `useVoicePlayer`, `useVoicePlayback`      | See [Voice messages](#voice-messages)                                                |
-| `useSeenMarker`, `useWindowFocus`         | See [Seen](#seen)                                                                    |
-| `useEscapeSequences`                      | See [Navigation](#navigation), with `useEscapeLock`                                  |
-| `useConnection`, `useCatchUp`, `useRetry` | See [Without a connection](#without-a-connection)                                    |
-| `useIncompleteNews`                       | See [Requests and view-once media](#requests-and-view-once-media)                    |
-| `Inbox`, `ReadState`                      | Not components: what the screen copies, see [Seen](#seen)                            |
+| Component or hook                         | What it does                                                                                     |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `ChatView`                                | Puts together the hooks below, decides what is on screen and who gets the keys                   |
+| `StartScreen`, `Loader`                   | What there is while the chats, or the messages, load                                             |
+| `MediaPreview`, `PixelFrame`              | A photo, video or post in a conversation, and its frame                                          |
+| `QrCode`                                  | A code to log in with the phone                                                                  |
+| `VoiceBar`, `VoiceNote`                   | The voice message being listened to, and each of them in a conversation                          |
+| `ChatHeader`, `KeyHelp`                   | First and last row                                                                               |
+| `ThreadList`                              | Draws only the visible rows; `onPositionChange` lets `ChatView` restore the position             |
+| `ScrollView`                              | Draws all its content and shows a part of it by means of negative margins                        |
+| `MessageList`                             | Days, senders, messages and thumbnails                                                           |
+| `InputBox`, `TextInput`                   | Composer with suggestions for commands and paths                                                 |
+| `ViewOncePrompt`, `ReactionPicker`        | Take the place of the composer and have their own keys                                           |
+| `useChatSearch`                           | Searches while typing and discards late answers                                                  |
+| `useThreadList`, `useOpenChat`            | The list of a folder and the open chat: loading, trying again, older ones                        |
+| `useAttachments`, `useOutbox`             | See [Photos to send](#photos-to-send)                                                            |
+| `useLiveEvents`                           | Puts what comes live in `Inbox` and `History`                                                    |
+| `useMediaOpener`                          | Opens photos, videos and reels, with the confirmation for view-once media                        |
+| `useVoicePlayer`, `useVoicePlayback`      | See [Voice messages](#voice-messages)                                                            |
+| `useSeenMarker`, `useWindowFocus`         | See [Seen](#seen)                                                                                |
+| `useEscapeSequences`                      | See [Navigation](#navigation), with `useEscapeLock`                                              |
+| `useConnection`, `useCatchUp`, `useRetry` | See [Without a connection](#without-a-connection)                                                |
+| `useIncompleteNews`                       | See [Requests and view-once media](#requests-and-view-once-media)                                |
+| `Inbox`, `ReadState`, `History`           | Not components: what the screen shows, see [Chats in memory](#chats-in-memory) and [Seen](#seen) |
 
 ### ScrollView
 

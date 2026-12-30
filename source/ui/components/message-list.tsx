@@ -5,7 +5,7 @@ import {getChatSettings} from '../../utils/chat-settings.js';
 import {isHiddenReel, isViewable} from '../../chat/viewable.js';
 import {
 	countReactions,
-	getMediaLabel,
+	getMediaTexts,
 	getSeenMessageId,
 	getSenderName,
 	getThumbnail,
@@ -16,6 +16,7 @@ import {
 	getColumnWidth,
 	truncateText,
 } from '../../utils/text-utils.js';
+import {appColors} from '../../utils/colors.js';
 import MediaPreview from './media-preview.js';
 import VoiceNote from './voice-note.js';
 
@@ -25,6 +26,8 @@ type MessageListProperties = {
 	readonly selectedMessageId?: string | undefined;
 	/** Numbers of the messages that `:view` can open */
 	readonly viewNumbers?: ReadonlyMap<string, number>;
+	/** Those of the service, around photos and videos */
+	readonly colors?: readonly string[];
 };
 
 // Below this width the space goes to the text
@@ -44,6 +47,7 @@ export default function MessageList({
 	currentThread,
 	selectedMessageId,
 	viewNumbers,
+	colors = appColors,
 }: MessageListProperties) {
 	const {columns} = useWindowSize();
 	const settings = useMemo(() => getChatSettings(), []);
@@ -52,7 +56,8 @@ export default function MessageList({
 
 	const renderMedia = (message: Message) => (
 		<MediaPreview
-			label={getMediaLabel(message)}
+			{...getMediaTexts(message)}
+			colors={colors}
 			image={getThumbnail(message)}
 			viewNumber={
 				isViewable(message, settings) ? viewNumbers?.get(message.id) : undefined
