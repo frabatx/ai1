@@ -260,6 +260,23 @@ test('nothing stays missing in the middle, whenever that is known', async t => {
 	}
 });
 
+test('if the first page was taken back the chat still opens with messages', async t => {
+	const {history, delays, requests, getShown} = makeHistory(40);
+	history.open('alice');
+	const {gate, open: answer} = makeGate();
+	delays.push(gate);
+	const loading = history.load('alice');
+	history.edit('alice', messages =>
+		messages.filter(({id}) => Number(id) <= 30),
+	);
+	answer();
+	await loading;
+	t.deepEqual(getShown(), range(21, 30));
+	t.deepEqual(requests, ['alice', 'alice before 30']);
+	await history.loadOlder('alice');
+	t.deepEqual(getShown(), range(11, 30));
+});
+
 test('going back does not stop at messages taken back meanwhile', async t => {
 	const {history, delays, requests, getShown} = makeHistory(40);
 	history.open('alice');

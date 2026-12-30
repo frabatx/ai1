@@ -141,7 +141,20 @@ export class History {
 		const askedAt = this.inbox.now();
 		remember(this.askedTimes, threadId, Date.now());
 		const before = getSettledIds(this.chats.get(threadId)?.messages ?? []);
-		const page = await this.ask(threadId);
+		let page = await this.ask(threadId);
+		// With nothing on screen nobody can scroll to ask for the next page
+		for (let count = 1; count < MAX_EMPTY_PAGES; count++) {
+			if (page.messages.length > 0 || !page.cursor) break;
+			// eslint-disable-next-line no-await-in-loop -- each page says where to start
+			const older = await this.ask(threadId, page.cursor);
+			page = {
+				...older,
+				activity: page.activity ?? older.activity,
+				isRequest: page.isRequest ?? older.isRequest,
+				cursor: older.cursor === page.cursor ? undefined : older.cursor,
+			};
+		}
+
 		const chat = this.chats.get(threadId);
 		// An earlier question can be answered after a later one
 		if (!chat || (chat.askedAt ?? 0) > askedAt) return false;
