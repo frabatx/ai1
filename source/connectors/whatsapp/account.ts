@@ -16,21 +16,23 @@ const FINISH_TIMEOUT_MS = 5000;
 /** It is told to end by the system: more than this is not a slow computer */
 const END_TIMEOUT_MS = 5000;
 
-/** @returns whether it succeeded in time */
-const isDoneIn = async (ms: number, work: Promise<unknown>): Promise<boolean> =>
+type Outcome = 'done' | 'failed' | 'late';
+
+/** Waits for something, but not forever. */
+const waitFor = async (ms: number, work: Promise<unknown>): Promise<Outcome> =>
 	new Promise(resolve => {
-		const timer = setTimeout(resolve, ms, false);
-		const finish = (ok: boolean) => {
+		const timer = setTimeout(resolve, ms, 'late');
+		const finish = (outcome: Outcome) => {
 			clearTimeout(timer);
-			resolve(ok);
+			resolve(outcome);
 		};
 
 		work.then(
 			() => {
-				finish(true);
+				finish('done');
 			},
 			() => {
-				finish(false);
+				finish('failed');
 			},
 		);
 	});
@@ -149,9 +151,13 @@ export class WhatsAppAccount {
 		return this.inTurn(async () => {
 			// Now the phone can still be told
 			await this.checkKept();
-			const finished = await this.endProcess();
+			const outcome = await this.endProcess();
 			await this.checkKept();
-			if (!finished || this.hasGivenUp) throw new WhatsAppError('failed');
+			// One that is only slow has nothing more to say: its keys are kept
+			if (outcome === 'failed' || this.hasGivenUp) {
+				throw new WhatsAppError('failed');
+			}
+
 			await this.window.leave();
 		});
 	}
@@ -221,22 +227,23 @@ export class WhatsAppAccount {
 	}
 
 	/** Lets it say what it has to, then ends it. */
-	private async endProcess(): Promise<boolean> {
+	private async endProcess(): Promise<Outcome> {
 		const {process} = this;
 		this.isOpen = false;
 		this.process = undefined;
-		const finished =
-			process && (await isDoneIn(FINISH_TIMEOUT_MS, process.call('finish')));
-
+		// It ended before, without being asked to
+		const outcome = process
+			? await waitFor(FINISH_TIMEOUT_MS, process.call('finish'))
+			: 'failed';
 		await this.endLast();
-		return finished === true;
+		return outcome;
 	}
 
 	/** @throws if it is still there: another one would use the same keys */
 	private async endLast(): Promise<void> {
 		const {last} = this;
 		if (!last) return;
-		if (!(await isDoneIn(END_TIMEOUT_MS, last.stop()))) {
+		if ((await waitFor(END_TIMEOUT_MS, last.stop())) !== 'done') {
 			throw new WhatsAppError('failed');
 		}
 

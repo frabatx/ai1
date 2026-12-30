@@ -340,3 +340,22 @@ for (const reason of ['crash', 'logged-out']) {
 		},
 	);
 }
+
+serial('a login is good also if the process is slow to end', async t => {
+	t.timeout(30_000);
+	const {answer, getFrame, processes, getLast} = open(t);
+	await answer('yes');
+	await until(() => processes.length === 1);
+	const child = getLast();
+	delete child.answers['finish'];
+	child.say({type: 'save', id: 1, change: {credentials: 'mine'}});
+	child.say({type: 'linked'});
+	child.say({type: 'settled'});
+	await until(() => child.getCall('finish') !== undefined);
+	await delay(5500);
+	await until(() =>
+		/Not logged in|is linked to this computer/.test(getFrame()),
+	);
+	t.regex(getFrame(), /is linked to this computer/);
+	t.true(await hasSavedAccount());
+});
