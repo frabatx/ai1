@@ -230,6 +230,7 @@ const answers = {
 	markAsUnread: nothing,
 	getMessages: zod
 		.object({
+			wasChecked: zod.boolean().optional(),
 			isIncomplete: zod.boolean().optional(),
 			messages: rows,
 			cursor: zod

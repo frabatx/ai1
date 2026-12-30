@@ -348,14 +348,13 @@ export class Engine implements WorkerMethods {
 	): Promise<MessagePage> {
 		// From now on it is the one in use, and keeps what comes
 		this.getChat(threadId);
-		const {messages, cursor, isIncomplete} = await this.history.getPage(
-			threadId,
-			options,
-		);
+		const {messages, cursor, isIncomplete, wasChecked} =
+			await this.history.getPage(threadId, options);
 		const chat = this.getChat(threadId);
 		return {
 			messages: messages.map(stored => this.store.toMessage(chat, stored)),
 			cursor,
+			...(wasChecked ? {wasChecked} : {}),
 			...(isIncomplete ? {isIncomplete} : {}),
 		};
 	}

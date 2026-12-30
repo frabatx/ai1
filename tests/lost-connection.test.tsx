@@ -12,10 +12,13 @@ import {
 	delay,
 	makeConnector,
 	makeGate,
+	makeHub,
+	makeInfo,
 	makeMessage,
 	makeNetworkError,
 	makeThread,
 	open,
+	openApp,
 } from './_fake-chat.js';
 
 test('a problem of the network is told as such', t => {
@@ -304,6 +307,82 @@ test('a partial list keeps earlier chats, warns, then recovers on refresh', asyn
 	await waitFor('Up to date');
 	t.true(getFrame().includes('Live'));
 	t.false(getFrame().includes('hello from dave'));
+});
+
+test('a live chat checks the phone in the background without any sign of a gap', async t => {
+	const connector = makeConnector();
+	const info = {...makeInfo('Phone'), historyCheckMs: 300};
+	const before = makeMessage('alice', 'Before');
+	const middle = makeMessage('alice', 'Silent gap');
+	const after = makeMessage('alice', 'After');
+	let checks = 0;
+	const {gate, open: release} = makeGate();
+	connector.getMessages = async (_thread, options) => {
+		if (!options.recheck) return {messages: [before, after], cursor: undefined};
+		checks++;
+		await gate;
+		return {
+			messages: [before, middle, after],
+			cursor: undefined,
+			wasChecked: true,
+		};
+	};
+
+	const {waitFor, press, getFrame} = await openApp(t, makeHub(connector, info));
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('After');
+	await waitFor('Checking recent messages');
+	t.false(getFrame().includes('Checked '));
+	await press('unfinished draft');
+	t.is(checks, 1);
+	release();
+	await waitFor('Silent gap');
+	await waitFor(/Checked \d\d:\d\d/);
+	t.true(getFrame().includes('unfinished draft'));
+	t.false(connector.names().some(name => name.startsWith('send ')));
+});
+
+test('a check in a recently closed chat recovers the gap without a read receipt', async t => {
+	const connector = makeConnector();
+	const info = {...makeInfo('Phone'), historyCheckMs: 500};
+	const before = makeMessage('alice', 'Before');
+	const middle = makeMessage('alice', 'Found in background');
+	const after = makeMessage('alice', 'After');
+	const {gate, open: answer} = makeGate();
+	const {gate: checked, open: notify} = makeGate();
+	connector.getMessages = async (_thread, options) => {
+		if (!options.recheck) return {messages: [before, after], cursor: undefined};
+		notify();
+		await gate;
+		return {
+			messages: [before, middle, after],
+			cursor: undefined,
+			wasChecked: true,
+		};
+	};
+
+	const hub = makeHub(connector, info);
+	const {gate: finished, open: finish} = makeGate();
+	hub.runInBackground = async work => {
+		const result = await work();
+		finish();
+		return result;
+	};
+
+	const {press, waitFor} = await openApp(t, hub);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('After');
+	await press(ESCAPE);
+	await waitFor('hello from bob');
+	await checked;
+	connector.calls = [];
+	answer();
+	await finished;
+	t.false(connector.names().some(name => name.startsWith('seen ')));
+	await press(ENTER);
+	await waitFor('Found in background');
 });
 
 test('checking an open chat refreshes its recent messages without sending text', async t => {

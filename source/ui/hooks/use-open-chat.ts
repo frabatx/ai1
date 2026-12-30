@@ -36,7 +36,6 @@ export function useOpenChat({
 	const [status, setStatus] = useState<ChatStatus>('loading');
 	const [problem, setProblem] = useState('');
 	const [isLoadingOlder, setIsLoadingOlder] = useState(false);
-	const [checkingVisit, setCheckingVisit] = useState<number>();
 	// Goes up every time a chat is opened or left: answers to an earlier visit
 	// are not for the one on screen
 	const visitRef = useRef(0);
@@ -85,17 +84,13 @@ export function useOpenChat({
 			const visit = visitRef.current;
 			if (refreshingRef.current === visit) return false;
 			refreshingRef.current = visit;
-			if (recheck) setCheckingVisit(visit);
 			try {
-				const hasNews = await history.load(thread.id, recheck);
-				onChange();
-				return hasNews && visitRef.current === visit;
+				const pending = history.load(thread.id, recheck);
+				if (history.isChecking(thread.id)) onChange();
+				return (await pending) && visitRef.current === visit;
 			} finally {
 				if (refreshingRef.current === visit) refreshingRef.current = undefined;
-				if (recheck)
-					setCheckingVisit(current =>
-						current === visit ? undefined : current,
-					);
+				onChange();
 			}
 		},
 		[history, onChange],
@@ -184,10 +179,13 @@ export function useOpenChat({
 		getId: useCallback(() => openedRef.current?.id, []),
 		status,
 		getStatus: useCallback(() => statusRef.current, []),
-		isRefreshing: () => refreshingRef.current === visitRef.current,
+		isRefreshing: () =>
+			refreshingRef.current === visitRef.current ||
+			(openedRef.current !== undefined &&
+				history.isChecking(openedRef.current.id)),
 		problem,
 		isLoadingOlder,
-		isChecking: checkingVisit === visitRef.current,
+		isChecking: opened !== undefined && history.isChecking(opened.id),
 		visit: visitRef.current,
 		getVisit: useCallback(() => visitRef.current, []),
 		open,

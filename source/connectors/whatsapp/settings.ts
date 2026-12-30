@@ -6,6 +6,7 @@ export const whatsapp: ServiceInfo = {
 	name: 'WhatsApp',
 	shortName: 'WA',
 	colors: ['#25d366', '#20c997', '#1ebea5'],
+	historyCheckMs: 5 * 60_000,
 };
 
 /** Nothing to choose: how it connects and what it keeps is always the safest */

@@ -42,7 +42,11 @@ type Answer = {
 	>;
 };
 
-type Question = {readonly chatId: string; readonly check?: Chat['recheck']};
+type Question = {
+	readonly chatId: string;
+	readonly check?: Chat['recheck'];
+	readonly limit: number;
+};
 type Requested = {readonly chatId: string; readonly name: string};
 
 /** It never gives more than these at a time */
@@ -149,6 +153,7 @@ export class History {
 		messages: StoredMessage[];
 		cursor: string | undefined;
 		isIncomplete?: boolean;
+		wasChecked?: boolean;
 	}> {
 		let problem: ProblemCode | undefined;
 		const end = Date.now() + WHOLE_PAGE_TIMEOUT_MS;
@@ -159,9 +164,14 @@ export class History {
 			// A user can spot a hole even when no event hinted at one. Walk back
 			// from the latest known message, not from the oldest cached one.
 			const first = firstChat.messages.at(-limit) ?? firstChat.messages[0];
-			startCheck(firstChat, firstChat.last, first && toAnchor(first.raw));
+			startCheck(
+				firstChat,
+				firstChat.last,
+				first ? toAnchor(first.raw) : firstChat.recheck?.through,
+			);
 		}
 
+		const checking = !cursor && firstChat.recheck !== undefined;
 		const askLast =
 			!cursor && this.store.isMissing(firstChat) && this.phone.isConnected();
 		const lastName = askLast ? toName(firstChat.last!) : undefined;
@@ -181,7 +191,7 @@ export class History {
 			// What there is can be shown, and the rest with the next page
 			if (timeout <= 0) break;
 			// eslint-disable-next-line no-await-in-loop -- each starts where the last one got to
-			problem = await this.loadOlder(chat, timeout, check);
+			problem = await this.loadOlder(chat, timeout, limit, check);
 			// Don't ask the same question in a loop if the phone made no progress.
 			if (check && chat.recheck === check) break;
 		}
@@ -219,6 +229,8 @@ export class History {
 		const next = first ? makeCursor(first) : cursor;
 		return {
 			messages,
+			wasChecked:
+				(checking && !isIncomplete && messages.length > 0) || undefined,
 			cursor: hasMore ? next : undefined,
 			isIncomplete: isIncomplete || undefined,
 		};
@@ -257,14 +269,14 @@ export class History {
 		// to be in the store before we can put them in the phone's order.
 		const answer = id && this.answers.get(id);
 		if (chat && question?.check && answer)
-			this.advance(chat, question.check, answer);
+			this.advance(chat, question.check, answer, question.limit);
 	}
 
 	/** What was asked for a chat does not go there anymore. */
 	public cancel(chat: Chat): void {
 		for (const [id, {chatId}] of this.questions) {
 			if (this.store.lookUp(chatId) === chat)
-				this.questions.set(id, {chatId: NOBODY});
+				this.questions.set(id, {chatId: NOBODY, limit: 0});
 		}
 
 		this.late.delete(chat.id);
@@ -346,6 +358,7 @@ export class History {
 	private async loadOlder(
 		chat: Chat,
 		timeout: number,
+		limit: number,
 		check?: Chat['recheck'],
 	): Promise<ProblemCode | undefined> {
 		const before = check?.before ?? this.getOldest(chat);
@@ -366,7 +379,7 @@ export class History {
 				ASK_TIMEOUT_MS,
 				'not-told',
 			);
-			remember(this.questions, id, {chatId: chat.id, check}, 100);
+			remember(this.questions, id, {chatId: chat.id, check, limit}, 100);
 			const hasCome = await this.waitFor(
 				() =>
 					this.answers.has(id) ||
@@ -383,7 +396,7 @@ export class History {
 			this.answers.delete(id);
 			if (!check) this.noteEnd(chat, before, answer);
 			// A very quick answer can arrive before the question id.
-			else if (answer) this.advance(chat, check, answer);
+			else if (answer) this.advance(chat, check, answer, limit);
 
 			return undefined;
 		} catch {
@@ -420,6 +433,7 @@ export class History {
 		chat: Chat,
 		check: NonNullable<Chat['recheck']>,
 		answer: Answer,
+		limit: number,
 	): void {
 		// A later batch or a second interruption may have opened a new gap.
 		if (chat.recheck !== check) return;
@@ -439,13 +453,17 @@ export class History {
 		// Different messages can share a second. Only the actual boundary
 		// or a strictly earlier message shows the page reached that far.
 		const reached =
-			through &&
+			through !== undefined &&
 			anchors.some(
 				anchor =>
 					anchor.time < through.time ||
 					(anchor.time === through.time && toName(anchor) === toName(through)),
 			);
-		if (isEnd || reached) {
+		// After a worker restart there may be no earlier boundary in memory.
+		// In that case check just the requested page, not the entire chat.
+		const filled =
+			!through && oldest !== undefined && chat.messages.length >= limit;
+		if (isEnd || reached || filled) {
 			chat.recheck = undefined;
 		} else if (oldest && !isLimited) {
 			chat.recheck = {before: oldest, through};

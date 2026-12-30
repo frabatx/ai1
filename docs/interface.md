@@ -110,6 +110,8 @@ A service can have its live connection open while the list fails to load. Its la
 
 When a connection comes back, the open chat gets a fresh check even if loading the list fails. The user can also type `:check` in the chat. Automatic read receipts pause during this check and while a page is incomplete.
 
+For services that opt in, `useHistoryChecks` checks one recent conversation at a time while connected. Closed chats stay closed. In a conversation at least 60 columns wide, the header shows the last successful history check in local time when there are no higher-priority notices. A pending or incomplete check hides that time. The time stays in memory with the conversation.
+
 The errors of the network are told in the same words, whichever library they come from (`utils/error-text.ts`). A chat or a list that could not be loaded or refreshed for this reason is tried again by `useRetry`, one attempt at a time, and so is a live connection that could not be opened. For any other reason the attempts stop, the screen says why and waits for the user. Requests that never left the computer don't count towards the hourly limit.
 
 When the live connection drops, the connector says why in plain words and the screen shows each reason once for each interruption, then `Connected again`.

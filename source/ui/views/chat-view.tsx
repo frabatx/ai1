@@ -54,6 +54,7 @@ import {useCatchUp} from '../hooks/use-catch-up.js';
 import {useConnections} from '../hooks/use-connections.js';
 import {useEscapeLock, useEscapeSequences} from '../hooks/use-escape.js';
 import {getImageProtocol} from '../image-protocol.js';
+import {useHistoryChecks} from '../hooks/use-history-checks.js';
 import {useIncompleteNews} from '../hooks/use-incomplete-news.js';
 import {useLiveEvents} from '../hooks/use-live-events.js';
 import {useMediaOpener} from '../hooks/use-media-opener.js';
@@ -345,6 +346,7 @@ export default function ChatView({
 		},
 	});
 
+	useHistoryChecks(hub, history, showChanges);
 	useCatchUp({
 		hub,
 		connections,
@@ -1185,6 +1187,11 @@ export default function ChatView({
 	const renderHeader = () => (
 		<ChatHeader
 			connections={shownConnections}
+			checkedAt={
+				currentThread && !chat.isChecking && !history.isBehind(currentThread.id)
+					? history.getCheckedTime(currentThread.id)
+					: undefined
+			}
 			searchMode={search.mode}
 			thread={currentThread}
 			service={hub.hasMany ? shownService : undefined}

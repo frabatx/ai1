@@ -159,8 +159,8 @@ export const makeInfo = (
 });
 
 /** The chats of one service, as the screen sees them */
-export const makeHub = (connector: Connector) =>
-	new Hub([{info: makeInfo('Service'), connector}]);
+export const makeHub = (connector: Connector, info = makeInfo('Service')) =>
+	new Hub([{info, connector}]);
 
 type Call = [name: string, ...arguments_: string[]];
 

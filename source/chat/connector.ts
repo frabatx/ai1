@@ -32,6 +32,8 @@ export type ServiceInfo = {
 	readonly shortName: string;
 	/** Its colours, that fade into each other around what people share */
 	readonly colors: readonly [string, ...string[]];
+	/** Opt in to checking recent conversations even while live updates work. */
+	readonly historyCheckMs?: number;
 };
 
 /** A part of the list of chats */

@@ -172,7 +172,7 @@ export class WhatsAppClient
 		}
 	}
 
-	/** It asks for nothing on its own: there is nothing to limit. */
+	/** Recent history checks are spaced out by the chat scheduler. */
 	public async runInBackground<T>(work: () => Promise<T>): Promise<T> {
 		return work();
 	}

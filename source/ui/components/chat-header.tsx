@@ -3,6 +3,7 @@ import {Box, Text, useWindowSize} from 'ink';
 import type {ConnectionStatus, ServiceInfo} from '../../chat/connector.js';
 import type {Place, Tab} from '../../chat/tabs.js';
 import type {Thread} from '../../chat/types.js';
+import {formatTime} from '../../utils/dates.js';
 import {truncateText} from '../../utils/text-utils.js';
 import type {SearchMode} from '../hooks/use-chat-search.js';
 import type {Connection} from '../hooks/use-connections.js';
@@ -170,6 +171,7 @@ type ChatHeaderProperties = TabBarProperties & {
 	readonly searchMode?: SearchMode;
 	/** The open chat; without it the list is on screen */
 	readonly thread?: Thread;
+	readonly checkedAt?: number;
 	/** Told when there are others: of the open chat, or where a search looks */
 	readonly service?: ServiceInfo;
 	/** The latest is the last one */
@@ -188,6 +190,7 @@ export default function ChatHeader({
 	connections,
 	searchMode,
 	thread,
+	checkedAt,
 	service,
 	notices,
 	hasNewBelow,
@@ -199,6 +202,9 @@ export default function ChatHeader({
 }: ChatHeaderProperties) {
 	const {columns} = useWindowSize();
 	const news = thread && getNews(notices, hasNewBelow);
+	const checked = checkedAt !== undefined && columns >= 60 && (
+		<Text dimColor>Checked {formatTime(new Date(checkedAt))}</Text>
+	);
 	const position = total > 0 && columns >= 70 && (
 		<Text dimColor>
 			{offset + 1}-{Math.min(total, offset + rows)} of {total}
@@ -229,10 +235,12 @@ export default function ChatHeader({
 		<Row
 			connections={connections}
 			detail={
-				news && (
+				news ? (
 					<Text bold color="green">
 						{news}
 					</Text>
+				) : (
+					checked
 				)
 			}
 		>

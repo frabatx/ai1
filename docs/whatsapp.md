@@ -71,7 +71,9 @@ Baileys can ask the phone to recover a new message before AI1 sees any sign of i
 
 If a check is still pending, the chat shows “Some messages may be missing” and automatic read receipts wait. Type `:check` or reopen the chat to retry. The phone can omit a message without saying so. In that case there may be no way to detect the gap.
 
-After reconnection the open chat checks its recent page even without a new delivery. The same check runs on `:check`. It starts at the latest known message and asks the phone for earlier messages down to the start of the recent page, subject to the usual request limits. This can recover a missing middle message. It cannot discover a newer message that left no trace on this device or verify the entire account.
+After reconnection the open chat checks its recent page even without a new delivery. The same check runs on `:check` and on a timer while connected. It starts at the latest known message and asks the phone for earlier messages down to the start of the recent page, subject to the usual request limits. A restarted worker with no earlier boundary stops once it has filled the requested page. This can recover a missing middle message. It cannot discover a newer message that left no trace on this device or verify the entire account.
+
+Once a minute the scheduler considers the three most recently visited chats that have messages. It picks one whose latest page was last requested at least five minutes ago. The open chat takes priority. A closed chat is eligible for 30 minutes after leaving it. A check does not renew that window. Checks in progress are shared. The scheduler skips services that are disconnected.
 
 The app validates rows separately. A broken preview can be left out while the rest of the chat entry is still shown. The app warns about an incomplete list or page. A live message that fails validation triggers a reload if the chat id is valid. Invalid content stays out of the screen and logs.
 
@@ -102,7 +104,7 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 
 - Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`, and only until the message that was really seen. What is to read is known by its id (`Chat.missed`), also when it is no longer in memory or the app was closed: each is told once, and seeing one never reads another. Of the ones beyond the latest 100, only those that came back from the phone are told. Writing in a chat doesn't tell that you have read it. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
 - The app never says that you are online or writing. The library did say it when your profile name changed: `patches/` fixes that.
-- While the app is open a signal without contents goes to WhatsApp every 30 seconds, as from WhatsApp Web, to keep the connection open. It is the only thing that leaves when nothing happens.
+- While the app is open a signal without contents goes to WhatsApp every 30 seconds to keep the connection open. Recent history checks can also contact the phone during idle time.
 - They can't tell that you wrote from here, but your phone lists AI1 among the linked devices.
 
 ## Things to know

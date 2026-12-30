@@ -71,6 +71,76 @@ const makeHistory = (length: number) => {
 	return {history, inbox, messages, requests, delays, getShown, receive};
 };
 
+test('only recent chats of the selected service are due, one at a time', async t => {
+	const {history, delays, requests} = makeHistory(3);
+	const interval = 300_000;
+	const due = (now: number) =>
+		history.nextCheck(id => id !== 'other', interval, now);
+	for (const id of ['old', 'alice', 'bob', 'other', 'carol']) {
+		history.open(id);
+		// eslint-disable-next-line no-await-in-loop -- visit one chat at a time
+		await history.load(id);
+	}
+
+	const now = Date.now();
+	t.is(due(now), undefined);
+	t.is(due(now + interval), 'carol');
+	const {gate, open} = makeGate();
+	delays.push(gate);
+	const first = history.load('carol', true);
+	const same = history.load('carol', true);
+	t.true(history.isChecking('carol'));
+	t.is(due(now + interval), undefined);
+	open();
+	await Promise.all([first, same]);
+	t.is(requests.length, 6);
+	t.false(history.isChecking('carol'));
+	// A recently checked chat keeps its place in the cap. A fourth,
+	// older chat never starts another round of requests.
+	const fresh = new Set(['carol']);
+	history.getAskedTime = id => (fresh.has(id) ? now + interval : now);
+	t.is(due(now + interval), 'bob');
+	fresh.add('bob');
+	t.is(due(now + interval), 'alice');
+	fresh.add('alice');
+	t.is(due(now + interval), undefined);
+	history.close();
+	t.is(due(now + 31 * 60_000), undefined);
+	history.open('bob');
+	t.is(due(now + 31 * 60_000), 'bob');
+	history.open('empty');
+	t.is(due(now + 31 * 60_000), undefined);
+});
+
+test('a failed check holds reads and cannot be cleared by a cached response', async t => {
+	const requests: boolean[] = [];
+	const connector = {
+		folders: [],
+		getService: () => ({id: 'phone'}),
+		async getMessages(_id: string, {recheck}: {recheck?: boolean}) {
+			requests.push(Boolean(recheck));
+			if (requests.length === 2) throw new Error('offline');
+			return {
+				messages: [makeMessage(1)],
+				cursor: undefined,
+				wasChecked: recheck,
+			};
+		},
+	};
+	const history = new History(connector, new Inbox(connector as never));
+	history.open('alice');
+	await history.load('alice');
+	await t.throwsAsync(history.load('alice', true), {message: 'offline'});
+	t.true(history.isIncomplete('alice'));
+	t.false(history.isChecking('alice'));
+	t.is(history.getCheckedTime('alice'), undefined);
+	t.is(history.getShown('alice').length, 1);
+	await history.load('alice');
+	t.deepEqual(requests, [false, true, true]);
+	t.false(history.isIncomplete('alice'));
+	t.truthy(history.getCheckedTime('alice'));
+});
+
 test('a chat opened again shows what it had without asking', async t => {
 	const {history, requests, getShown, receive} = makeHistory(35);
 	history.open('alice');

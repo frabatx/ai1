@@ -125,6 +125,18 @@ test.serial('no message is skipped going back, whatever its id is', async t => {
 	t.true(['A/1', 'A/2'].every(id => getShown(again.messages).includes(id)));
 });
 
+test.serial(
+	'a fresh worker checks one recent page without walking to the start',
+	async t => {
+		const {engine, socket} = await openWithPhone(750);
+		const page = await engine.getMessages(anna, {limit: 30, recheck: true});
+		t.is(socket.olderAsked.length, 1);
+		t.is(page.messages.length, 30);
+		t.true(page.wasChecked);
+		t.falsy(page.isIncomplete);
+	},
+);
+
 test.serial('a chat asks the phone only for what is missing', async t => {
 	const {engine, socket, messages} = await openWithPhone(120);
 	const first = await engine.getMessages(anna, {limit: 20});
@@ -748,6 +760,7 @@ test.serial(
 
 		const partial = await engine.getMessages(anna, {limit: 3});
 		t.true(partial.isIncomplete);
+		t.falsy(partial.wasChecked);
 		t.is(socket.olderAsked.length, calls + 1);
 		t.deepEqual(getIds(partial.messages), ['M2', 'M4', 'M5']);
 
@@ -850,6 +863,7 @@ test.serial(
 		t.deepEqual(getIds(cached.messages), ['M0', 'M1', 'M2', 'M3', 'M5']);
 		t.is(socket.olderAsked.length, calls);
 		const checked = await engine.getMessages(anna, {limit: 6, recheck: true});
+		t.true(checked.wasChecked);
 		t.deepEqual(getIds(checked.messages), ['M0', 'M1', 'M2', 'M3', 'M4', 'M5']);
 		t.is(socket.olderAsked.length, calls + 1);
 		t.is(socket.olderAsked.at(-1)?.key.id, 'M5');
