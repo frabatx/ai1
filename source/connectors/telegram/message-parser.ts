@@ -7,11 +7,11 @@ import type {
 	Reaction,
 	RepliedToMessage,
 	TextMessage,
-	VoiceMessage,
 } from '../../chat/types.js';
 import {getMessagePreviewText} from '../../chat/thread-utils.js';
+import {withOpenCount} from '../../chat/view-once.js';
 import {formatDuration} from '../../utils/dates.js';
-import {sanitizeDeep} from '../../utils/safe-content.js';
+import {sanitizeDeep, sanitizeText} from '../../utils/safe-content.js';
 import {
 	parseDocument,
 	parsePhoto,
@@ -338,7 +338,7 @@ function describeAction(
 const toEmoji = (reaction: tl.TypeReaction): string | undefined => {
 	switch (reaction._) {
 		case 'reactionEmoji': {
-			return reaction.emoticon;
+			return sanitizeText(reaction.emoticon);
 		}
 
 		case 'reactionPaid': {
@@ -443,9 +443,21 @@ export const getThreadId = ({
 }: tl.RawMessage | tl.RawMessageService): string =>
 	String(getMarkedPeerId(peerId));
 
-/** The same message, once it was heard here or on another device */
-export const toHeard = ({isUnheard, ...message}: VoiceMessage): VoiceMessage =>
-	message;
+/** Whether a voice message was heard, or what can be opened once was opened */
+export const wasOpened = (message: Message): boolean =>
+	message.itemType === 'view_once'
+		? message.isOver === true
+		: message.itemType === 'voice' && !message.isUnheard;
+
+/** The same message, once it was opened here or on another device */
+export function toOpened(message: Message): Message {
+	// Whether the others opened what was sent is not something to do here
+	if (message.isOutgoing || wasOpened(message)) return message;
+	if (message.itemType === 'view_once') return withOpenCount(message, 1);
+	if (message.itemType !== 'voice') return message;
+	const {isUnheard, ...heard} = message;
+	return heard;
+}
 
 /** A message of Telegram as the screen wants it. */
 export function parseMessage(

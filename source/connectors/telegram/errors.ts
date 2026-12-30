@@ -135,12 +135,73 @@ const explainRefusal = (error: tl.RpcError): string => {
 		: `Telegram refused it (${getKind(text)})`;
 };
 
-/** For the logs: only the reasons known here, as a service could say anything */
+/** Reasons that can be written whole in the logs, each as Telegram calls it */
+const loggedKinds: ReadonlySet<string> = new Set([
+	'ALLOW_PAYMENT_REQUIRED',
+	'ALLOW_PAYMENT_REQUIRED_N',
+	'API_ID_INVALID',
+	'API_ID_PUBLISHED_FLOOD',
+	'AUTH_KEY_DUPLICATED',
+	'AUTH_KEY_INVALID',
+	'AUTH_KEY_PERM_EMPTY',
+	'AUTH_KEY_UNREGISTERED',
+	'CHANNEL_INVALID',
+	'CHANNEL_PRIVATE',
+	'CHAT_ADMIN_REQUIRED',
+	'CHAT_FORBIDDEN',
+	'CHAT_GUEST_SEND_FORBIDDEN',
+	'CHAT_ID_INVALID',
+	'CHAT_RESTRICTED',
+	'CHAT_SEND_MEDIA_FORBIDDEN',
+	'CHAT_SEND_PHOTOS_FORBIDDEN',
+	'CHAT_SEND_PLAIN_FORBIDDEN',
+	'CHAT_SEND_VIDEOS_FORBIDDEN',
+	'CHAT_WRITE_FORBIDDEN',
+	'FILE_PARTS_INVALID',
+	'FILE_PART_N_MISSING',
+	'FILE_REFERENCE_EXPIRED',
+	'FILE_REFERENCE_INVALID',
+	'FLOOD_PREMIUM_WAIT_N',
+	'FLOOD_WAIT_N',
+	'IMAGE_PROCESS_FAILED',
+	'INPUT_USER_DEACTIVATED',
+	'MEDIA_EMPTY',
+	'MEDIA_INVALID',
+	'MESSAGE_DELETE_FORBIDDEN',
+	'MESSAGE_ID_INVALID',
+	'MESSAGE_TOO_LONG',
+	'MSG_ID_INVALID',
+	'MULTI_MEDIA_TOO_LONG',
+	'PEER_FLOOD',
+	'PEER_ID_INVALID',
+	'PHOTO_EXT_INVALID',
+	'PHOTO_INVALID',
+	'PHOTO_INVALID_DIMENSIONS',
+	'PHOTO_SAVE_FILE_INVALID',
+	'PRIVACY_PREMIUM_REQUIRED',
+	'RANDOM_ID_DUPLICATE',
+	'REACTIONS_TOO_MANY',
+	'REACTION_EMPTY',
+	'REACTION_INVALID',
+	'REPLY_MESSAGE_ID_INVALID',
+	'REPLY_TO_INVALID',
+	'SESSION_EXPIRED',
+	'SESSION_REVOKED',
+	'SLOWMODE_WAIT_N',
+	'TTL_MEDIA_INVALID',
+	'USER_BANNED_IN_CHANNEL',
+	'USER_DEACTIVATED',
+	'USER_DEACTIVATED_BAN',
+	'USER_IS_BLOCKED',
+	'USER_NOT_PARTICIPANT',
+	'VIDEO_CONTENT_TYPE_INVALID',
+	'VIDEO_FILE_INVALID',
+	'YOU_BLOCKED_USER',
+]);
+
+/** For the logs: a service could say anything, and only what is known goes in */
 export const describeRefusal = ({kind}: TelegramError): string =>
-	/^[A-Z_]{1,60}$/.test(kind) &&
-	(kind.endsWith('_WAIT_N') || explanations.some(([kinds]) => kinds.test(kind)))
-		? kind
-		: 'another reason';
+	loggedKinds.has(kind) ? kind : 'another reason';
 
 /** An error of the library, as something that can be shown. */
 export function explain(error: unknown): unknown {

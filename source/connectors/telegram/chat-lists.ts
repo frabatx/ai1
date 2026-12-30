@@ -42,6 +42,7 @@ class Walk {
 	/** Some more chats: those kept above the others come with the first ones. */
 	public async next(limit: number): Promise<string[]> {
 		const {date, id, peer} = this.offset;
+		const askedAt = performance.now();
 		const answer = await this.access.library.call({
 			_: 'messages.getDialogs',
 			excludePinned: !this.isFirst,
@@ -59,7 +60,7 @@ class Walk {
 			return [];
 		}
 
-		const ids = this.access.memory.addDialogs(answer);
+		const ids = this.access.memory.addDialogs(answer, askedAt);
 		this.isOver =
 			answer._ === 'messages.dialogs' ||
 			(this.isFirst
@@ -206,6 +207,7 @@ class FolderPager implements Pager {
 		const {pinned, included} = this.rules;
 		const peers = [...pinned, ...included];
 		for (let start = 0; start < peers.length; start += MAX_AT_ONCE) {
+			const askedAt = performance.now();
 			const answer =
 				// eslint-disable-next-line no-await-in-loop -- one after the other, not to ask too much together
 				await library.call({
@@ -214,7 +216,7 @@ class FolderPager implements Pager {
 						.slice(start, start + MAX_AT_ONCE)
 						.map(peer => ({_: 'inputDialogPeer', peer})),
 				});
-			for (const id of memory.addDialogs(answer)) this.found.add(id);
+			for (const id of memory.addDialogs(answer, askedAt)) this.found.add(id);
 		}
 
 		this.pinned = pinned.map(peer => getPeerId(peer, memory));
@@ -345,7 +347,10 @@ export async function loadChats(
 			peer: await getPeer(access, id),
 		})),
 	);
-	return access.memory.addDialogs(
-		await access.library.call({_: 'messages.getPeerDialogs', peers}),
-	);
+	const askedAt = performance.now();
+	const answer = await access.library.call({
+		_: 'messages.getPeerDialogs',
+		peers,
+	});
+	return access.memory.addDialogs(answer, askedAt);
 }

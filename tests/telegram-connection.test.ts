@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'ava';
-import {MtTimeoutError, type tl} from '@mtcute/core';
+import {MtTimeoutError, tl} from '@mtcute/core';
 import {isConnectionProblem, isOffline} from '../source/utils/error-text.js';
 import {
 	aMoment,
@@ -34,7 +34,7 @@ const {findKnownServer, findKnownServers} =
 	await import('../source/connectors/telegram/platform.js');
 const {RequestGuard, RequestLimitError} =
 	await import('../source/connectors/telegram/request-guard.js');
-const {explain, NoAnswerError} =
+const {describeRefusal, explain, NoAnswerError, TelegramError} =
 	await import('../source/connectors/telegram/errors.js');
 const {telegram} = await import('../source/connectors/telegram/settings.js');
 const {Hub} = await import('../source/chat/hub.js');
@@ -172,7 +172,9 @@ test('a key that Telegram no longer knows stops everything', async t => {
 
 	const before = server.asked.length;
 	await t.throwsAsync(client.getMessages(alice, {limit: 5}), {message: text});
-	await t.throwsAsync(client.sendText(alice, 'Hello'), {message: text});
+	await t.throwsAsync(client.sendText(alice, 'Hello', {sendingId: '1'}), {
+		message: text,
+	});
 	await client.reconnect();
 	t.is(server.asked.length, before);
 	t.false(client.isLost());
@@ -322,6 +324,46 @@ test('a file can take long, as long as it goes on', async t => {
 	await t.throwsAsync(askForPiece(5000), {instanceOf: MtTimeoutError});
 });
 
+test('a file that stopped does not wait for the others', async t => {
+	const guard = new RequestGuard({
+		getBackgroundLimit: () => 0,
+		onLoginRequired: () => undefined,
+		answerTimeout: 200,
+	});
+	const askForPiece = async (request: Record<string, unknown>, time: number) =>
+		guard.middleware(
+			{request} as Context,
+			async ({params}) =>
+				new Promise((resolve, reject) => {
+					const timer = setTimeout(resolve, time, 'piece');
+					params?.abortSignal?.addEventListener('abort', () => {
+						clearTimeout(timer);
+						reject(params.abortSignal!.reason as Error);
+					});
+				}),
+		);
+	const makeRequest = (id: number, offset: number) => ({
+		_: 'upload.getFile',
+		location: {_: 'inputDocumentFileLocation', id, thumbSize: ''},
+		offset,
+	});
+	const stopped = t.throwsAsync(askForPiece(makeRequest(1, 0), 450), {
+		instanceOf: MtTimeoutError,
+	});
+	// Another file goes on, and one that is sent with the same number
+	const slow = askForPiece(makeRequest(2, 0), 450);
+	for (let piece = 1; piece < 12; piece++) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await Promise.all([
+			askForPiece(makeRequest(2, piece), 40),
+			askForPiece({_: 'upload.saveFilePart', fileId: 1, filePart: piece}, 40),
+		]);
+	}
+
+	await stopped;
+	t.is(await slow, 'piece');
+});
+
 test('among other services each answer goes to its own chat', async t => {
 	const {client, server} = await openAlice(t);
 	const hub = new Hub([{info: telegram, connector: client}]);
@@ -402,6 +444,60 @@ test('a password to write does not mean that the key is over', async t => {
 	t.is(state.loginsRequired, 1);
 });
 
+test('a key that is over is known also while a file comes or goes', async t => {
+	const {state, guard, ask} = makeGuard(0);
+	const kinds = ['upload.getFile', 'upload.saveBigFilePart'];
+	state.answer = refuse(400, 'FILE_REFERENCE_EXPIRED');
+	for (const kind of kinds) {
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await ask(kind);
+	}
+
+	t.is(state.loginsRequired, 0);
+	state.answer = refuse(401, 'SESSION_REVOKED');
+	for (const kind of kinds) {
+		// eslint-disable-next-line no-await-in-loop -- as above
+		await ask(kind);
+	}
+
+	t.is(state.loginsRequired, 2);
+
+	// Files come slowly to who does not pay: the rest does not have to wait
+	state.answer = refuse(420, 'FLOOD_PREMIUM_WAIT_20');
+	await ask('upload.getFile');
+	t.is(guard.getUsage().pausedUntil, undefined);
+	state.answer = refuse(420, 'FLOOD_WAIT_20');
+	await ask('upload.getFile');
+	t.truthy(guard.getUsage().pausedUntil);
+	// They still do not count
+	t.is(guard.getUsage().total, 0);
+});
+
+test('the logs have only the reasons that are known here', t => {
+	const describe = (text: string) => {
+		const problem = explain(new tl.RpcError(400, text));
+		return problem instanceof TelegramError && describeRefusal(problem);
+	};
+
+	for (const [text, shown] of [
+		['CHAT_WRITE_FORBIDDEN', 'CHAT_WRITE_FORBIDDEN'],
+		['AUTH_KEY_UNREGISTERED', 'AUTH_KEY_UNREGISTERED'],
+		['FLOOD_WAIT_35', 'FLOOD_WAIT_N'],
+		['SLOWMODE_WAIT_7', 'SLOWMODE_WAIT_N'],
+		// They start or end as the others, and could say anything
+		['AUTH_KEY_ALICE_EXAMPLE', 'another reason'],
+		['USER_DEACTIVATED_ALICE', 'another reason'],
+		['API_ID_ALICE', 'another reason'],
+		['REACTION_OF_ALICE', 'another reason'],
+		['PHOTO_OF_ALICE', 'another reason'],
+		['ALICE_FORBIDDEN', 'another reason'],
+		['ALICE_WAIT_5', 'another reason'],
+		['ALLOW_PAYMENT_REQUIRED_BY_ALICE', 'another reason'],
+	] as const) {
+		t.is(describe(text), shown);
+	}
+});
+
 const readFolder = (folder: string): string[] =>
 	fs.existsSync(folder)
 		? fs
@@ -430,7 +526,11 @@ test.serial(
 		server.answer('messages.getDialogs', () =>
 			makeDialogs([makeDialog(ALICE, 11)], [makeMessage(11, ALICE)]),
 		);
-		await t.throwsAsync(client.sendText(alice, secret));
+		await t.throwsAsync(client.sendText(alice, secret, {sendingId: '1'}));
+		server.answer('messages.sendMessage', () =>
+			refuse(400, 'RANDOM_ID_DUPLICATE'),
+		);
+		await t.throwsAsync(client.sendText(alice, secret, {sendingId: '2'}));
 		await t.throwsAsync(client.sendReaction(alice, `${alice}/11`, '👍'));
 		await t.throwsAsync(client.getMessages(alice, {limit: 5}));
 		await client.getThreads('main', {limit: 5});
@@ -450,6 +550,7 @@ test.serial(
 
 		const written = fs.readFileSync(getLogger().getLogFilePath(), 'utf8');
 		t.true(written.includes('Failed to send a message (another reason)'));
+		t.true(written.includes('Failed to send a message (RANDOM_ID_DUPLICATE)'));
 		t.true(written.includes('Failed to send a reaction (REACTION_INVALID)'));
 	},
 );

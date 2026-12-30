@@ -55,6 +55,7 @@ export async function askMessages(
 		_: 'inputMessageID' as const,
 		id: getNumber(messageId),
 	}));
+	const askedAt = performance.now();
 	const answer = await library.call(
 		isChannelId(threadId)
 			? {
@@ -65,14 +66,17 @@ export async function askMessages(
 			: {_: 'messages.getMessages', id},
 	);
 	if (answer._ === 'messages.messagesNotModified') return [];
-	return memory.addMessages({
-		...answer,
-		// The numbers of small chats are all in the same count
-		messages: answer.messages.filter(
-			message =>
-				message._ !== 'messageEmpty' && getThreadId(message) === threadId,
-		),
-	});
+	return memory.addMessages(
+		{
+			...answer,
+			// The numbers of small chats are all in the same count
+			messages: answer.messages.filter(
+				message =>
+					message._ !== 'messageEmpty' && getThreadId(message) === threadId,
+			),
+		},
+		askedAt,
+	);
 }
 
 /** Something that happened because of this app, as if it had come live. */

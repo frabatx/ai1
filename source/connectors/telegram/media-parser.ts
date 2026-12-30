@@ -250,6 +250,11 @@ export function parseDocument(
 			: {itemType: 'media', media, ...toCaption(caption)};
 	}
 
+	// What cannot be opened once here must not become something to keep
+	if (ttlSeconds) {
+		return placeholder('File to open once: open it from the app of Telegram');
+	}
+
 	return {
 		itemType: 'file',
 		file: {ref: keepDocument(document, {size: document.size}, keep)},

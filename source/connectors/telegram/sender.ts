@@ -1,14 +1,11 @@
 import type {tl} from '@mtcute/core';
 import {uploadFile} from '@mtcute/core/methods.js';
 import Long from 'long';
-import {isUncertain, UncertainSendError} from '../../chat/send-problem.js';
-import type {Message} from '../../chat/types.js';
-import {makeSendingId} from '../../media/photo.js';
+import type {TextOptions} from '../../chat/connector.js';
+import {UncertainSendError} from '../../chat/send-problem.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {remember} from '../../utils/remember.js';
-import {sanitizeText} from '../../utils/safe-content.js';
 import {explain, NoAnswerError, TelegramError} from './errors.js';
-import {loadHistory} from './history.js';
 import {getNumber, toMessageId} from './message-parser.js';
 import {toPeer} from './people.js';
 import {getPeer, type Access} from './requests.js';
@@ -17,10 +14,6 @@ import {getPeer, type Access} from './requests.js';
 const ONCE = 0x7f_ff_ff_ff;
 /** The most that can go together in a message */
 export const MAX_ALBUM = 10;
-/** The same text again after this long is another message, not the same one */
-const SAME_TEXT_MS = 60_000;
-/** Where what was sent a moment ago is */
-const RECENT = 20;
 
 type Attempt = {
 	readonly threadId: string;
@@ -28,17 +21,19 @@ type Attempt = {
 	readonly randomIds: readonly string[];
 	/** Such as "The photo" */
 	readonly what: string;
-	/** Whether a message of the chat can be one of these */
-	readonly isSame: (message: Message) => boolean;
 };
 
-/** Whether Telegram may have done it all the same */
-const mayHaveWorked = (error: unknown): boolean =>
-	error instanceof NoAnswerError ||
-	(error instanceof TelegramError && (error.status >= 500 || error.status < 0));
+/** The number of the message it became, or nobody knows if it became one */
+type Outcome = number | 'unknown';
 
-const isAlreadyThere = (error: unknown): boolean =>
-	error instanceof TelegramError && error.kind === 'RANDOM_ID_DUPLICATE';
+/** Whether the message may be in the chat, even if this came back */
+const mayBeThere = (error: unknown): boolean =>
+	error instanceof NoAnswerError ||
+	(error instanceof TelegramError &&
+		(error.status >= 500 ||
+			error.status < 0 ||
+			// It came a time before, and which message it became is not said
+			error.kind === 'RANDOM_ID_DUPLICATE'));
 
 const describeMedia = (media: readonly MediaToSend[]): string => {
 	const kinds = new Set(media.map(({kind}) => kind));
@@ -49,53 +44,39 @@ const describeMedia = (media: readonly MediaToSend[]): string => {
 
 /** Sends messages, each only once even if it is tried again. */
 export class Sender {
-	/** Numbers of the messages, by the ones made here to send them */
-	private readonly sent = new Map<string, number>();
-	/** The latest message there was, the first time each was sent */
-	private readonly before = new Map<string, number>();
-	/** Those made here for texts that perhaps were sent, by chat and content */
-	private readonly uncertainTexts = new Map<string, string>();
+	/** By the numbers made here; one that was only refused is not in it */
+	private readonly outcomes = new Map<string, Outcome>();
 	private readonly access: Access;
 
 	constructor(access: Access) {
 		this.access = access;
 	}
 
-	/** Takes note of which message became what was sent. */
+	/**
+	 * Takes note of which message became what was sent. Only Telegram can say it:
+	 * two messages that look the same are still two.
+	 */
 	public noteSent(randomId: string, number: number): void {
-		remember(this.sent, randomId, number);
+		remember(this.outcomes, randomId, number);
 	}
 
 	public async sendText(
 		threadId: string,
 		text: string,
-		replyTo?: Message,
+		{sendingId, replyTo}: TextOptions,
 	): Promise<string> {
-		const key = JSON.stringify([threadId, replyTo?.id, text]);
-		const shown = sanitizeText(text);
-		const toAttempt = (randomId: string): Attempt => ({
+		const attempt: Attempt = {
 			threadId,
-			randomIds: [randomId],
+			randomIds: [sendingId],
 			what: 'The message',
-			isSame: message =>
-				(message.itemType === 'text' && message.text === shown) ||
-				(message.itemType === 'link' && message.link.text.includes(shown)),
-		});
-		const uncertainId = this.uncertainTexts.get(key);
-		const isRetry =
-			uncertainId !== undefined && this.isStillSame(toAttempt(uncertainId));
-		const randomId = isRetry ? uncertainId : makeSendingId();
-		this.uncertainTexts.delete(key);
-		try {
-			const [id] = await this.sendOnce(toAttempt(randomId), async () =>
-				this.askToSendText(threadId, text, {randomId, replyTo}),
+		};
+		const [id] = await this.sendOnce(attempt, async () => {
+			const peer = await getPeer(this.access, threadId);
+			await this.ask(attempt, async () =>
+				this.askToSendText(peer, threadId, {text, sendingId, replyTo}),
 			);
-			return id!;
-		} catch (error) {
-			if (isUncertain(error)) remember(this.uncertainTexts, key, randomId);
-
-			throw error;
-		}
+		});
+		return id!;
 	}
 
 	/** Photos and videos together: either they all arrive or none does. */
@@ -112,15 +93,30 @@ export class Sender {
 			threadId,
 			randomIds: media.map(({sendingId}) => sendingId),
 			what: describeMedia(media),
-			isSame: ({itemType}) => ['media', 'view_once'].includes(itemType),
 		};
-		const known = this.getSentIds(attempt);
-		if (known) return known;
+		return this.sendOnce(attempt, async () => {
+			// Of some it can be known since the last time that they arrived
+			const missing = media.filter(
+				({sendingId}) => typeof this.outcomes.get(sendingId) !== 'number',
+			);
+			const peer = await getPeer(this.access, threadId);
+			const request = await this.prepareMedia(
+				peer,
+				missing,
+				view === 'keep' ? undefined : ONCE,
+			);
+			await this.ask(attempt, async () => this.access.library.call(request));
+		});
+	}
 
-		const {library} = this.access;
-		const peer = await getPeer(this.access, threadId);
-		const ttlSeconds = view === 'keep' ? undefined : ONCE;
-		// Nothing is in the chat yet: if one fails, none was sent
+	/** Until the last request nothing is in the chat: if one fails, none is */
+	private async prepareMedia(
+		peer: tl.TypeInputPeer,
+		media: readonly MediaToSend[],
+		ttlSeconds: number | undefined,
+	): Promise<
+		tl.messages.RawSendMediaRequest | tl.messages.RawSendMultiMediaRequest
+	> {
 		const files: tl.TypeInputMedia[] = [];
 		for (const one of media) {
 			// eslint-disable-next-line no-await-in-loop -- one after the other, not to fill the network
@@ -128,15 +124,13 @@ export class Sender {
 		}
 
 		if (files.length === 1) {
-			return this.sendOnce(attempt, async () =>
-				library.call({
-					_: 'messages.sendMedia',
-					peer,
-					media: files[0]!,
-					message: '',
-					randomId: Long.fromString(media[0]!.sendingId),
-				}),
-			);
+			return {
+				_: 'messages.sendMedia',
+				peer,
+				media: files[0]!,
+				message: '',
+				randomId: Long.fromString(media[0]!.sendingId),
+			};
 		}
 
 		const multiMedia: tl.RawInputSingleMedia[] = [];
@@ -150,35 +144,22 @@ export class Sender {
 			});
 		}
 
-		return this.sendOnce(attempt, async () =>
-			library.call({_: 'messages.sendMultiMedia', peer, multiMedia}),
-		);
-	}
-
-	/**
-	 * Whether who sends a text again wants the same one, and not another that
-	 * says the same: when it arrived and nobody knows, or it was a moment ago
-	 */
-	private isStillSame(attempt: Attempt): boolean {
-		this.findKnown(attempt);
-		const [id] = this.getSentIds(attempt) ?? [];
-		if (!id) return true;
-		const sentAt = this.access.memory.getMessage(id)?.timestamp.getTime() ?? 0;
-		return Date.now() - sentAt < SAME_TEXT_MS;
+		return {_: 'messages.sendMultiMedia', peer, multiMedia};
 	}
 
 	private async askToSendText(
+		peer: tl.TypeInputPeer,
 		threadId: string,
-		text: string,
-		{randomId, replyTo}: {randomId: string; replyTo?: Message},
+		{text, sendingId, replyTo}: TextOptions & {readonly text: string},
 	): Promise<tl.TypeUpdates> {
 		const {library, memory} = this.access;
+		const randomId = Long.fromString(sendingId);
 		const replyHeader = replyTo && {replyToMsgId: getNumber(replyTo.id)};
 		const answer = await library.call({
 			_: 'messages.sendMessage',
-			peer: await getPeer(this.access, threadId),
+			peer,
 			message: text,
-			randomId: Long.fromString(randomId),
+			randomId,
 			replyTo: replyHeader && {_: 'inputReplyToMessage', ...replyHeader},
 		});
 		if (answer._ !== 'updateShortSentMessage') return answer;
@@ -189,7 +170,7 @@ export class Sender {
 		return {
 			_: 'updates',
 			updates: [
-				{_: 'updateMessageID', id, randomId: Long.fromString(randomId)},
+				{_: 'updateMessageID', id, randomId},
 				{
 					_: 'updateNewMessage',
 					message: {
@@ -215,21 +196,42 @@ export class Sender {
 		};
 	}
 
-	/** @returns the ids of the messages, also if they were already there */
+	/**
+	 * Does what it takes to send something, unless it is already there.
+	 *
+	 * @returns the ids of the messages
+	 */
 	private async sendOnce(
 		attempt: Attempt,
-		send: () => Promise<tl.TypeUpdates>,
+		work: () => Promise<void>,
 	): Promise<string[]> {
 		const known = this.getSentIds(attempt);
 		if (known) return known;
 
-		const {memory, library} = this.access;
-		const {threadId, randomIds, what} = attempt;
-		if (!this.before.has(randomIds[0]!)) {
-			const latest = memory.getLatest(threadId);
-			remember(this.before, randomIds[0]!, latest ? getNumber(latest.id) : 0);
+		let problem: unknown;
+		try {
+			this.access.connection.assertUp();
+			await work();
+		} catch (error) {
+			problem = explain(error);
 		}
 
+		const ids = this.getSentIds(attempt);
+		if (ids) return ids;
+		// Being refused now says nothing of the time before
+		const isUncertain = attempt.randomIds.some(
+			randomId => this.outcomes.get(randomId) === 'unknown',
+		);
+		throw isUncertain
+			? new UncertainSendError(attempt.what, {cause: problem})
+			: problem;
+	}
+
+	/** The request after which it is in the chat. */
+	private async ask(
+		{randomIds}: Attempt,
+		send: () => Promise<tl.TypeUpdates>,
+	): Promise<void> {
 		try {
 			const answer = await send();
 			if ('updates' in answer) {
@@ -240,62 +242,30 @@ export class Sender {
 				}
 			}
 
+			this.noteUnknown(randomIds);
 			// What was sent comes back as everything else that happens
-			library.handleClientUpdate(answer, false);
+			this.access.library.handleClientUpdate(answer, false);
 		} catch (error) {
-			const problem = explain(error);
-			if (isAlreadyThere(problem)) {
-				await this.findSent(attempt);
-			} else if (!mayHaveWorked(problem)) {
-				throw problem;
-			}
-
-			const ids = this.getSentIds(attempt);
-			if (ids) return ids;
-			throw new UncertainSendError(what, {cause: problem});
+			if (mayBeThere(explain(error))) this.noteUnknown(randomIds);
+			throw error;
 		}
+	}
 
-		const ids = this.getSentIds(attempt);
-		if (!ids) throw new UncertainSendError(what);
-		return ids;
+	private noteUnknown(randomIds: readonly string[]): void {
+		for (const randomId of randomIds) {
+			if (typeof this.outcomes.get(randomId) !== 'number') {
+				remember(this.outcomes, randomId, 'unknown');
+			}
+		}
 	}
 
 	private getSentIds({threadId, randomIds}: Attempt): string[] | undefined {
 		const numbers = randomIds
-			.map(randomId => this.sent.get(randomId))
-			.filter(number => number !== undefined);
+			.map(randomId => this.outcomes.get(randomId))
+			.filter(outcome => typeof outcome === 'number');
 		return numbers.length === randomIds.length
 			? numbers.map(number => toMessageId(threadId, number))
 			: undefined;
-	}
-
-	/** Looks in the chat for what Telegram says it already has. */
-	private async findSent(attempt: Attempt): Promise<void> {
-		this.findKnown(attempt);
-		if (this.getSentIds(attempt)) return;
-		try {
-			await loadHistory(this.access, attempt.threadId, {limit: RECENT});
-		} catch {
-			// Then nobody knows
-			return;
-		}
-
-		this.findKnown(attempt);
-	}
-
-	/** Looks for it among the messages that came after it was sent. */
-	private findKnown({threadId, randomIds, isSame}: Attempt): void {
-		if (this.sent.has(randomIds[0]!)) return;
-		const taken = new Set(this.sent.values());
-		const found = this.access.memory
-			.getAfter(threadId, this.before.get(randomIds[0]!) ?? Infinity)
-			.filter(message => message.isOutgoing && isSame(message))
-			.map(({id}) => getNumber(id))
-			.filter(number => !taken.has(number));
-		if (found.length < randomIds.length) return;
-		for (const [index, randomId] of randomIds.entries()) {
-			this.noteSent(randomId, found[index]!);
-		}
 	}
 
 	/** Sends the content of a file, that is not in any chat yet. */

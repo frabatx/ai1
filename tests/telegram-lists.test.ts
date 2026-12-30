@@ -398,7 +398,7 @@ test('nothing is asked for a chat nobody has seen', async t => {
 	await t.throwsAsync(client.getMessages('555', {limit: 5}), {
 		message: 'This chat is not known here yet: refresh the list',
 	});
-	await t.throwsAsync(client.sendText(bigGroup, 'Hello'), {
+	await t.throwsAsync(client.sendText(bigGroup, 'Hello', {sendingId: '1'}), {
 		message: 'This chat is not known here yet: refresh the list',
 	});
 	t.is(server.asked.length, before);

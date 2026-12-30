@@ -2,8 +2,11 @@ import type {tl} from '@mtcute/core';
 import Long from 'long';
 import type {PageOptions} from '../../chat/connector.js';
 import type {MessagePage} from '../../chat/types.js';
+import {createContextualLogger} from '../../utils/logger.js';
 import {getRepliedId} from './message-parser.js';
 import {askMessages, getPeer, type Access} from './requests.js';
+
+const logger = createContextualLogger('TelegramHistory');
 
 /** The most that Telegram gives at a time */
 const MAX_AT_ONCE = 100;
@@ -25,7 +28,12 @@ async function loadReplied(
 		return numbers.has(id) || access.memory.getMessage(id) ? [] : [id];
 	});
 	if (missing.length === 0) return;
-	await askMessages(access, threadId, [...new Set(missing)]);
+	try {
+		await askMessages(access, threadId, [...new Set(missing)]);
+	} catch {
+		// The chat can be read all the same: the replies say that it is missing
+		logger.warn('Did not load what some messages answer');
+	}
 }
 
 /** The latest messages of a chat, or those before a cursor. */
@@ -35,6 +43,7 @@ export async function loadHistory(
 	{limit, cursor}: PageOptions & {readonly cursor?: string},
 ): Promise<MessagePage> {
 	const peer = await getPeer(access, threadId);
+	const askedAt = performance.now();
 	const found: tl.TypeMessage[] = [];
 	let offsetId = Number(cursor ?? 0);
 	let isOver = false;
@@ -68,11 +77,10 @@ export async function loadHistory(
 
 	await loadReplied(access, threadId, found);
 	return {
-		messages: access.memory.addMessages({
-			messages: found,
-			users: [],
-			chats: [],
-		}),
+		messages: access.memory.addMessages(
+			{messages: found, users: [], chats: []},
+			askedAt,
+		),
 		cursor: isOver ? undefined : String(offsetId),
 	};
 }

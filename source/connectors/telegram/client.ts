@@ -10,6 +10,7 @@ import type {
 	ServiceReport,
 	TextOptions,
 } from '../../chat/connector.js';
+import {UncertainSendError} from '../../chat/send-problem.js';
 import type {
 	Media,
 	MediaFile,
@@ -18,7 +19,7 @@ import type {
 	Thread,
 	ThreadPage,
 } from '../../chat/types.js';
-import {withOpenCount} from '../../chat/view-once.js';
+import {alreadyOpenedMessage} from '../../chat/view-once.js';
 import type {MediaDownload} from '../../media/media-download.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {createContextualLogger} from '../../utils/logger.js';
@@ -35,8 +36,8 @@ import {
 import {loadHistory} from './history.js';
 import {makeLibrary} from './library.js';
 import {LiveUpdates} from './live-updates.js';
-import {Memory} from './memory.js';
-import {getNumber, toHeard} from './message-parser.js';
+import {Memory, toChannel} from './memory.js';
+import {getNumber, toOpened, wasOpened} from './message-parser.js';
 import {isChannelId, toChannelId} from './people.js';
 import {RequestGuard, RequestLimitError} from './request-guard.js';
 import {
@@ -264,12 +265,11 @@ export class TelegramClient
 		options: PageOptions & {readonly cursor?: string},
 	): Promise<MessagePage> {
 		return this.attempt('load the messages', async () => {
-			const getSeenAt = () =>
-				this.lists.toThread(threadId).seenAt?.getTime() ?? 0;
-			const seenBefore = getSeenAt();
+			const getSeenId = () => this.lists.toThread(threadId).seenId;
+			const seenBefore = getSeenId();
 			const page = await loadHistory(this.access, threadId, options);
 			// Until when the other has read is known only with the message in hand
-			if (getSeenAt() !== seenBefore) this.live.tellThread(threadId);
+			if (getSeenId() !== seenBefore) this.live.tellThread(threadId);
 			return page;
 		});
 	}
@@ -336,9 +336,19 @@ export class TelegramClient
 		messageId: string,
 		isReplay: boolean,
 	): Promise<void> {
+		const {library, memory} = this.access;
+		const message = memory.getMessage(messageId);
+		if (message && wasOpened(message)) {
+			// Perhaps from another device: who said yes here did not know it yet
+			if (message.itemType === 'view_once') {
+				throw new Error(alreadyOpenedMessage);
+			}
+
+			return;
+		}
+
 		// Telegram tells it once
 		if (isReplay) return;
-		const {library, memory} = this.access;
 		await this.attempt('mark as opened', async () => {
 			const id = [getNumber(messageId)];
 			if (isChannelId(threadId)) {
@@ -351,21 +361,16 @@ export class TelegramClient
 				);
 			}
 		});
-		const message = memory.getMessage(messageId);
-		if (message?.itemType === 'view_once') {
-			memory.replaceMessage(withOpenCount(message, message.openCount + 1));
-		} else if (message?.itemType === 'voice') {
-			memory.replaceMessage(toHeard(message));
-		}
+		memory.change(toChannel(threadId), [getNumber(messageId)], toOpened);
 	}
 
 	public async sendText(
 		threadId: string,
 		text: string,
-		{replyTo}: Partial<TextOptions> = {},
+		options: TextOptions,
 	): Promise<string> {
-		return this.attempt('send a message', async () =>
-			this.sender.sendText(threadId, text, replyTo),
+		return this.attemptToSend('send a message', async () =>
+			this.sender.sendText(threadId, text, options),
 		);
 	}
 
@@ -385,7 +390,7 @@ export class TelegramClient
 		media: readonly MediaToSend[],
 		view: MediaView,
 	): Promise<string[]> {
-		return this.attempt('send photos or videos', async () => {
+		return this.attemptToSend('send photos or videos', async () => {
 			// Otherwise it would stay in the chat, or be refused after being uploaded
 			if (
 				media.some(
@@ -446,7 +451,7 @@ export class TelegramClient
 				);
 			}
 
-			this.live.remove(threadId, [messageId]);
+			this.live.remove(toChannel(threadId), id);
 		});
 	}
 
@@ -510,10 +515,13 @@ export class TelegramClient
 		...answer
 	}: tl.updates.RawChannelDifferenceTooLong): void {
 		this.live.learn(answer);
-		for (const id of this.access.memory.addDialogs({
-			...answer,
-			dialogs: [dialog],
-		})) {
+		const {memory} = this.access;
+		// The library gives in order what happens, also while it asks for this
+		const askedAt = performance.now();
+		for (const id of memory.addDialogs(
+			{...answer, dialogs: [dialog]},
+			askedAt,
+		)) {
 			this.live.tellThread(id);
 			this.emit('incomplete', id);
 		}
@@ -528,8 +536,18 @@ export class TelegramClient
 
 	/** Does something that the user asked for, or says why it cannot. */
 	private async attempt<T>(what: string, work: () => Promise<T>): Promise<T> {
-		try {
+		return this.attemptToSend(what, async () => {
 			this.connection.assertUp();
+			return work();
+		});
+	}
+
+	/** Also without a connection: that something arrived can be known already. */
+	private async attemptToSend<T>(
+		what: string,
+		work: () => Promise<T>,
+	): Promise<T> {
+		try {
 			return await work();
 		} catch (error) {
 			const problem = explain(error);
@@ -546,8 +564,11 @@ export class TelegramClient
 			return;
 		}
 
+		// Of what may have been sent, what Telegram said the last time
+		const refusal =
+			problem instanceof UncertainSendError ? problem.cause : problem;
 		const reason =
-			problem instanceof TelegramError ? ` (${describeRefusal(problem)})` : '';
+			refusal instanceof TelegramError ? ` (${describeRefusal(refusal)})` : '';
 		this.logger.error(`Failed to ${what}${reason}`, problem);
 	}
 }

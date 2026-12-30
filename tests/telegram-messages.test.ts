@@ -23,9 +23,12 @@ import {
 
 const {Memory} = await import('../source/connectors/telegram/memory.js');
 
+const {parseReactions} =
+	await import('../source/connectors/telegram/message-parser.js');
+
 const read = (...messages: tl.TypeMessage[]) => {
 	const memory = new Memory();
-	const parsed = memory.addMessages({messages, users, chats});
+	const parsed = memory.addMessages({messages, users, chats}, 0);
 	return {memory, parsed, first: parsed[0]!};
 };
 
@@ -170,6 +173,31 @@ test('what can be seen once says so, also when it is gone', t => {
 		}),
 	);
 	t.is(voice.itemType, 'placeholder');
+});
+
+test('what goes away on its own cannot be saved, whatever it is', t => {
+	const ttlSeconds = 0x7f_ff_ff_ff;
+	const kinds: tl.TypeDocumentAttribute[][] = [
+		[],
+		[{_: 'documentAttributeFilename', fileName: 'notes.pdf'}],
+		[{_: 'documentAttributeAudio', duration: 7, title: 'Song'}],
+		[{_: 'documentAttributeImageSize', w: 80, h: 60}],
+	];
+	for (const attributes of kinds) {
+		const {memory, first} = read(
+			makeMessage(5, ALICE, {
+				message: '',
+				media: makeDocument(attributes, {ttlSeconds}),
+			}),
+		);
+		t.is(first.itemType, 'placeholder');
+		for (const type of ['', 'm']) {
+			t.is(memory.getFile(`${first.id}#document-77-${type}`), undefined);
+		}
+	}
+
+	// Without the time it is a file like the others
+	t.is(show(makeDocument([])).itemType, 'file');
 });
 
 test('a link that is hidden behind words is shown', t => {
@@ -347,6 +375,32 @@ test('photos sent together stay close, in order', t => {
 		[...moments].sort((a, b) => a - b),
 	);
 	t.is(new Set(moments).size, 3);
+});
+
+test('a reaction cannot write outside of its place', t => {
+	const count = (emoticon: string): tl.RawReactionCount => ({
+		_: 'reactionCount',
+		reaction: {_: 'reactionEmoji', emoticon},
+		count: 1,
+	});
+	const reactions: tl.RawMessageReactions = {
+		_: 'messageReactions',
+		results: [count('\u001B[2J👍\u202E'), count('\u001B[2J')],
+		recentReactions: [
+			{
+				_: 'messagePeerReaction',
+				peerId: toPeer(BOB),
+				date: 0,
+				reaction: {_: 'reactionEmoji', emoticon: '\u001B[2J👍\u202E'},
+			},
+		],
+	};
+	// As they come live, when nothing else looks at them
+	t.deepEqual(parseReactions(reactions, String(SELF)), [
+		{emoji: '👍', senderId: bob},
+	]);
+	const {first} = read(makeMessage(5, GROUP, {reactions}));
+	t.deepEqual(first.reactions, [{emoji: '👍', senderId: bob}]);
 });
 
 test('many reactions do not become an endless list', t => {
