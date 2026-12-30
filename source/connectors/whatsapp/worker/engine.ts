@@ -36,6 +36,7 @@ import {Keys} from './keys.js';
 import {getLatestVersion, openSocket, type Socket} from './library.js';
 import {downloadMedia, makeMediaMessage} from './media.js';
 import {getDownloadable, getStill} from './message-parser.js';
+import {Outbox, type Sending} from './outbox.js';
 import {People} from './people.js';
 import {getStatusCode, inTime, Problem} from './problem.js';
 
@@ -147,8 +148,7 @@ export class Engine implements WorkerMethods {
 	private hasAskedVersion = false;
 	/** The chats already given, for the next page of each list */
 	private readonly given = new Map<string, Set<string>>();
-	/** Sent without knowing how it ended: they may turn out to have arrived */
-	private readonly unsure = new Map<string, WAMessage>();
+	private readonly outbox: Outbox;
 	/** Until what the phone knows of the chats has been read all over again */
 	private isCatchingUp = true;
 	private hasNames: Promise<void> | undefined;
@@ -179,6 +179,10 @@ export class Engine implements WorkerMethods {
 				tell({type: 'live', name: 'incomplete', value: chatId});
 			},
 		);
+		this.outbox = new Outbox((first, second) => {
+			const chat = this.store.lookUp(first.id);
+			return chat !== undefined && chat === this.store.lookUp(second.id);
+		});
 		this.learnOwn();
 		this.store.restore(account?.chats ?? '');
 		this.socket = this.makeSocket();
@@ -475,24 +479,32 @@ export class Engine implements WorkerMethods {
 				quoted: quoted && {...quoted.raw, key: this.toKey(chat, quoted)},
 			},
 		);
-		const sending = this.relay(chat, id, message.message!);
+		const sending = this.outbox.add(chat, message);
+		const wasUncertain = sending.isUncertain;
+		sending.isUncertain = false;
+		const leaving = this.relay(chat, id, message.message!);
+		// Also after nobody waits for it anymore: it may just be slow
+		leaving.then(
+			() => {
+				this.confirm(sending);
+			},
+			() => undefined,
+		);
 		try {
-			await inTime(sending, SEND_TIMEOUT_MS, 'uncertain');
+			await inTime(
+				Promise.race([leaving, sending.confirmed]),
+				SEND_TIMEOUT_MS,
+				'uncertain',
+			);
 		} catch (error) {
-			if (error instanceof Problem && error.code === 'uncertain') {
-				this.unsure.set(id, message);
-				// It may just be slow
-				sending.then(
-					() => {
-						this.confirmSent(message.key);
-					},
-					() => undefined,
-				);
-			}
-
+			sending.isUncertain =
+				wasUncertain ||
+				(error instanceof Problem && error.code === 'uncertain');
+			if (!sending.isUncertain) this.outbox.delete(sending);
 			throw error;
 		}
 
+		this.outbox.delete(sending);
 		this.addOwn(message);
 		return this.store.toShownId(chat, id);
 	}
@@ -552,10 +564,12 @@ export class Engine implements WorkerMethods {
 	private findSent(key: WAMessageKey): proto.IMessage | undefined {
 		const id = key.id ?? '';
 		const chat = this.store.lookUp(key.remoteJid ?? '');
-		const stored = chat && this.store.findMessage(chat, id);
-		const raw = stored?.raw ?? this.unsure.get(id);
-		const isSame = raw && raw.key.fromMe === (key.fromMe === true);
-		return isSame ? (raw.message ?? undefined) : undefined;
+		if (!chat) return undefined;
+		const raw =
+			this.store.findMessage(chat, id)?.raw ??
+			this.outbox.get(chat, id)?.message;
+		const isSame = raw?.key.fromMe === (key.fromMe === true);
+		return isSame ? (raw?.message ?? undefined) : undefined;
 	}
 
 	/** @returns after how long, or `false` for never again */
@@ -790,13 +804,21 @@ export class Engine implements WorkerMethods {
 		if (chats.length > 0) this.planSettled(LAST_CHATS_TIMEOUT_MS);
 	}
 
-	/** Something sent without knowing how it ended has arrived after all. */
-	private confirmSent({id}: WAMessageKey): void {
-		const message = this.unsure.get(id ?? '');
-		if (!message) return;
-		this.unsure.delete(id ?? '');
+	/** Something is there, says who has it: it can be known before the answer. */
+	private confirmSent({id, remoteJid, fromMe}: WAMessageKey): void {
+		const chat = fromMe ? this.store.lookUp(remoteJid ?? '') : undefined;
+		const sending = chat && this.outbox.get(chat, id ?? '');
+		if (sending) this.confirm(sending);
+	}
+
+	private confirm(sending: Sending): void {
+		// Who is still waiting for it goes on from here
+		sending.setConfirmed();
+		if (!sending.isUncertain) return;
+		sending.isUncertain = false;
+		this.outbox.delete(sending);
 		// The screen does not have it: it comes as from the phone
-		this.store.addMessages([message], 'live');
+		this.store.addMessages([sending.message], 'live');
 	}
 
 	// What is kept on the disk
