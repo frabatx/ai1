@@ -135,6 +135,43 @@ test('the chat in use goes back as far as the user wants', async t => {
 	t.is(messages.length, 5400);
 });
 
+test('who had gone back a lot goes on from there, also if it was let go', async t => {
+	const opened = await openEngine();
+	const {engine, getSocket} = opened;
+	const all = makeMany(1500, anna);
+	give(opened, all.slice(-1));
+	const setPhone = (count: number) => {
+		getSocket().onOlderAsked = (id, _key, time) => {
+			const older = all.filter(
+				({messageTimestamp}) => Number(messageTimestamp) * 1000 < time,
+			);
+			give(opened, older.slice(-count), id);
+		};
+	};
+
+	setPhone(500);
+	const first = await engine.getMessages(anna, {limit: 900});
+	t.is(first.messages[0]!.id, inChat(anna, 'M600'));
+	for (let index = 0; index < 10; index++) {
+		give(opened, makeMany(500, getNumber(index), 5000));
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await engine.getMessages(getNumber(index), {limit: 1});
+	}
+
+	setPhone(50);
+	let {cursor} = first;
+	let found: string[] = [];
+	for (let turn = 0; turn < 5 && found.length === 0; turn++) {
+		// eslint-disable-next-line no-await-in-loop -- as the user goes back
+		const next = await engine.getMessages(anna, {limit: 20, cursor});
+		found = next.messages.map(({id}) => id);
+		cursor = next.cursor;
+		t.truthy(cursor);
+	}
+
+	t.is(found.at(-1), inChat(anna, 'M599'));
+});
+
 test('many messages of the same chat are read quickly', t => {
 	const store = openStore();
 	const many = makeMany(20_000, anna);

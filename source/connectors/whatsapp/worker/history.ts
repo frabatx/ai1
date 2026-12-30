@@ -141,10 +141,9 @@ export class History {
 		const messages = older.slice(-limit);
 		const hasMore = older.length > messages.length || !chat.isWhole;
 		const [first] = messages;
-		return {
-			messages,
-			cursor: hasMore && first ? makeCursor(first) : undefined,
-		};
+		// Not even there yet, if a lot was let go: it goes on the next time
+		const next = first ? makeCursor(first) : cursor;
+		return {messages, cursor: hasMore ? next : undefined};
 	}
 
 	/** Some older messages came: those asked for, or too late for that. */
