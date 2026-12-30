@@ -1,4 +1,10 @@
-import {MtPeerNotFoundError, MtTimeoutError, tl} from '@mtcute/core';
+import {
+	MtArgumentError,
+	MtcuteError,
+	MtPeerNotFoundError,
+	MtUnsupportedError,
+	tl,
+} from '@mtcute/core';
 import {getFloodWait} from './request-guard.js';
 
 export const loginAgainMessage =
@@ -138,16 +144,22 @@ export const describeRefusal = ({kind}: TelegramError): string =>
 
 /** An error of the library, as something that can be shown. */
 export function explain(error: unknown): unknown {
+	// The library says it as if Telegram had refused, and nobody knows
+	if (tl.RpcError.is(error, 'TIMEOUT')) return new NoAnswerError(error);
 	if (tl.RpcError.is(error)) {
 		return new TelegramError(explainRefusal(error), error);
 	}
 
-	if (error instanceof MtTimeoutError) return new NoAnswerError(error);
 	if (error instanceof MtPeerNotFoundError) {
 		return new Error('This chat is not known here yet: refresh the list', {
 			cause: error,
 		});
 	}
 
-	return error;
+	if (error instanceof MtArgumentError || error instanceof MtUnsupportedError) {
+		return new Error('This cannot be done from here', {cause: error});
+	}
+
+	// It took too long, or the connection closed in the middle
+	return error instanceof MtcuteError ? new NoAnswerError(error) : error;
 }

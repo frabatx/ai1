@@ -1,11 +1,9 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
-import type {RpcCallMiddleware} from '@mtcute/core';
+import {MtTimeoutError, type RpcCallMiddleware} from '@mtcute/core';
 import {isTlRpcError} from '@mtcute/core/utils.js';
 
 const HOUR_MS = 60 * 60_000;
 const ANSWER_TIMEOUT_MS = 30_000;
-/** A piece of a file can be half a megabyte, on a slow network */
-const PIECE_TIMEOUT_MS = 2 * 60_000;
 
 /** The app has asked enough on its own: only what the user does goes through */
 export class RequestLimitError extends Error {
@@ -18,6 +16,8 @@ type RequestGuardOptions = {
 	/** Telegram no longer knows who is asking */
 	readonly onLoginRequired: () => void;
 	readonly now?: () => number;
+	/** How long to wait for an answer, in milliseconds */
+	readonly answerTimeout?: number;
 };
 
 export type RequestUsage = {
@@ -50,6 +50,8 @@ export class RequestGuard {
 	private recent: Array<{at: number; isBackground: boolean}> = [];
 	private total = 0;
 	private pausedUntil = 0;
+	/** When a piece of a file last came or went */
+	private lastPieceAt = 0;
 	private readonly background = new AsyncLocalStorage<true>();
 	private readonly options: RequestGuardOptions;
 	private readonly now: () => number;
@@ -78,31 +80,71 @@ export class RequestGuard {
 	/** Where the library sends its requests, whoever asks for them */
 	public readonly middleware: RpcCallMiddleware = async (context, next) => {
 		const {request, params} = context;
-		// A video is hundreds of these: they say nothing of how much is asked
+		const askedAt = Date.now();
+		// A video is hundreds of these: they say nothing of how much is asked. With
+		// a slow network each can take long, as long as some go through
 		if (request._.startsWith('upload.')) {
-			return next({...context, params: {timeout: PIECE_TIMEOUT_MS, ...params}});
+			const answer = await this.ask(context, next, () =>
+				Math.max(askedAt, this.lastPieceAt),
+			);
+			this.lastPieceAt = Date.now();
+			return answer;
 		}
 
 		// What was missed while there was no connection: it cannot be given up, or
 		// messages would be lost
 		const isCatchingUp = request._.startsWith('updates.');
 		this.count(isCatchingUp);
-		const answer = await next({
-			...context,
-			params: isCatchingUp
-				? {
+		const answer = isCatchingUp
+			? await next({
+					...context,
+					params: {
 						...params,
 						floodSleepThreshold: Infinity,
 						maxRetryCount: Infinity,
-					}
-				: {timeout: ANSWER_TIMEOUT_MS, ...params},
-		});
+					},
+				})
+			: await this.ask(context, next, () => askedAt);
 		if (isTlRpcError(answer)) {
 			this.noteRefusal(answer.errorCode, answer.errorMessage);
 		}
 
 		return answer;
 	};
+
+	/**
+	 * Asks for something that ends in any case, also if the network lets nothing
+	 * through and the library goes on trying.
+	 *
+	 * @param getLastSign - When it was last clear that it was going on
+	 */
+	private async ask(
+		context: Parameters<RpcCallMiddleware>[0],
+		next: Parameters<RpcCallMiddleware>[1],
+		getLastSign: () => number,
+	): Promise<unknown> {
+		const {answerTimeout = ANSWER_TIMEOUT_MS} = this.options;
+		const stop = new AbortController();
+		const signals = [stop.signal, context.params?.abortSignal];
+		const timer = setInterval(() => {
+			if (Date.now() - getLastSign() > answerTimeout) {
+				stop.abort(new MtTimeoutError(answerTimeout));
+			}
+		}, answerTimeout / 10);
+		try {
+			return await next({
+				...context,
+				params: {
+					...context.params,
+					abortSignal: AbortSignal.any(
+						signals.filter(signal => signal !== undefined),
+					),
+				},
+			});
+		} finally {
+			clearInterval(timer);
+		}
+	}
 
 	private count(isCatchingUp: boolean): void {
 		this.forgetOldRequests();

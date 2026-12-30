@@ -18,6 +18,7 @@ import {
 	GROUP,
 	makeDialog,
 	makeMessage,
+	lateAnswer,
 	noAnswer,
 	openWith,
 	refuse,
@@ -116,6 +117,16 @@ test('a text without an answer is sent again as the same one', async t => {
 		.map(({randomId}) => String(randomId));
 	t.is(first, second);
 	t.not(second, third);
+});
+
+test('a text answered too late is not told as refused', async t => {
+	const {client, server} = await openChats(t);
+	server.answer('messages.sendMessage', lateAnswer, takeText(server, 11));
+	const error = await t.throwsAsync(client.sendText(alice, 'Hello'));
+	t.true(isUncertain(error));
+	await client.sendText(alice, 'Hello');
+	const [first, second] = server.getAsked('messages.sendMessage');
+	t.is(String(first!['randomId']), String(second!['randomId']));
 });
 
 test('a text that had arrived is found, not sent twice', async t => {

@@ -139,6 +139,9 @@ export const noAnswer = async () => {
 	throw error;
 };
 
+/** The same, as the library says it when it is the one that waits */
+export const lateAnswer = () => refuse(400, 'TIMEOUT');
+
 export const wrap = (...updates: tl.TypeUpdate[]): tl.RawUpdates => ({
 	_: 'updates',
 	updates,
@@ -155,6 +158,8 @@ type Answer = (request: Request) => unknown;
 export class FakeServer {
 	public readonly asked: Request[] = [];
 	public library!: ReturnType<typeof makeLibrary>;
+	/** Without a network the library waits for one, and says nothing */
+	public hasNetwork = true;
 	private pts = 100;
 	private readonly answers = new Map<string, Answer>([
 		[
@@ -188,7 +193,7 @@ export class FakeServer {
 		const {network} = library.mt;
 		Object.assign(network, {
 			connect: async () => {
-				this.goUp();
+				if (this.hasNetwork) this.goUp();
 			},
 			getPoolSize: async () => 1,
 			getPrimaryDcId: () => 2,
@@ -267,8 +272,15 @@ const NAMES: ReadonlyArray<keyof ConnectorEvents> = [
 ];
 
 /** An app connected to the made up server, with what it tells the screen. */
-export const open = async (t: ExecutionContext, server = new FakeServer()) => {
-	const client = new TelegramClient(session, {makeLibrary: server.make});
+export const open = async (
+	t: ExecutionContext,
+	server = new FakeServer(),
+	maxOpeningMs?: number,
+) => {
+	const client = new TelegramClient(session, {
+		makeLibrary: server.make,
+		maxOpeningMs,
+	});
 	const events: Event[] = [];
 	for (const name of NAMES) {
 		client.on(name, (...values: unknown[]) => {
