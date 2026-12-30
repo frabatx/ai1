@@ -28,9 +28,7 @@ async function runBuild() {
 		'source/connectors/whatsapp/worker/main.ts',
 	];
 	// The demo is only for who works on the app
-	if (!values.production) {
-		entryPoints.push('source/demo/cli.tsx');
-	}
+	if (!values.production) entryPoints.push('source/demo/cli.tsx');
 
 	const buildOptions = {
 		entryPoints,

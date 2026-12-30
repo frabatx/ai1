@@ -19,7 +19,7 @@ test('the first screen lasts until all the chats are there', async t => {
 	connector.listDelay = gate;
 	const {getFrame, waitFor, press} = await open(t, connector);
 	await waitFor('Loading your chats...');
-	t.true(getFrame().includes('AI1'));
+	await waitFor('AI1');
 	// There is nothing to open, nor to search
 	await press(ENTER, '/', 's');
 	t.notRegex(getFrame(), /alice|Enter|Settings/);
