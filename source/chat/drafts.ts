@@ -154,7 +154,10 @@ export class Drafts {
 	/** A chat found by searching has another id once it is known. */
 	public move(fromId: string, toId: string): void {
 		const draft = this.take(fromId);
-		if (isEmpty(this.get(toId))) this.set(toId, draft);
+		if (isEmpty(draft)) return;
+		// Keep typing in the same draft. The one already there waits its turn.
+		this.addReturned(toId, this.take(toId));
+		this.set(toId, draft);
 	}
 
 	/** The chat was left: only what is for someone stays. */

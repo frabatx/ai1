@@ -598,6 +598,40 @@ test.serial(
 	},
 );
 
+test.serial(
+	'finding someone with a draft keeps what was typed while waiting',
+	async t => {
+		const connector = makeConnector();
+		connector.found = [makeThread('person_alice', {personId: 'alice'})];
+		const {gate, open: answer} = makeGate();
+		const {openPerson} = connector;
+		connector.openPerson = async id => {
+			await gate;
+			return openPerson.call(connector, id);
+		};
+
+		const {waitFor, press, getFrame} = await open(t, connector);
+		await waitFor('hello from alice');
+		await press(ENTER);
+		await waitFor('Today');
+		await press('earlier', ESCAPE, '@', 'a', 'l');
+		await waitFor('1 found');
+		await press(ENTER);
+		await waitFor('Loading messages');
+		await press('later');
+		await waitFor('> later');
+		answer();
+		await waitFor('Today');
+		t.regex(getFrame(), /> later/);
+		await press(ENTER);
+		await connector.waitForCall('send alice later');
+		await press(ENTER);
+		await waitFor('> earlier');
+		await press(ENTER);
+		await connector.waitForCall('send alice earlier');
+	},
+);
+
 test.serial('two texts that come back are still two', async t => {
 	const connector = makeConnector();
 	const {gate, open: refuse} = makeGate();
