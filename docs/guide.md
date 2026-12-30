@@ -71,6 +71,8 @@ While writing:
 | `:settings`                    | Changes the settings without leaving the app                                                                    |
 | `#path/to/photo` in a text     | Sends that photo or video, as many as you want, and then the text                                               |
 
+What could not be sent comes back to where you wrote it, to be sent again or changed. If you are writing something else it waits, and `Enter` with nothing written brings it back. When the app says that something may have been sent, look at the chat first: if it is there, `Esc` takes away its photos and `Ctrl+C` its text.
+
 ## Settings
 
 Press `s` in the list for those about the chats, the notifications and each service. `ai1 config <key> <value>` changes the same ones, and is the only way for `image.protocol` and the folders in `advanced`:
