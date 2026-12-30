@@ -912,6 +912,61 @@ test.serial(
 	},
 );
 
+test.serial(
+	'a dropped file stays apart from a text that fails during the path check',
+	async t => {
+		const [photo] = await makeFiles(t, {'dropped.png': await picture()});
+		const {connector, waitFor, press, getFrame} = await openWith(t, {});
+		const {gate, open: refuse} = makeGate();
+		connector.sendText = async () => {
+			await gate;
+			throw new Error('Refused');
+		};
+
+		const checking = makeGate();
+		const ready = makeGate();
+		const {stat} = fs;
+		t.teardown(() => {
+			fs.stat = stat;
+		});
+		Object.assign(fs, {
+			async stat(file: string, ...options: unknown[]) {
+				if (file === photo) {
+					checking.open();
+					await ready.gate;
+				}
+
+				return Reflect.apply(stat, fs, [file, ...options]);
+			},
+		});
+
+		await press('earlier', ENTER);
+		await waitFor(/earlier +Sending/);
+		await press(paste(photo!));
+		await checking.gate;
+		refuse();
+		await waitFor('Not sent to alice: Refused');
+		t.false(getFrame().includes('> earlier'));
+		Object.assign(connector, {sendText: FakeConnector.prototype.sendText});
+		// An answer must wait for the file too
+		await press(TAB, ':');
+		await waitFor('> :');
+		await press('reply later', ENTER);
+		t.deepEqual(getSent(connector), []);
+		ready.open();
+		await waitFor('Photo 40×30');
+		await waitFor('> :reply later');
+		await press(ENTER);
+		await connector.waitForCall('reply');
+		await press(ENTER);
+		await waitFor('> earlier');
+		t.deepEqual(getSent(connector), [
+			'photo alice 40x30 keep',
+			'reply alice later alice:hello from alice',
+		]);
+	},
+);
+
 test.serial('a text tried again never becomes a photo', async t => {
 	const [photo] = await makeFiles(t, {'a.png': await picture()});
 	const later = photo!.replace('a.png', 'later.png');

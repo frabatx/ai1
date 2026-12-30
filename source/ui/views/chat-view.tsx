@@ -545,7 +545,7 @@ export default function ChatView({
 
 		const isCommand = isChatCommand(typed);
 		// What is still being prepared would not leave with the rest
-		if (attachments.isPreparing() && !isCommand) {
+		if (attachments.isPreparing() && (!isCommand || /^:reply\s/.test(typed))) {
 			drafts.renew(thread.id);
 			showError('Wait: something is still being prepared');
 			return;
