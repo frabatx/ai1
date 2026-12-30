@@ -298,12 +298,125 @@ test.serial('only what was not sent comes back', async t => {
 	await press(TAB, 'and this');
 	refuse();
 	await waitFor('Only 1 of 2 were sent to alice: Refused');
-	await waitFor('2 photos 50×30, 60×30');
-	await waitFor('> look and this');
-	// Nobody must see for longer something chosen to disappear
-	await waitFor('● View once');
 	t.is(getFrame().split('Sending').length, 1);
+
+	// The two are not the same message, nor for the same time: one at a time
+	await waitFor('1 message was not sent');
+	t.regex(getFrame(), /Photo 60×30[^]*● View once[^]*> and this/);
+	connector.sendMedia = sendMedia;
+	await press(ENTER);
+	await connector.waitForCall('send');
+	await press(ENTER);
+	await waitFor('Photo 50×30');
+	t.regex(getFrame(), /● Keep in chat[^]*> look/);
+	t.false(getFrame().includes('was not sent'));
+	await press(ENTER);
+	await connector.waitForCall('send', 2);
+	t.deepEqual(getSent(connector), [
+		'photo alice 40x30 keep',
+		'photo alice 60x30 once',
+		'send alice and this',
+		'photo alice 50x30 keep',
+		'send alice look',
+	]);
 });
+
+test.serial(
+	'one that may be there already is sent again only as it was',
+	async t => {
+		const [photo] = await makeFiles(t, {'other.png': await picture(50)});
+		const ids: string[][] = [];
+		const {connector, waitFor, press, getFrame} = await openWith(
+			t,
+			{picture: await picture()},
+			{sendProblem: new UncertainSendError('The photo'), maxMediaTogether: 10},
+		);
+		const {sendMedia} = connector;
+		connector.sendMedia = async (threadId, media, view) => {
+			ids.push(media.map(({sendingId}) => sendingId));
+			return sendMedia.call(connector, threadId, media, view);
+		};
+
+		await press(PASTE);
+		await waitFor('40×30');
+		await press(ENTER);
+		await waitFor('may have been sent: check the chat');
+		// Neither for how long it is seen, nor what goes with it
+		const refusal = 'First send again what may be there already';
+		await press(TAB);
+		await waitFor(refusal);
+		t.regex(getFrame(), /● Keep in chat/);
+		t.false(getFrame().includes('View once'));
+		await press(PASTE);
+		await waitFor(`Not attached: ${refusal}`);
+		await press(`#${photo!} too`, ENTER);
+		await waitFor(`Photo not sent to alice: ${refusal}`);
+		await waitFor(/Photo 40×30[^]*> #/);
+		t.is(ids.length, 1);
+
+		// Refused now, it can still be there from the first time
+		connector.sendProblem = new Error('Refused');
+		await press('\u0015', ENTER);
+		await waitFor('Photo not sent to alice: Refused');
+		await waitFor('may have been sent: check the chat');
+		t.deepEqual(ids[1], ids[0]);
+
+		// Taken away and attached again it is another one
+		await press(ESCAPE, PASTE);
+		await waitFor('40×30');
+		t.false(getFrame().includes('may have been sent'));
+		await press(ENTER);
+		await waitFor('Photo not sent to alice: Refused');
+		t.notDeepEqual(ids[2], ids[0]);
+		// This one is not there: it can change, and then it is not the same
+		connector.sendProblem = undefined;
+		await press(ENTER);
+		await connector.waitForCall('photo', 4);
+		t.deepEqual(ids[3], ids[2]);
+	},
+);
+
+test.serial(
+	'a photo that was refused is another one once it changes',
+	async t => {
+		const [other] = await makeFiles(t, {'other.png': await picture(50)});
+		const ids: string[] = [];
+		const {connector, waitFor, press} = await openWith(
+			t,
+			{picture: await picture()},
+			{sendProblem: new Error('Refused')},
+		);
+		const {sendMedia} = connector;
+		connector.sendMedia = async (threadId, media, view) => {
+			ids.push(media[0]!.sendingId);
+			return sendMedia.call(connector, threadId, media, view);
+		};
+
+		await press(PASTE);
+		await waitFor('40×30');
+		await press(ENTER);
+		await connector.waitForCall('photo');
+		await waitFor('not sent to alice');
+		const changes: string[][] = [[TAB], [PASTE, BACKSPACE], [`#${other!} too`]];
+		for (const [index, keys] of changes.entries()) {
+			for (const key of keys) {
+				// eslint-disable-next-line no-await-in-loop -- one after the other
+				await press(key);
+				// eslint-disable-next-line no-await-in-loop -- the photo gets ready
+				await delay(300);
+			}
+
+			// eslint-disable-next-line no-await-in-loop
+			await press(ENTER);
+			// eslint-disable-next-line no-await-in-loop
+			await connector.waitForCall('photo', index + 2);
+			// eslint-disable-next-line no-await-in-loop
+			await waitFor('40×30');
+		}
+
+		t.is(new Set(ids).size, 4);
+	},
+);
 
 test.serial('writing goes on while something is being sent', async t => {
 	const {gate, open: arrive} = makeGate();
@@ -738,10 +851,11 @@ test.serial(
 
 		Object.assign(connector, {sendMedia: FakeConnector.prototype.sendMedia});
 		await press(ENTER);
+		await connector.waitForCall('video');
 		// Then the photo comes back, as it was
+		await press(ENTER);
 		await waitFor('Photo 40×30');
 		await waitFor('● View once');
-		await connector.waitForCall('video');
 		await press(ENTER);
 		await connector.waitForCall('photo');
 		t.regex(
@@ -750,6 +864,73 @@ test.serial(
 		);
 	},
 );
+
+test.serial(
+	'the text of a photo that comes back does not go with the next one',
+	async t => {
+		const {connector, waitFor, press, getFrame} = await openWith(t, {
+			picture: await picture(),
+		});
+		const {gate, open: refuse} = makeGate();
+		connector.sendMedia = async () => {
+			await gate;
+			throw new Error('Refused');
+		};
+
+		await press(PASTE);
+		await waitFor('40×30');
+		await press(TAB, 'secret', ENTER);
+		await waitFor(/secret +Sending/);
+		// It fails while another one gets ready, with nothing else written
+		let give = () => {};
+		const content = {picture: await picture(50)};
+		connector.clipboard = new Promise(resolve => {
+			give = () => {
+				resolve(content);
+			};
+		});
+		await press(PASTE);
+		refuse();
+		await waitFor('Photo not sent to alice: Refused');
+		await waitFor('1 message was not sent');
+		t.false(getFrame().includes('> secret'));
+		give();
+		await waitFor('Photo 50×30');
+
+		Object.assign(connector, {sendMedia: FakeConnector.prototype.sendMedia});
+		await press(ENTER);
+		await connector.waitForCall('photo');
+		await press(ENTER);
+		await waitFor(/Photo 40×30[^]*● View once[^]*> secret/);
+		await press(ENTER);
+		await connector.waitForCall('send');
+		t.deepEqual(getSent(connector), [
+			'photo alice 50x30 keep',
+			'photo alice 40x30 once',
+			'send alice secret',
+		]);
+	},
+);
+
+test.serial('a text tried again never becomes a photo', async t => {
+	const [photo] = await makeFiles(t, {'a.png': await picture()});
+	const later = photo!.replace('a.png', 'later.png');
+	const {connector, waitFor, press} = await openWith(
+		t,
+		{},
+		{sendProblem: new UncertainSendError('The message')},
+	);
+	await press(`see #${later} there`, ENTER);
+	await waitFor('The message may have been sent');
+	// Now there is a photo with that name
+	await fs.copyFile(photo!, later);
+	connector.sendProblem = undefined;
+	await press(ENTER);
+	await connector.waitForCall('send', 2);
+	const text = `send alice see #${later} there`;
+	t.deepEqual(getSent(connector), [text, text]);
+	t.is(connector.sendingIds[0], connector.sendingIds[1]);
+});
 
 test.serial(
 	'one that fails while it gets ready does not let the next go first',

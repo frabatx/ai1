@@ -38,6 +38,7 @@ import {
 	isChatCommand,
 	parseAndDispatchChatCommand,
 } from '../../chat/chat-commands.js';
+import {Drafts} from '../../chat/drafts.js';
 import FullScreen from '../components/full-screen.js';
 import StartScreen from '../components/start-screen.js';
 import SearchInput from '../components/search-input.js';
@@ -57,7 +58,7 @@ import {useLiveEvents} from '../hooks/use-live-events.js';
 import {useMediaOpener} from '../hooks/use-media-opener.js';
 import {useNotice} from '../hooks/use-notice.js';
 import {useOpenChat} from '../hooks/use-open-chat.js';
-import {useOutbox, type Letter} from '../hooks/use-outbox.js';
+import {useOutbox} from '../hooks/use-outbox.js';
 import {useThreadList} from '../hooks/use-thread-list.js';
 import {
 	VoiceContext,
@@ -102,19 +103,8 @@ const emptyChatTexts = {
 	lost: 'No connection: this chat will load on its own when it is back.',
 };
 
-/** Commands are not worth keeping, unless they carry a text for someone. */
-const isDraft = (text: string) =>
-	text.trim() !== '' && !/^:(?!:|reply\s)/.test(text);
-
-/** A text that was not sent, as it was put back where it was written */
-type ReturnedText = {
-	readonly typed: string;
-	/** Only words, whatever they look like: its photos were sent */
-	readonly isPlain: boolean;
-	/** To tell the service that it is still the same one */
-	readonly sendingId?: string;
-	readonly original?: Message;
-};
+const describeReturned = (count: number) =>
+	`${count} message${count === 1 ? ' was' : 's were'} not sent: with nothing written here, Enter brings ${count === 1 ? 'it' : 'the first'} back`;
 
 type ChatViewProps = {
 	readonly readClipboard?: typeof readSystemClipboard;
@@ -155,16 +145,7 @@ export default function ChatView({
 	const selectedIdRef = useRef(selectedId);
 	const [isSelecting, setIsSelecting] = useState(false);
 
-	// What is being written, by chat
-	const drafts = useRef(new Map<string, string>()).current;
-	// What each draft answers
-	const [replies, setReplies] = useState<ReadonlyMap<string, Message>>(
-		new Map(),
-	);
-	// The texts that came back, by chat, for as long as they are not changed
-	const returnedRef = useRef(new Map<string, ReturnedText>());
-	// Goes up to put a text back in the composer
-	const [composerVersion, setComposerVersion] = useState(0);
+	const drafts = useMemo(() => new Drafts(), []);
 	const [isReacting, setIsReacting] = useState(false);
 
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -200,21 +181,15 @@ export default function ChatView({
 		getConnection: threadId => getConnection(threadId)?.status ?? '',
 		onChange: showChanges,
 		onFound(person, thread) {
-			const typed = drafts.get(person.id);
-			if (typed && !drafts.has(thread.id)) drafts.set(thread.id, typed);
-			drafts.delete(person.id);
+			drafts.move(person.id, thread.id);
 		},
 		onError: showError,
 	});
 	const {thread: currentThread, status: chatStatus} = chat;
-	const replyTo = replies.get(currentThread?.id ?? '');
+	const {replyTo} = drafts.get(currentThread?.id ?? '');
 	const changeReply = (threadId: string, original: Message | undefined) => {
-		setReplies(previous => {
-			const updated = new Map(previous);
-			if (original) updated.set(threadId, original);
-			else updated.delete(threadId);
-			return updated;
-		});
+		drafts.answer(threadId, original);
+		showChanges();
 	};
 
 	const messages = history.getShown(currentThread?.id);
@@ -438,9 +413,8 @@ export default function ChatView({
 		scrollPositionRef.current = undefined;
 		viewNumbersRef.current = new Map();
 		setIsAtEnd(false);
-		// An answer without a text yet was only an idea
 		const left = chat.getId();
-		if (left && !drafts.has(left)) changeReply(left, undefined);
+		if (left) drafts.leave(left);
 		setIsReacting(false);
 		setIsSelecting(false);
 		select(undefined);
@@ -483,18 +457,13 @@ export default function ChatView({
 
 	const attachments = useAttachments({
 		hub,
+		drafts,
 		thread: currentThread,
 		readClipboard,
+		onChange: showChanges,
 		onMessage: showMessage,
 		onError: showError,
 	});
-
-	/** A text that was not sent goes back to where it was written */
-	const giveBack = (threadId: string, text: string) => {
-		const typed = drafts.get(threadId);
-		drafts.set(threadId, typed ? `${text} ${typed}` : text);
-		setComposerVersion(version => version + 1);
-	};
 
 	const outbox = useOutbox({
 		hub,
@@ -506,22 +475,10 @@ export default function ChatView({
 			// Another chat can be open by now, and its end would count as seen
 			if (chat.getId() === threadId) scrollViewRef.current?.scrollToEnd();
 		},
-		onReturned({
-			thread: {id},
-			text,
-			attachments: left,
-			replyTo: original,
-			isPlain = false,
-			sendingId,
-		}) {
-			if (left) attachments.giveBack(id, left);
-			if (text) {
-				// Written again, it must not be taken for a command
-				const typed = text.startsWith(':') ? `:${text}` : text;
-				giveBack(id, typed);
-				returnedRef.current.set(id, {typed, isPlain, sendingId, original});
-				if (original) changeReply(id, original);
-			}
+		onReturned(threadId, rest) {
+			const isBusy = chat.getId() === threadId && attachments.isPreparing();
+			drafts.giveBack(threadId, rest, isBusy);
+			showChanges();
 		},
 		onMessage: showMessage,
 		onError: showError,
@@ -539,25 +496,9 @@ export default function ChatView({
 		showError('Still sending: press it again to quit without the rest');
 	};
 
-	/** Sends what is attached, and then the text */
-	const send = async (letter: Omit<Letter, 'attachments'>) => {
-		await outbox.send({...letter, attachments: attachments.take()});
-	};
-
-	const handleSubmit = async (typed: string) => {
-		const thread = currentThread;
-		if (!thread) return;
-
-		// What is still being prepared would not leave with the rest
-		if (attachments.isPreparing() && !isChatCommand(typed)) {
-			if (typed) giveBack(thread.id, typed);
-			showError('Wait: something is still being prepared');
-			return;
-		}
-
-		const returned = returnedRef.current.get(thread.id);
-		const isSame = returned?.typed === typed;
-		const result = await parseAndDispatchChatCommand(typed, {
+	/** Runs a command, or says what is not one as it has to be sent. */
+	const dispatch = async (thread: Thread, typed: string) =>
+		parseAndDispatchChatCommand(typed, {
 			hub,
 			thread,
 			messages: history.getShown(thread.id),
@@ -585,40 +526,60 @@ export default function ChatView({
 				);
 				showChanges();
 			},
-			async onReply(text, original) {
-				await send({thread, text, replyTo: original});
+			async onReply(text, replyTo) {
+				// What is attached goes with it
+				const attached = drafts.get(thread.id).attachments;
+				drafts.attach(thread.id, undefined);
+				await outbox.send({thread, text, replyTo, attachments: attached});
 			},
 			async onUpload(readMore) {
 				await outbox.send({thread, text: '', readMore});
 			},
 		});
 
-		if (!result.isDone) {
-			if (typed) giveBack(thread.id, typed);
-			showError(result.systemMessage ?? 'Not done');
-		} else if (result.textToSend !== undefined) {
-			returnedRef.current.delete(thread.id);
-			changeReply(thread.id, undefined);
-			const isSameAnswer = replyTo?.id === returned?.original?.id;
-			await send({
-				thread,
-				text: result.textToSend,
-				replyTo,
-				isPlain: isSame && returned.isPlain,
-				sendingId: isSame && isSameAnswer ? returned.sendingId : undefined,
-			});
-		} else if (result.systemMessage) {
-			showMessage(result.systemMessage);
+	/** @param typed - It is no longer where it was written */
+	const handleSubmit = async (typed: string) => {
+		const thread = currentThread;
+		if (!thread) return;
+
+		const isCommand = isChatCommand(typed);
+		// What is still being prepared would not leave with the rest
+		if (attachments.isPreparing() && !isCommand) {
+			drafts.renew(thread.id);
+			showError('Wait: something is still being prepared');
+			return;
+		}
+
+		// From now on something else can be written
+		const draft = isCommand ? undefined : drafts.take(thread.id);
+		if (isCommand) drafts.takeText(thread.id);
+		const {isDone, systemMessage, textToSend} = await dispatch(thread, typed);
+		if (!isDone) {
+			if (draft) drafts.giveBack(thread.id, draft);
+			else drafts.giveBackText(thread.id, typed);
+			showError(systemMessage ?? 'Not done');
+		} else if (draft && textToSend !== undefined) {
+			showChanges();
+			await outbox.send({...draft, thread, text: textToSend});
+		} else if (systemMessage) {
+			showMessage(systemMessage);
 		}
 	};
 
-	const handleDraftChange = (text: string) => {
-		if (!currentThread) return;
-		if (isDraft(text)) {
-			drafts.set(currentThread.id, text);
-		} else {
-			drafts.delete(currentThread.id);
-		}
+	const handleEmptySend = () => {
+		if (!currentThread || attachments.isPreparing()) return;
+		const {id} = currentThread;
+		if (drafts.countReturned(id) === 0) return;
+		// An answer without a text is only an idea
+		drafts.answer(id, undefined);
+		if (drafts.bringBack(id)) showChanges();
+	};
+
+	const downloadSelected = async (thread: Thread) => {
+		const {isDone, systemMessage} = await dispatch(thread, ':download');
+		if (!systemMessage) return;
+		if (isDone) showMessage(systemMessage);
+		else showError(systemMessage);
 	};
 
 	const handleReact = async (emoji: string) => {
@@ -682,7 +643,10 @@ export default function ChatView({
 			}
 
 			case 'd': {
-				if (canDownload(message)) void handleSubmit(':download');
+				if (currentThread && canDownload(message)) {
+					void downloadSelected(currentThread);
+				}
+
 				break;
 			}
 
@@ -706,7 +670,11 @@ export default function ChatView({
 			case ':': {
 				// A command about this message, such as :unsend
 				leaveMessages(true);
-				if (!drafts.has(message.threadId)) giveBack(message.threadId, ':');
+				if (!drafts.get(message.threadId).text) {
+					drafts.giveBackText(message.threadId, ':');
+					showChanges();
+				}
+
 				break;
 			}
 
@@ -916,7 +884,7 @@ export default function ChatView({
 				key={list.place.id}
 				threads={list.threads}
 				getService={getListService}
-				drafts={drafts}
+				getDraft={threadId => drafts.getPreview(threadId)}
 				emptyMessage={
 					list.isLost
 						? 'No connection: the chats will load on their own when it is back.'
@@ -978,8 +946,14 @@ export default function ChatView({
 			);
 		}
 
+		const returnedCount = drafts.countReturned(thread.id);
 		return (
 			<>
+				{returnedCount > 0 && (
+					<Text color="yellow" wrap="truncate">
+						{describeReturned(returnedCount)}
+					</Text>
+				)}
 				{replyTo && (
 					<Text color="magenta" wrap="truncate">
 						↪ {replyTo.isOutgoing ? 'You' : replyTo.username}:{' '}
@@ -994,16 +968,19 @@ export default function ChatView({
 					/>
 				)}
 				<InputBox
-					key={`${thread.id}:${composerVersion}`}
-					initialValue={drafts.get(thread.id)}
+					key={`${thread.id}:${drafts.getVersion(thread.id)}`}
+					initialValue={drafts.get(thread.id).text}
 					hasAttachment={attachments.current !== undefined}
 					isDisabled={isSelecting}
 					isAltEscape={settings.vimKeys}
 					placeholder={getPlaceholder(thread)}
-					onChange={handleDraftChange}
+					onChange={text => {
+						drafts.write(thread.id, text);
+					}}
 					onSend={text => {
 						void handleSubmit(text);
 					}}
+					onEmptySend={handleEmptySend}
 					onPaste={attachments.paste}
 					onDrop={attachments.drop}
 					onRemoveAttachment={attachments.removeLast}

@@ -12,7 +12,7 @@ import type {Photo} from '../../media/photo.js';
 import {fitInArea} from '../../media/video-player.js';
 import {formatDuration} from '../../utils/dates.js';
 import {getImageProtocol} from '../image-protocol.js';
-import type {Attachments} from '../hooks/use-attachments.js';
+import type {Attachments} from '../../chat/drafts.js';
 
 type AttachmentsViewProperties = {
 	readonly attachments: Attachments;

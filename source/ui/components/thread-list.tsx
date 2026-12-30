@@ -38,7 +38,7 @@ type ThreadListProperties = {
 	/** Given when the chats are of more than one service, to tell which */
 	readonly getService?: (threadId: string) => ServiceInfo;
 	/** Texts not sent yet, by chat */
-	readonly drafts?: ReadonlyMap<string, string>;
+	readonly getDraft?: (threadId: string) => string | undefined;
 	readonly initialPosition?: ThreadListPosition;
 	readonly onPositionChange?: (position: ThreadListPosition) => void;
 };
@@ -65,7 +65,7 @@ export default function ThreadList({
 	isActive = true,
 	emptyMessage = 'No chats here',
 	getService,
-	drafts,
+	getDraft,
 	initialPosition,
 	onPositionChange,
 }: ThreadListProperties) {
@@ -236,7 +236,7 @@ export default function ThreadList({
 					isSelected: isActive && absoluteIndex === selectedIndex,
 					isHovered: isActive && absoluteIndex === hoveredIndex,
 					service: getService?.(thread.id),
-					draft: drafts?.get(thread.id),
+					draft: getDraft?.(thread.id),
 				};
 
 				return (

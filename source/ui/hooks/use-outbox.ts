@@ -7,6 +7,7 @@ import {
 	type OwnContent,
 	type OwnMessage,
 } from '../../chat/chat-updates.js';
+import type {Attachments, Draft} from '../../chat/drafts.js';
 import type {Hub} from '../../chat/hub.js';
 import type {History} from '../../chat/history.js';
 import type {Inbox} from '../../chat/inbox.js';
@@ -17,6 +18,7 @@ import {
 	describeMedia,
 	mediaViewLabels,
 	readMedia,
+	renewMedia,
 	type MediaToSend,
 	type MediaView,
 } from '../../media/to-send.js';
@@ -24,34 +26,23 @@ import {makeSendingId} from '../../media/photo.js';
 import {expandEmojis} from '../../utils/emoji.js';
 import {remember} from '../../utils/remember.js';
 import {
+	alreadySentMessage,
 	cannotDisappearMessage,
 	getCommonViews,
-	type Attachments,
 } from './use-attachments.js';
 import {keepPhoto} from './use-photo-file.js';
 
 /** The latest that should disappear, to check that they do */
 const MAX_CHECKED = 200;
 
-/** All that leaves with one Enter: photos and videos first, then the text */
-export type Letter = {
+/** Something to send: photos and videos first, then the text */
+export type Letter = Draft & {
 	readonly thread: Thread;
-	readonly text: string;
-	readonly attachments?: Attachments;
 	/**
 	 * Gets others, that stay in the chat. If it fails there is nothing to send,
 	 * and whoever sends the letter is told
 	 */
 	readonly readMore?: () => Promise<readonly MediaToSend[]>;
-	/** The message that the text answers */
-	readonly replyTo?: Message;
-	/**
-	 * Whether the text is only words: what is left of one whose photos were sent
-	 * can look like the path of another one
-	 */
-	readonly isPlain?: boolean;
-	/** Set on one that comes back: tried again, the text is still the same one */
-	readonly sendingId?: string;
 };
 
 type OutboxOptions = {
@@ -65,7 +56,7 @@ type OutboxOptions = {
 	/** Called when something new is among the messages of a chat */
 	readonly onShown: (threadId: string) => void;
 	/** Called with what is left of a letter that could not be sent */
-	readonly onReturned: (rest: Letter) => void;
+	readonly onReturned: (threadId: string, rest: Draft) => void;
 	readonly onMessage: (text: string) => void;
 	readonly onError: (text: string) => void;
 };
@@ -160,10 +151,10 @@ export function useOutbox({
 		letter: Letter,
 		previous: Promise<unknown> | undefined,
 	): Promise<void> => {
-		const {thread, attachments, replyTo, sendingId = makeSendingId()} = letter;
+		const {thread, attachments, sendingId = makeSendingId()} = letter;
 		const {id: threadId, title} = thread;
 		const view = attachments?.view ?? 'keep';
-		const media = [...(attachments?.media ?? [])];
+		let media = [...(attachments?.media ?? [])];
 		let {text, isPlain = false} = letter;
 		if (letter.readMore) {
 			onMessage('Preparing...');
@@ -172,12 +163,14 @@ export function useOutbox({
 		}
 
 		let sentCount = 0;
+		let isTried = attachments?.isTried === true;
 		/** The ids of what is on screen and still has to leave */
 		const waiting: string[] = [];
 
 		const showWaiting = (content: OwnContent) => {
 			const id = `sending_${++countRef.current}`;
 			waiting.push(id);
+			const replyTo = 'text' in content ? letter.replyTo : undefined;
 			show({id, threadId, content, replyTo, delivery: 'sending'});
 		};
 
@@ -195,6 +188,7 @@ export function useOutbox({
 				if (named.length > 0) {
 					onMessage('');
 					remaining = rest;
+					if (attachments?.isUncertain) throw new Error(alreadySentMessage);
 				}
 			}
 
@@ -208,10 +202,13 @@ export function useOutbox({
 			}
 
 			if (named.length > 0) {
-				media.push(...named);
+				media = [...(isTried ? renewMedia(media) : media), ...named];
+				isTried = false;
 				text = remaining;
-				isPlain = true;
 			}
+
+			// Tried again it is the same, also if a file with that name is there then
+			isPlain = true;
 
 			for (const item of media) {
 				if (item.kind === 'photo' && view === 'keep') {
@@ -229,9 +226,11 @@ export function useOutbox({
 
 			await previous;
 			for (const group of split(media, hub.getMaxMediaTogether(threadId))) {
+				isTried = true;
 				// eslint-disable-next-line no-await-in-loop -- they arrive in this order
 				const ids = await hub.sendMedia(threadId, group, view);
 				sentCount += group.length;
+				isTried = false;
 				for (const [index, item] of group.entries()) {
 					const id = ids[index]!;
 					show(
@@ -255,6 +254,7 @@ export function useOutbox({
 			}
 
 			if (!words) return;
+			const {replyTo} = letter;
 			const id = await hub.sendText(threadId, words, {sendingId, replyTo});
 			show(
 				{id, threadId, content: {text: words}, replyTo, delivery: 'sent'},
@@ -266,22 +266,22 @@ export function useOutbox({
 			);
 			onChange();
 			const left = media.slice(sentCount);
-			onReturned({
-				thread,
-				replyTo,
-				text,
+			const returned: Attachments = {
+				media: left,
+				view,
+				isTried,
+				// A later refusal says nothing about the first time
+				isUncertain:
+					isUncertain(error) ||
+					(attachments?.isUncertain === true && sentCount === 0),
+			};
+			onReturned(threadId, {
+				// Written again, it must not be taken for a command
+				text: text.startsWith(':') ? `:${text}` : text,
+				replyTo: text ? letter.replyTo : undefined,
 				isPlain,
 				sendingId,
-				attachments:
-					left.length > 0
-						? {
-								media: left,
-								view,
-								// A later refusal says nothing about the first time
-								isUncertain:
-									attachments?.isUncertain === true || isUncertain(error),
-							}
-						: undefined,
+				attachments: left.length > 0 ? returned : undefined,
 			});
 			onError(
 				describeSendProblem(describeFailure(media, sentCount, title), error),

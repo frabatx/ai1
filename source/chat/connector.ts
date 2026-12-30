@@ -193,7 +193,8 @@ export type Connector = {
 	) => readonly MediaView[];
 	/**
 	 * Sends photos and videos, no more than `maxMediaTogether`. If it is tried
-	 * again they have the same `sendingId`.
+	 * again they have the same `sendingId`, and then also the same view and the
+	 * same others with them.
 	 *
 	 * @returns the id of each message, in the same order
 	 */

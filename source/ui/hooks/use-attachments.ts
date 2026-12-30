@@ -1,4 +1,5 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useRef} from 'react';
+import type {Attachments, Drafts} from '../../chat/drafts.js';
 import type {Hub} from '../../chat/hub.js';
 import type {Thread} from '../../chat/types.js';
 import type {ClipboardContent} from '../../media/clipboard.js';
@@ -7,22 +8,11 @@ import {getErrorText, notLoadedMessage} from '../../utils/error-text.js';
 import {findDroppedFiles} from '../../utils/path-utils.js';
 import {preparePhotoApart} from '../../media/photo.js';
 import {
-	describeMedia,
-	getShorterView,
 	readMedia,
+	renewMedia,
 	type MediaToSend,
 	type MediaView,
 } from '../../media/to-send.js';
-
-/** Photos and videos that wait next to a text */
-export type Attachments = {
-	/** In the order they will arrive */
-	readonly media: readonly MediaToSend[];
-	/** For how long the other person can see them, the same for all */
-	readonly view: MediaView;
-	/** Whether some were already sent without a clear answer */
-	readonly isUncertain?: boolean;
-};
 
 /** For how long all of these can be seen; the first is the usual one. */
 export function getCommonViews(
@@ -40,10 +30,17 @@ export function getCommonViews(
 export const cannotDisappearMessage =
 	'Videos cannot disappear here: send them apart from what does';
 
+/** One that may be there already is still the same one only as it was */
+export const alreadySentMessage =
+	'First send again what may be there already, or take it away with Esc';
+
 type AttachmentsOptions = {
 	readonly hub: Pick<Hub, 'getMediaViews'>;
+	readonly drafts: Drafts;
 	readonly thread: Thread | undefined;
 	readonly readClipboard: () => Promise<ClipboardContent>;
+	/** Called after every change of the drafts */
+	readonly onChange: () => void;
 	readonly onMessage: (text: string) => void;
 	readonly onError: (text: string) => void;
 };
@@ -63,47 +60,38 @@ export type AttachmentsActions = {
 	readonly removeLast: () => void;
 	/** Takes them all away, also those still being prepared */
 	readonly remove: () => void;
-	/** Gives them to who sends them: they are no longer here */
-	readonly take: () => Attachments | undefined;
-	/**
-	 * Puts back what could not be sent, before what was added since or, if they
-	 * cannot be seen for as long, once that has gone
-	 */
-	readonly giveBack: (threadId: string, returned: Attachments) => void;
 };
+
+/** What was refused is another one as soon as it changes. */
+const getMedia = ({media, isTried}: Attachments): readonly MediaToSend[] =>
+	isTried ? renewMedia(media) : media;
 
 /** The photos and videos waiting to be sent, in each chat. */
 export function useAttachments({
 	hub,
+	drafts,
 	thread,
 	readClipboard,
+	onChange,
 	onMessage,
 	onError,
 }: AttachmentsOptions): AttachmentsActions {
-	const [byChat, setByChat] = useState<ReadonlyMap<string, Attachments>>(
-		new Map(),
-	);
-	const byChatRef = useRef(byChat);
-	/** What came back, and cannot go with what is there now: it goes after it */
-	const othersRef = useRef(new Map<string, Attachments[]>());
 	// What is being prepared: when it is no longer the same, it is not wanted
 	const preparationRef = useRef<symbol | undefined>(undefined);
 
 	const change = (threadId: string, attachments: Attachments | undefined) => {
-		const updated = new Map(byChatRef.current);
-		const latest = attachments ?? othersRef.current.get(threadId)?.shift();
-		if (latest) updated.set(threadId, latest);
-		else updated.delete(threadId);
-		if (latest && !attachments) {
-			onMessage(`Still to send: ${describeMedia(latest.media)}`);
-		}
-
-		// Several keys can come before the next render
-		byChatRef.current = updated;
-		setByChat(updated);
+		drafts.attach(threadId, attachments);
+		onChange();
 	};
 
-	const getCurrent = () => thread && byChatRef.current.get(thread.id);
+	const getCurrent = () => thread && drafts.get(thread.id).attachments;
+
+	/** Those that can still change: if not, says why */
+	const getFree = () => {
+		const latest = getCurrent();
+		if (latest?.isUncertain) onError(alreadySentMessage);
+		return latest?.isUncertain ? undefined : latest;
+	};
 
 	const cancel = () => {
 		if (!preparationRef.current) return;
@@ -149,6 +137,9 @@ export function useAttachments({
 		if (refusal) throw new Error(refusal);
 		// The id of a new chat changes once it is loaded
 		if (personId !== undefined) throw new Error(notLoadedMessage);
+		if (drafts.get(id).attachments?.isUncertain) {
+			throw new Error(alreadySentMessage);
+		}
 
 		for (const [index, read] of sources.entries()) {
 			const count =
@@ -158,29 +149,31 @@ export function useAttachments({
 			const item = await read();
 			if (!isWanted()) return;
 
-			const {
-				media = [],
-				view = 'keep',
-				...rest
-			} = byChatRef.current.get(id) ?? {};
-			const all = [...media, item];
+			const {attachments} = drafts.get(id);
+			const view = attachments?.view ?? 'keep';
+			const all = [...(attachments ? getMedia(attachments) : []), item];
 			if (!getCommonViews(hub, id, all).includes(view)) {
 				throw new Error(cannotDisappearMessage);
 			}
 
-			change(id, {...rest, media: all, view});
+			change(id, {media: all, view});
 		}
 
 		// The keys come back, in place of the message
 		onMessage('');
 	};
 
-	const current = thread && byChat.get(thread.id);
-	const views =
-		thread && current ? getCommonViews(hub, thread.id, current.media) : [];
+	const current = getCurrent();
+	const getViews = (): readonly MediaView[] => {
+		if (!thread || !current) return [];
+		return current.isUncertain
+			? [current.view]
+			: getCommonViews(hub, thread.id, current.media);
+	};
+
 	return {
 		current,
-		views,
+		views: getViews(),
 		isPreparing: () => preparationRef.current !== undefined,
 		async paste() {
 			if (!thread || preparationRef.current) return undefined;
@@ -213,44 +206,22 @@ export function useAttachments({
 			return true;
 		},
 		changeView() {
-			const latest = getCurrent();
+			const latest = getFree();
 			if (!thread || !latest) return;
 			const options = getCommonViews(hub, thread.id, latest.media);
 			const next = (options.indexOf(latest.view) + 1) % options.length;
-			change(thread.id, {...latest, view: options[next]!});
+			change(thread.id, {media: getMedia(latest), view: options[next]!});
 		},
 		removeLast() {
-			const latest = getCurrent();
+			const latest = getFree();
 			if (!thread || !latest) return;
-			const media = latest.media.slice(0, -1);
-			change(thread.id, media.length > 0 ? {...latest, media} : undefined);
+			const media = getMedia(latest).slice(0, -1);
+			const {view} = latest;
+			change(thread.id, media.length > 0 ? {media, view} : undefined);
 		},
 		remove() {
 			cancel();
 			if (thread) change(thread.id, undefined);
-		},
-		take() {
-			const latest = getCurrent();
-			if (thread && latest) change(thread.id, undefined);
-			return latest;
-		},
-		giveBack(threadId, returned) {
-			const added = byChatRef.current.get(threadId);
-			if (!added) {
-				change(threadId, returned);
-				return;
-			}
-
-			const media = [...returned.media, ...added.media];
-			const view = getShorterView(returned.view, added.view);
-			if (getCommonViews(hub, threadId, media).includes(view)) {
-				const isUncertain = returned.isUncertain === true || added.isUncertain;
-				change(threadId, {media, view, isUncertain});
-				return;
-			}
-
-			const others = othersRef.current.get(threadId) ?? [];
-			othersRef.current.set(threadId, [...others, returned]);
 		},
 	};
 }

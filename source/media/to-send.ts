@@ -42,12 +42,12 @@ export function describeMedia(
 		.join(' and ');
 }
 
-/** Whoever asked for less must not be seen for longer */
-const viewsByLength: readonly MediaView[] = ['once', 'replayable', 'keep'];
-
-/** What suits media chosen at different times: the shortest of the two. */
-export const getShorterView = (a: MediaView, b: MediaView): MediaView =>
-	viewsByLength.find(view => view === a || view === b)!;
+/**
+ * The same photos and videos, as if they were never sent: who receives them
+ * twice must not take them for the first ones.
+ */
+export const renewMedia = (media: readonly MediaToSend[]): MediaToSend[] =>
+	media.map(item => ({...item, sendingId: makeSendingId()}));
 
 export const notMediaMessage = 'Only photos and MP4 or MOV videos can be sent';
 

@@ -92,9 +92,13 @@ export function clickToCharOffset(
 }
 
 type InputBoxProperties = {
+	/** Called with Enter: what was written is no longer here */
 	readonly onSend: (message: string) => void;
+	/** Called with Enter when there is nothing to send */
+	readonly onEmptySend?: () => void;
 	/** Text already there, such as a draft */
 	readonly initialValue?: string;
+	/** Called when the user changes the text, not when it is sent */
 	readonly onChange?: (value: string) => void;
 	/** Called with the key pressed right after it, when there is one */
 	readonly onEscape?: (next: string) => void;
@@ -139,6 +143,7 @@ const initialAutocompleteState: AutocompleteState = {
 
 export default function InputBox({
 	onSend,
+	onEmptySend,
 	initialValue = '',
 	onChange,
 	onEscape,
@@ -182,8 +187,10 @@ export default function InputBox({
 	const handleSubmit = (value: string) => {
 		if (value.trim() || hasAttachment) {
 			// First, so that a text that cannot be sent can come back
-			changeMessage('');
+			setMessage('');
 			onSend(value.trim());
+		} else {
+			onEmptySend?.();
 		}
 
 		setAutocomplete(initialAutocompleteState); // Reset on submit
