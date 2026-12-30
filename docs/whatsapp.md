@@ -23,7 +23,7 @@
 ## Login
 
 1. `ai1 login whatsapp` shows a QR code, which changes every few seconds. On the phone: Settings, Linked devices, Link a device.
-2. Once the phone says yes the keys are saved, and the phone sends its recent chats.
+2. Once the phone says yes the keys are saved, and the phone sends its recent chats. Login succeeds only after the process has finished and the last save is on the disk.
 3. A login that stops half way deletes only what it has written: if another window has linked an account in the meantime, that one stays.
 4. `ai1 logout whatsapp` unlinks this computer and removes the keys. If the phone can't be told, for example without a network, the keys are removed anyway and the command says to remove AI1 from the phone.
 
@@ -55,6 +55,8 @@ WhatsApp doesn't keep them on its servers: they are on the phone. The new ones c
 
 No message is ever on this computer's disk. In the encrypted file, next to the keys, there are only the chats: their ids (which can be phone numbers, also former ones), the id and time of the last message, the ids of those to read (the latest 100 of each chat, and how many there are before them), and how long messages last. No texts, no names. Who a chat is with is saved as soon as it is known; the rest can wait 2 seconds.
 
+The screen can still have a draft or a search result after the process starts again. So even for a chat with nothing in it, or one deleted on the phone, its id stays with the same person. A new owner of the number must never get that draft.
+
 So when the app opens:
 
 1. what arrived while it was closed comes from WhatsApp, with names, groups and the pinned, muted and archived chats;
@@ -75,7 +77,7 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 
 ## What doesn't, and why
 
-- **View once**: WhatsApp gives them only to the phone, most of the time. The app says that one has come. When it does come here it opens once, and who sent it is told. One sign that something is to view once is enough, wherever it is in the message and whenever it comes; opened once is opened forever, also when it comes again or two chats become one.
+- **View once**: WhatsApp gives them only to the phone, most of the time. The app says that one has come. When it does come here it opens once, and who sent it is told. One sign of protection is enough, even on a missing message or a later copy. It also stops downloads through an earlier, ordinary photo link. When two chats become one, what was opened in either stays closed. The process remembers the last 5000 openings in memory. After a restart it relies on the phone to say what was opened.
 - **Several photos in one message**: for WhatsApp each is a message, and only some of them could arrive.
 - **Polls, contacts, places, events and calls** are only told in words.
 - **Channels and statuses**, also those of a group, are left out.
