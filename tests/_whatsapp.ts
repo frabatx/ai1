@@ -97,6 +97,8 @@ export class FakeSocket {
 	public readonly lastAsked: string[][] = [];
 	/** What goes wrong at the next message sent */
 	public sendError: Error | undefined;
+	/** And at the next receipt */
+	public receiptError: Error | undefined;
 	public groups: Record<string, unknown> = {};
 	public onOlderAsked:
 		| ((id: string, key: WAMessageKey, time: number) => void)
@@ -180,6 +182,7 @@ export class FakeSocket {
 
 	public async sendReceipts(keys: WAMessageKey[], type: string) {
 		this.calls.push('sendReceipts');
+		if (this.receiptError) throw this.receiptError;
 		this.receipts.push({keys, type});
 	}
 

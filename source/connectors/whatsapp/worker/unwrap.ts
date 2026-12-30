@@ -28,8 +28,8 @@ const GROUP_STATUS = new Set<string>([
 	'groupStatusMessage',
 	'groupStatusMessageV2',
 ]);
-/** Nobody wraps something this many times: what is left is not shown */
-const MAX_DEPTH = 10;
+/** What it answers to is of another message, and says nothing of this one */
+const OTHER_MESSAGE = 'contextInfo';
 
 export type Unwrapped = {
 	readonly content: proto.IMessage | undefined;
@@ -39,26 +39,31 @@ export type Unwrapped = {
 	readonly isGroupStatus: boolean;
 };
 
-/** Also inside a wrapper that nobody here knows: it is not to be wrong about */
-const saysOnce = (content: proto.IMessage, depth = 0): boolean =>
-	depth < MAX_DEPTH &&
-	Object.entries(content).some(([name, value]) => {
-		if (typeof value !== 'object' || value === null) return false;
-		const {viewOnce, message} = value as {
-			readonly viewOnce?: Maybe<boolean>;
-			readonly message?: Maybe<proto.IMessage>;
-		};
-		if (ONCE.has(name) || viewOnce === true) return true;
-		return typeof message === 'object' && message !== null
-			? saysOnce(message, depth + 1)
-			: false;
-	});
+/**
+ * One sign is enough, wherever it is: also many wrappers down, or in one that
+ * nobody here knows. It is not to be wrong about.
+ */
+function saysOnce(content: proto.IMessage): boolean {
+	const left: unknown[] = [content];
+	while (left.length > 0) {
+		const part = left.pop();
+		if (typeof part !== 'object' || part === null) continue;
+		if (ArrayBuffer.isView(part)) continue;
+		for (const [name, value] of Object.entries(part)) {
+			if (name === 'viewOnce' && value === true) return true;
+			if (ONCE.has(name) && value) return true;
+			if (name !== OTHER_MESSAGE) left.push(value);
+		}
+	}
+
+	return false;
+}
 
 /** The only place that opens what a message is wrapped in. */
 export function unwrap(message: Pick<WAMessage, 'key' | 'message'>): Unwrapped {
 	let content = message.message ?? undefined;
 	let isGroupStatus = false;
-	for (let depth = 0; content && depth < MAX_DEPTH; depth++) {
+	while (content) {
 		const current: proto.IMessage = content;
 		const wrapper = WRAPPERS.find(name => Boolean(current[name]));
 		if (!wrapper) break;
@@ -73,6 +78,12 @@ export function unwrap(message: Pick<WAMessage, 'key' | 'message'>): Unwrapped {
 		isGroupStatus,
 	};
 }
+
+/** The same message, that from now on is to view once whatever is in it. */
+export const protect = (message: WAMessage): WAMessage => ({
+	...message,
+	key: {...message.key, isViewOnce: true},
+});
 
 /**
  * What can be kept, or told to others, of something to view once: what it was,

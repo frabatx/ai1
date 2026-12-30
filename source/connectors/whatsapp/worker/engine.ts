@@ -153,6 +153,8 @@ export class Engine implements WorkerMethods {
 	/** Until what the phone knows of the chats has been read all over again */
 	private isCatchingUp = true;
 	private hasNames: Promise<void> | undefined;
+	/** What is being opened: a second time would be told too */
+	private readonly opening = new Set<string>();
 	/** Deleted on the phone, maybe before something new came */
 	private readonly deleted = new Set<string>();
 	private saveTimer: NodeJS.Timeout | undefined;
@@ -312,12 +314,20 @@ export class Engine implements WorkerMethods {
 		}
 
 		this.checkConnection();
-		// For WhatsApp it is the same for what is seen once and for a voice
-		await this.socket.sendReceipts(
-			this.toReceiptKeys(chat, [stored]),
-			'played',
-		);
-		this.store.setOpened(chat, stored);
+		const {id} = stored;
+		if (this.opening.has(id)) throw new Problem('gone');
+		this.opening.add(id);
+		try {
+			// For WhatsApp it is the same for what is seen once and for a voice
+			await this.socket.sendReceipts(
+				this.toReceiptKeys(chat, [stored]),
+				'played',
+			);
+			// The chat can be another one, and what is in memory too
+			this.store.setOpened(this.getChat(threadId), id);
+		} finally {
+			this.opening.delete(id);
+		}
 	}
 
 	/** The pieces of a photo, a video or a file, as they come. */

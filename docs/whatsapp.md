@@ -70,7 +70,7 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 
 ## What doesn't, and why
 
-- **View once**: WhatsApp gives them only to the phone, most of the time. The app says that one has come. When it does come here it opens once, and who sent it is told.
+- **View once**: WhatsApp gives them only to the phone, most of the time. The app says that one has come. When it does come here it opens once, and who sent it is told. One sign that something is to view once is enough, wherever it is in the message and whenever it comes; opened once is opened forever, also when it comes again or two chats become one.
 - **Several photos in one message**: for WhatsApp each is a message, and only some of them could arrive.
 - **Polls, contacts, places, events and calls** are only told in words.
 - **Channels and statuses**, also those of a group, are left out.

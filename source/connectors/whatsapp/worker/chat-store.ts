@@ -32,7 +32,7 @@ import {
 } from './message-parser.js';
 import type {Merge, People} from './people.js';
 import type {Maybe} from './maybe.js';
-import {emptyViewOnce, unwrap} from './unwrap.js';
+import {emptyViewOnce, protect, unwrap} from './unwrap.js';
 
 /** How WhatsApp calls a message, for when it has to be named again */
 const anchor = zod.object({
@@ -246,8 +246,11 @@ export class ChatStore {
 	private newest = 0;
 	private oldest = 0;
 	private uses = 0;
-	/** What was opened stays so, also if it comes again from the phone */
-	private readonly opened = new Map<string, true>();
+	/**
+	 * What was opened stays so, also if it comes again from the phone, or as the
+	 * same message of a chat that becomes one with this: the chats of each id
+	 */
+	private readonly opened = new Map<string, readonly string[]>();
 	private expiry: NodeJS.Timeout | undefined;
 	private isDirty = false;
 
@@ -519,6 +522,10 @@ export class ChatStore {
 		const stored = chat && this.findMessage(chat, key.id ?? '');
 		if (!chat) return;
 		if (!stored) {
+			if (isPlayed(key.fromMe === true, update.status)) {
+				this.setOpened(chat, key.id ?? '');
+			}
+
 			this.updateMissing(chat, key, {
 				isRemoved,
 				isRead: !key.fromMe && (update.status ?? 0) >= Status.READ,
@@ -543,7 +550,7 @@ export class ChatStore {
 		if (status < Status.READ) return;
 		if (isPlayed(stored.fromMe, status) && !stored.isOpened) {
 			// On the phone: here it is no longer to open, or to listen to
-			this.setOpened(chat, stored);
+			this.setOpened(chat, stored.id);
 			this.tellChange(chat, stored);
 		}
 
@@ -743,11 +750,17 @@ export class ChatStore {
 			return;
 		}
 
-		const ids = new Set(chat.messages.map(({id}) => id));
-		chat.messages = [
-			...chat.messages,
-			...other.messages.filter(({id}) => !ids.has(id)),
-		].sort((a, b) => a.order - b.order);
+		const messages = new Map(chat.messages.map(stored => [stored.id, stored]));
+		for (const stored of other.messages) {
+			const known = messages.get(stored.id);
+			messages.set(stored.id, known ? this.join(chat, known, stored) : stored);
+		}
+
+		chat.messages = [...messages.values()].sort((a, b) => a.order - b.order);
+		for (const {id, isOpened} of chat.messages) {
+			if (isOpened || this.wasOpened(chat, id)) this.setOpened(chat, id);
+		}
+
 		if (other.last && other.last.time > (chat.last?.time ?? 0)) {
 			chat.last = other.last;
 			chat.address = other.address;
@@ -820,14 +833,16 @@ export class ChatStore {
 	}
 
 	/** A voice was heard, or view-once media opened: that does not open again. */
-	public setOpened(chat: Chat, stored: StoredMessage): void {
-		stored.isOpened = true;
-		remember(this.opened, this.toShownId(chat, stored.id), true);
-		if (stored.content.itemType !== 'view_once') return;
-		// Not even by mistake: here there is no longer a way to get it
-		const message = emptyViewOnce(unwrap(stored.raw).content);
-		stored.raw = {...stored.raw, message};
-		stored.content = this.parse(chat, stored.raw, stored.content);
+	public setOpened(chat: Chat, id: string): void {
+		const chats = this.opened.get(id) ?? [];
+		remember(this.opened, id, [...new Set([...chats, chat.id])]);
+		const stored = this.findMessage(chat, id);
+		if (stored) this.closeOpened(chat, stored);
+	}
+
+	public wasOpened(chat: Chat, id: string): boolean {
+		const chats = this.opened.get(id) ?? [];
+		return chats.some(chatId => this.lookUp(chatId) === chat);
 	}
 
 	public close(): void {
@@ -951,6 +966,37 @@ export class ChatStore {
 		if (this.told.has(chat.id) && wasArchived !== this.isArchived(chat)) {
 			this.emit({type: 'live', name: 'incomplete', value: chat.id});
 		}
+	}
+
+	private closeOpened(chat: Chat, stored: StoredMessage): void {
+		stored.isOpened = true;
+		if (!unwrap(stored.raw).isViewOnce) return;
+		// Not even by mistake: here there is no longer a way to get it
+		const message = emptyViewOnce(unwrap(stored.raw).content);
+		stored.raw = {...stored.raw, message};
+		stored.content = this.parse(chat, stored.raw, stored.content);
+	}
+
+	/** The same message came twice: what was done with one is of both. */
+	private join(
+		chat: Chat,
+		first: StoredMessage,
+		second: StoredMessage,
+	): StoredMessage {
+		const [kept, other] = first.raw.message ? [first, second] : [second, first];
+		const isOnce = unwrap(other.raw).isViewOnce;
+		if (isOnce && !unwrap(kept.raw).isViewOnce) this.protect(chat, kept);
+		kept.isOpened ||= other.isOpened;
+		kept.isRead ||= other.isRead;
+		for (const [id, emoji] of other.reactions) kept.reactions.set(id, emoji);
+		for (const reader of other.readers) kept.readers.add(reader);
+		return kept;
+	}
+
+	/** It turned out later that it is to view once. */
+	private protect(chat: Chat, stored: StoredMessage): void {
+		stored.raw = protect(stored.raw);
+		stored.content = this.parse(chat, stored.raw, stored.content);
 	}
 
 	private markDirty(isUrgent = false): void {
@@ -1138,7 +1184,13 @@ export class ChatStore {
 			const isMissing =
 				known.raw.messageStubType === Stub.CIPHERTEXT || !known.raw.message;
 			const isAuthor = this.people.isSame(known.senderId, senderId);
-			if (isMissing && raw.message && isAuthor) this.replace(chat, known, raw);
+			if (!isAuthor) return chat;
+			if (isMissing && raw.message) {
+				this.replace(chat, known, raw);
+			} else if (unwrap(raw).isViewOnce && !unwrap(known.raw).isViewOnce) {
+				this.protect(chat, known);
+				this.tellChange(chat, known);
+			}
 
 			return chat;
 		}
@@ -1171,9 +1223,7 @@ export class ChatStore {
 			readers: new Set(),
 			expiresAt,
 			isEdited: Boolean(raw.message?.editedMessage),
-			isOpened:
-				isPlayed(fromMe, raw.status) ||
-				this.opened.has(this.toShownId(chat, id)),
+			isOpened: isPlayed(fromMe, raw.status) || this.wasOpened(chat, id),
 		};
 		for (const {text, key: from} of raw.reactions ?? []) {
 			if (text && from) {
@@ -1182,8 +1232,8 @@ export class ChatStore {
 			}
 		}
 
-		if (stored.isOpened) this.setOpened(chat, stored);
 		this.insert(chat, stored);
+		if (stored.isOpened) this.setOpened(chat, id);
 		this.noteLatest(chat, stored);
 		if (origin === 'live' || origin === 'queue') {
 			this.emit({
@@ -1315,11 +1365,14 @@ export class ChatStore {
 
 	private replace(chat: Chat, stored: StoredMessage, raw: WAMessage): void {
 		const {key, messageTimestamp} = stored.raw;
+		const isOnce = unwrap(stored.raw).isViewOnce || unwrap(raw).isViewOnce;
 		const next = {...raw, key, messageTimestamp, messageStubType: undefined};
-		const content = this.parse(chat, next);
+		const safe = isOnce ? protect(next) : next;
+		const content = this.parse(chat, safe);
 		if (!content) return;
-		stored.raw = next;
+		stored.raw = safe;
 		stored.content = content;
+		if (stored.isOpened) this.closeOpened(chat, stored);
 		this.tellChange(chat, stored);
 	}
 

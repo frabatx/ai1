@@ -302,10 +302,9 @@ test('a late confirmation goes in the chat where the message was written', async
 		0: {threadId: anna, text: 'For Anna'},
 		length: 1,
 	});
-	const {messages} = await engine.getMessages(brunoHidden, {limit: 10});
-	t.deepEqual(
-		messages.map(({id}) => id),
-		[inChat(brunoHidden, 'B')],
+	t.is(
+		await engine.getMessage(brunoHidden, inChat(brunoHidden, messageId!)),
+		undefined,
 	);
 });
 
@@ -356,8 +355,7 @@ test('an old message does not say who has the number today', async t => {
 	await engine.sendText(annaHidden, 'For Anna', {sendingId: '2'});
 	t.deepEqual(getTo(opened), [brunoHidden, annaHidden]);
 	// It does say who wrote it, and who has that name
-	const {messages} = await engine.getMessages(annaHidden, {limit: 10});
-	t.true(messages.some(({id}) => id === inChat(annaHidden, 'OLD')));
+	t.truthy(await engine.getMessage(annaHidden, inChat(annaHidden, 'OLD')));
 	const {threads} = await engine.getThreads('chats', page);
 	const titles = new Map(threads.map(({id, title}) => [id, title]));
 	t.is(titles.get(annaHidden), 'Anna');
