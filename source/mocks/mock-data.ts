@@ -357,6 +357,12 @@ export const mockStories: Story[] = Array.from(
 	(_, i) => i,
 ).flatMap(i => buildStory(i));
 
+const mockVideo = {
+	url: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
+	width: 960,
+	height: 540,
+};
+
 // Static Messaging Mock Dataset
 export const mockMessages: Message[] = [
 	{
@@ -550,6 +556,76 @@ export const mockMessages: Message[] = [
 			taken_at: Math.floor(Date.now() / 1000) - 43_200,
 			media_type: 1,
 		},
+	},
+	{
+		id: 'msg_reel',
+		timestamp: new Date(Date.now() - 50_000),
+		userId: 'user2',
+		username: 'bob_johnson',
+		isOutgoing: false,
+		threadId: 'thread1',
+		itemType: 'media_share',
+		shareKind: 'reel',
+		mediaSharePost: {
+			id: 'shared_reel_1',
+			user: {pk: 12_345, username: 'nature_photographer'},
+			caption: {text: 'sample reel'},
+			image_versions2: {
+				candidates: [
+					{
+						url: 'https://sipi.usc.edu/database/preview/misc/4.1.05.png',
+						width: 256,
+						height: 256,
+					},
+				],
+			},
+			video_versions: [mockVideo],
+			like_count: 10,
+			comment_count: 2,
+			taken_at: Math.floor(Date.now() / 1000) - 3600,
+			media_type: 2,
+		},
+	},
+	{
+		id: 'msg_view_once',
+		timestamp: new Date(Date.now() - 40_000),
+		userId: 'user2',
+		username: 'bob_johnson',
+		isOutgoing: false,
+		threadId: 'thread1',
+		itemType: 'view_once',
+		viewMode: 'once',
+		mediaKind: 'photo',
+		openCount: 0,
+		media: {
+			id: 'view_once_1',
+			media_type: 1,
+			image_versions2: {
+				candidates: [
+					{
+						url: 'https://sipi.usc.edu/database/preview/misc/4.1.04.png',
+						width: 256,
+						height: 256,
+					},
+				],
+			},
+			original_width: 256,
+			original_height: 256,
+		},
+	},
+	{
+		id: 'msg_voice',
+		timestamp: new Date(Date.now() - 30_000),
+		userId: 'user2',
+		username: 'bob_johnson',
+		isOutgoing: false,
+		threadId: 'thread1',
+		itemType: 'voice',
+		audioUrl: mockVideo.url,
+		durationMs: 5000,
+		waveform: Array.from({length: 50}, (_, index) =>
+			Math.abs(Math.sin(index / 3) * Math.cos(index / 11)),
+		),
 	},
 	// Last entry needs to be text for testing convenience
 	{

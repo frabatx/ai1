@@ -1,0 +1,41 @@
+diff --git a/node_modules/mqtts/dist/transport/tls.transport.js b/node_modules/mqtts/dist/transport/tls.transport.js
+index b1660cd..b1907b1 100644
+--- a/node_modules/mqtts/dist/transport/tls.transport.js
++++ b/node_modules/mqtts/dist/transport/tls.transport.js
+@@ -4,6 +4,7 @@ exports.TlsTransport = void 0;
+ const transport_1 = require("./transport");
+ const tls_1 = require("tls");
+ const errors_1 = require("../errors");
++const CONNECT_TIMEOUT_MS = 20000;
+ class TlsTransport extends transport_1.Transport {
+     constructor(options) {
+         super(options);
+@@ -19,11 +20,26 @@ class TlsTransport extends transport_1.Transport {
+             if (this.duplex)
+                 // this.duplex has to be undefined
+                 return rej(new errors_1.IllegalStateError('TlsTransport still connected - cannot overwrite this.duplex'));
+-            this.duplex = tls_1.connect({
++            const duplex = tls_1.connect({
+                 ...this.options.additionalOptions,
+                 host: this.options.host,
+                 port: this.options.port,
+-            }, () => {
++            });
++            this.duplex = duplex;
++            // Without a listener, a network error here would end the whole process
++            const fail = error => {
++                clearTimeout(timer);
++                duplex.destroy();
++                rej(error);
++            };
++            const onClose = () => fail(new Error('Connection closed while connecting'));
++            const timer = setTimeout(() => fail(new Error('Timed out while connecting')), CONNECT_TIMEOUT_MS);
++            duplex.on('error', fail);
++            duplex.once('close', onClose);
++            duplex.once('secureConnect', () => {
++                clearTimeout(timer);
++                duplex.off('error', fail);
++                duplex.off('close', onClose);
+                 res();
+             });
+         });

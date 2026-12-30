@@ -6,6 +6,7 @@ import {MessageSyncMessageTypes} from 'instagram_mqtt';
 import {
 	parseMessageItem,
 	getBestMediaUrl,
+	getSeenByOthersAt,
 } from '../source/utils/message-parser.js';
 import type {MessageMedia, TextMessage} from '../source/types/instagram.js';
 
@@ -99,4 +100,22 @@ test('getBestMediaUrl picks highest quality image', t => {
 	t.truthy(best);
 	t.is(best?.url, 'high.jpg');
 	t.is(best?.type, 'image');
+});
+
+test('getSeenByOthersAt ignores who is reading and malformed times', t => {
+	t.deepEqual(
+		getSeenByOthersAt(
+			{
+				1001: {timestamp: '1767171900000000'},
+				1002: {timestamp: '1767171600000000'},
+				1003: {timestamp: '1767171700000000'},
+				1004: {},
+			},
+			'1001',
+		),
+		new Date(1_767_171_700_000),
+	);
+	t.is(getSeenByOthersAt({1001: {timestamp: '1'}}, '1001'), undefined);
+	t.is(getSeenByOthersAt(undefined, '1001'), undefined);
+	t.is(getSeenByOthersAt({1002: null}, '1001'), undefined);
 });

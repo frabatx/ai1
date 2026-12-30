@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import {stripVTControlCharacters} from 'node:util';
 import chalk from 'chalk';
 import React from 'react';
 import test from 'ava';
@@ -123,5 +124,53 @@ test.serial('backspace at start of string does nothing', async t => {
 	await delay(100);
 
 	t.is(lastFrame(), frameBefore);
+	unmount();
+});
+
+test.serial(
+	'emoji are deleted whole and the cursor goes over them',
+	async t => {
+		const {lastFrame, stdin, unmount} = render(
+			<MouseProvider>
+				<InputBox onSend={() => {}} />
+			</MouseProvider>,
+		);
+
+		// A family is made of several emoji joined together
+		stdin.write('a👨‍👩‍👧b');
+		await delay(100);
+		stdin.write(LEFT_ARROW);
+		await delay(100);
+		stdin.write(LEFT_ARROW);
+		await delay(100);
+		t.true(lastFrame()!.includes('\u001B[7m👨‍👩‍👧\u001B[27m'));
+
+		stdin.write(DELETE_KEY);
+		await delay(100);
+		t.true(lastFrame()!.includes('a\u001B[7mb\u001B[27m'));
+
+		stdin.write('❤️');
+		await delay(100);
+		stdin.write(BACKSPACE);
+		await delay(100);
+		t.true(lastFrame()!.includes('a\u001B[7mb\u001B[27m'));
+		unmount();
+	},
+);
+
+test.serial('Ctrl+W deletes a word, Ctrl+U the rest', async t => {
+	const {lastFrame, stdin, unmount} = render(
+		<MouseProvider>
+			<InputBox onSend={() => {}} />
+		</MouseProvider>,
+	);
+	stdin.write('one two three');
+	await delay(100);
+	stdin.write('\u0017');
+	await delay(100);
+	t.true(lastFrame()!.includes('one two \u001B[7m'));
+	stdin.write('\u0015');
+	await delay(100);
+	t.regex(stripVTControlCharacters(String(lastFrame())), /❯ Message/);
 	unmount();
 });

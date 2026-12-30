@@ -1,12 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {InstagramClient} from '../client.js';
-import type {ChatState, Post} from '../types/instagram.js';
+import type {ChatState, Message, Thread} from '../types/instagram.js';
 import type {ScrollViewRef} from '../ui/components/scroll-view.js';
 import {ConfigManager} from '../config.js';
 import {preprocessMessage} from './preprocess.js';
 import {createContextualLogger} from './logger.js';
 import {getEmojiByName} from './emoji.js';
+import {getErrorText} from './error-text.js';
+import {getChatSettings} from './chat-settings.js';
+import {isViewable} from './viewable.js';
 
 const logger = createContextualLogger('ChatCommands');
 
@@ -16,24 +19,53 @@ export type ChatCommandContext = {
 	readonly setChatState: React.Dispatch<React.SetStateAction<ChatState>>;
 	readonly height: number;
 	readonly scrollViewRef: React.RefObject<ScrollViewRef | undefined>;
-	readonly onViewMediaShare?: (post: Post) => void;
+	/** Numbers shown next to the messages that can be opened */
+	readonly viewNumbers?: ReadonlyMap<string, number>;
+	/** Opens a message in the viewer; returns a message when it cannot */
+	readonly onOpenMessage?: (message: Message) => Promise<string | undefined>;
+	readonly onOpenSettings?: () => void;
+	readonly onAccepted?: (thread: Thread) => void;
+	/** Called with a text Instagram has received, to show it right away */
+	readonly onSent?: (sent: {
+		id: string;
+		threadId: string;
+		text: string;
+		replyTo?: Message;
+	}) => void;
 };
+
+/** Nothing was done: what was typed goes back to the user, with the reason */
+export type NotDone = {readonly notDone: string};
 
 // Handler will return a system message when needed, or void otherwise
 export type ChatCommandHandler = (
 	arguments_: readonly string[],
 	context: ChatCommandContext,
-) => Promise<string | void> | string | void;
+) => Promise<string | NotDone | void> | string | NotDone | void;
 
 export type ChatCommand = {
 	readonly description: string;
 	readonly handler: ChatCommandHandler;
+	/** Tells nothing to who sent a request that is not accepted yet */
+	readonly isAllowedInRequests?: boolean;
 };
+
+export const acceptFirstMessage = 'Accept the request first with :accept';
+
+/** The selected message, unless it is still on its way to Instagram. */
+const getSelected = ({
+	messages,
+	selectedMessageId,
+}: ChatState): Message | undefined =>
+	messages.find(
+		({id, delivery}) => id === selectedMessageId && delivery !== 'sending',
+	);
 
 export const chatCommands: Record<string, ChatCommand> = {
 	select: {
 		description:
 			'Enter message selection mode to react or unsend. Usage: :select',
+		isAllowedInRequests: true,
 		handler(_arguments, {setChatState, chatState}) {
 			if (chatState.messages.length === 0) {
 				return 'No messages to select from.';
@@ -42,19 +74,19 @@ export const chatCommands: Record<string, ChatCommand> = {
 			setChatState(previous => ({
 				...previous,
 				isSelectionMode: true,
-				selectedMessageIndex: previous.messages.length - 1,
+				selectedMessageId: previous.messages.at(-1)?.id,
 			}));
-			return 'Entered selection mode. Use j/k to navigate.';
+			return;
 		},
 	},
 	reply: {
 		description: 'Reply to the selected message. Usage: :reply [text]',
-		async handler(
-			arguments_,
-			{client, chatState, setChatState, scrollViewRef},
-		) {
-			if (chatState.selectedMessageIndex === undefined) {
-				return 'Usage: select message to reply to first with :select command.';
+		async handler(arguments_, {client, chatState, setChatState, onSent}) {
+			const messageToReplyTo = getSelected(chatState);
+			if (!messageToReplyTo || !chatState.currentThread) {
+				return {
+					notDone: 'Select the message to reply to first: press Tab, then r.',
+				};
 			}
 
 			const text = arguments_.join(' ');
@@ -62,34 +94,27 @@ export const chatCommands: Record<string, ChatCommand> = {
 				return 'Usage: :reply <text>';
 			}
 
-			const messageToReplyTo =
-				chatState.messages[chatState.selectedMessageIndex];
-			if (!messageToReplyTo || !chatState.currentThread) {
-				return;
-			}
-
+			const threadId = chatState.currentThread.id;
 			// Preprocess the reply text to handle emojis and file references
-			const processedText = await preprocessMessage(text, {
-				client,
-				threadId: chatState.currentThread.id,
-			});
+			const processedText = await preprocessMessage(text, {client, threadId});
 
 			if (processedText) {
-				await client.sendReply(
-					chatState.currentThread.id,
+				const id = await client.sendReply(
+					threadId,
 					processedText,
 					messageToReplyTo,
 				);
-			}
-
-			// Scroll to bottom after sending a reply
-			if (scrollViewRef.current) {
-				scrollViewRef.current.scrollToEnd(true);
+				onSent?.({
+					id,
+					threadId,
+					text: processedText,
+					replyTo: messageToReplyTo,
+				});
 			}
 
 			setChatState(previous => ({
 				...previous,
-				selectedMessageIndex: undefined,
+				selectedMessageId: undefined,
 			}));
 
 			return;
@@ -101,14 +126,9 @@ export const chatCommands: Record<string, ChatCommand> = {
 		async handler(arguments_, {client, chatState, setChatState}) {
 			let [emojiInput = '❤️'] = arguments_;
 
-			if (chatState.selectedMessageIndex === undefined) {
-				return 'Usage: :select to enter selection mode first.';
-			}
-
-			const messageToReactTo =
-				chatState.messages[chatState.selectedMessageIndex];
+			const messageToReactTo = getSelected(chatState);
 			if (!messageToReactTo || !chatState.currentThread) {
-				return;
+				return 'Usage: :select to enter selection mode first.';
 			}
 
 			// Check if input is in :emoji_name: format and convert it
@@ -130,7 +150,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 
 			setChatState(previous => ({
 				...previous,
-				selectedMessageIndex: undefined,
+				selectedMessageId: undefined,
 			}));
 
 			return;
@@ -172,20 +192,20 @@ export const chatCommands: Record<string, ChatCommand> = {
 				return `Video uploaded: ${filePath}`;
 			}
 
-			return 'Unsupported file type. Please upload an image or video.';
+			return {
+				notDone: 'Unsupported file type. Please upload an image or video.',
+			};
 		},
 	},
 	unsend: {
 		description: 'Unsend the selected message. Usage: :unsend',
 		async handler(_arguments, {client, chatState, setChatState}) {
-			if (chatState.selectedMessageIndex === undefined) {
+			const messageToUnsend = getSelected(chatState);
+			if (!messageToUnsend) {
 				return 'Usage: :select to enter selection mode first.';
 			}
 
-			const messageToUnsend =
-				chatState.messages[chatState.selectedMessageIndex];
-
-			if (!messageToUnsend || !messageToUnsend.isOutgoing) {
+			if (!messageToUnsend.isOutgoing) {
 				return 'You can only unsend your own messages.';
 			}
 
@@ -200,13 +220,14 @@ export const chatCommands: Record<string, ChatCommand> = {
 			setChatState(previous => ({
 				...previous,
 				messages: previous.messages.filter(m => m.id !== messageToUnsend.id),
-				selectedMessageIndex: undefined,
+				selectedMessageId: undefined,
 			}));
 			return;
 		},
 	},
 	k: {
 		description: 'Scroll up in the message history. Usage: :k',
+		isAllowedInRequests: true,
 		async handler(_arguments, {height, scrollViewRef}) {
 			if (!scrollViewRef.current) {
 				return 'ScrollView not available.';
@@ -220,6 +241,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	j: {
 		description: 'Scroll down in the message history. Usage: :j',
+		isAllowedInRequests: true,
 		handler(_arguments, {height, scrollViewRef}) {
 			if (!scrollViewRef.current) {
 				return 'ScrollView not available.';
@@ -234,6 +256,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	K: {
 		description: 'Scroll to the top of the message history. Usage: :K',
+		isAllowedInRequests: true,
 		handler(_arguments, {scrollViewRef}) {
 			if (!scrollViewRef.current) {
 				return 'ScrollView not available.';
@@ -246,6 +269,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	J: {
 		description: 'Scroll to the bottom of the message history. Usage: :J',
+		isAllowedInRequests: true,
 		handler(_arguments, {scrollViewRef}) {
 			if (!scrollViewRef.current) {
 				return 'ScrollView not available.';
@@ -258,50 +282,87 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	view: {
 		description:
-			'View a shared post in feed view. Usage: :view <index> where index is shown in the message',
-		handler(arguments_, {chatState, onViewMediaShare}) {
-			const [indexStr = '0'] = arguments_;
-			const index = Number.parseInt(indexStr, 10);
-
-			if (Number.isNaN(index) || index < 0) {
-				return 'Invalid index. Please provide a non-negative integer.';
-			}
-
-			const mediaShareMessages = chatState.messages.filter(
-				m => m.itemType === 'media_share',
+			'Open a photo, video or reel, or play a voice message. Usage: :view [number], where the number is shown in the message',
+		isAllowedInRequests: true,
+		async handler(
+			arguments_,
+			{chatState, setChatState, viewNumbers, onOpenMessage},
+		) {
+			const settings = getChatSettings();
+			const viewable = chatState.messages.filter(message =>
+				isViewable(message, settings),
 			);
+			const [number] = arguments_;
+			const selected = getSelected(chatState);
 
-			if (mediaShareMessages.length === 0) {
-				return 'No shared posts in this conversation.';
+			let target: Message | undefined;
+			if (number !== undefined) {
+				target = viewable.find(
+					({id}) => String(viewNumbers?.get(id)) === number,
+				);
+			} else if (selected) {
+				target = viewable.find(message => message.id === selected.id);
+			} else {
+				// Opening view-once media can't be undone: never pick it by default
+				for (const message of viewable) {
+					if (message.itemType !== 'view_once') target = message;
+				}
 			}
 
-			if (index >= mediaShareMessages.length) {
-				return `Invalid index. Available indices: 0-${mediaShareMessages.length - 1}`;
+			if (!target || !onOpenMessage) {
+				return viewable.length > 0
+					? 'Nothing to open there: use one of the numbers in brackets.'
+					: 'Nothing to open in this conversation.';
 			}
 
-			const targetMessage = mediaShareMessages[index];
-			if (!targetMessage || targetMessage.itemType !== 'media_share') {
-				return 'Failed to find the shared post.';
+			setChatState(previous => ({
+				...previous,
+				selectedMessageId: undefined,
+			}));
+			return onOpenMessage(target);
+		},
+	},
+	settings: {
+		description: 'Change the settings of the app. Usage: :settings',
+		isAllowedInRequests: true,
+		handler(_arguments, {onOpenSettings}) {
+			onOpenSettings?.();
+		},
+	},
+	accept: {
+		description: 'Accept this message request. Usage: :accept',
+		isAllowedInRequests: true,
+		async handler(_arguments, {client, chatState, setChatState, onAccepted}) {
+			const thread = chatState.currentThread;
+			if (!thread?.isRequest) {
+				return 'This chat is not a message request.';
 			}
 
-			if (!onViewMediaShare) {
-				return 'Media view is not available.';
-			}
-
-			onViewMediaShare(targetMessage.mediaSharePost);
-			return;
+			await client.acceptRequest(thread.id);
+			setChatState(previous => ({
+				...previous,
+				// Another chat may be open by now
+				currentThread:
+					previous.currentThread?.id === thread.id
+						? {...previous.currentThread, isRequest: false}
+						: previous.currentThread,
+				threads: previous.threads.filter(({id}) => id !== thread.id),
+			}));
+			onAccepted?.(thread);
+			return 'Request accepted: the chat is now in your inbox.';
 		},
 	},
 	download: {
 		description:
 			'Download media from the selected message. Usage: :download [path]',
+		isAllowedInRequests: true,
 		async handler(arguments_, {client, chatState, setChatState}) {
-			if (chatState.selectedMessageIndex === undefined) {
+			const message = getSelected(chatState);
+			if (!message) {
 				return 'Usage: :select to enter selection mode first.';
 			}
 
-			const message = chatState.messages[chatState.selectedMessageIndex];
-			if (!message || message.itemType !== 'media' || !message.media) {
+			if (message.itemType !== 'media' || !message.media) {
 				return 'Selected message does not contain media.';
 			}
 
@@ -337,59 +398,76 @@ export const chatCommands: Record<string, ChatCommand> = {
 				);
 				setChatState(previous => ({
 					...previous,
-					selectedMessageIndex: undefined,
+					selectedMessageId: undefined,
 				}));
 				return `Media downloaded to: ${downloadedPath}`;
 			} catch (error) {
 				logger.error('Failed to download media', error);
-				return `Failed to download media: ${error instanceof Error ? error.message : 'Unknown error'}`;
+				return `Failed to download media: ${getErrorText(error)}`;
 			}
 		},
 	},
 };
 
+export type ChatCommandResult = {
+	isCommand: boolean;
+	/** Whether what was typed was used, and can be forgotten */
+	isDone: boolean;
+	systemMessage: string | undefined;
+	processedText?: string;
+};
+
+const isSettings = (text: string) => text.trim().toLowerCase() === '/settings';
+
+/** Whether a text is for the app, and not for the other person. */
+export const isChatCommand = (text: string): boolean =>
+	isSettings(text) || (text.startsWith(':') && !text.startsWith('::'));
+
 export async function parseAndDispatchChatCommand(
 	text: string,
 	context: ChatCommandContext,
-): Promise<{
-	isCommand: boolean;
-	systemMessage: string | undefined;
-	processedText?: string;
-}> {
-	if (!text.startsWith(':')) {
-		return {isCommand: false, systemMessage: undefined};
+): Promise<ChatCommandResult> {
+	if (isSettings(text)) {
+		return parseAndDispatchChatCommand(':settings', context);
 	}
 
-	// Allow sending a literal ':' by escaping with '::'
-	// Convert '::text' to ':text' and treat as a regular message
-	if (text.startsWith('::')) {
+	if (!isChatCommand(text)) {
 		return {
 			isCommand: false,
+			isDone: true,
 			systemMessage: undefined,
-			processedText: text.slice(1), // Strip one ':'
+			// Allow sending a literal ':' by escaping with '::'
+			// Convert '::text' to ':text' and treat as a regular message
+			...(text.startsWith('::') && {processedText: text.slice(1)}),
 		};
 	}
 
 	const [cmd, ...arguments_] = text.slice(1).split(/\s+/);
-	const command = chatCommands[cmd!];
-	let systemMessage: string | undefined;
+	const command = Object.hasOwn(chatCommands, cmd!)
+		? chatCommands[cmd!]
+		: undefined;
+	const refuse = (systemMessage: string) => ({
+		isCommand: true,
+		isDone: false,
+		systemMessage,
+	});
 
-	if (command) {
-		logger.debug(`Executing chat command: ${cmd}`);
-		try {
-			const result = await command.handler(arguments_, context);
-			if (typeof result === 'string') {
-				systemMessage = result;
-			}
-		} catch (error) {
-			const errorMessage =
-				error instanceof Error ? error.message : 'An unknown error occurred';
-			logger.error(`Command :${cmd} failed: ${errorMessage}`, error);
-			systemMessage = `Error in command :${cmd}: ${errorMessage}`;
-		}
-	} else {
-		systemMessage = `Unknown command: :${cmd}`;
+	if (!command) return refuse(`Unknown command: :${cmd}`);
+	if (
+		context.chatState.currentThread?.isRequest &&
+		!command.isAllowedInRequests
+	) {
+		return refuse(acceptFirstMessage);
 	}
 
-	return {isCommand: true, systemMessage};
+	logger.debug(`Executing chat command: ${cmd}`);
+	try {
+		const result = await command.handler(arguments_, context);
+		return typeof result === 'object'
+			? refuse(result.notDone)
+			: {isCommand: true, isDone: true, systemMessage: result ?? undefined};
+	} catch (error) {
+		logger.error(`Command :${cmd} failed`, error);
+		return refuse(`Error in command :${cmd}: ${getErrorText(error)}`);
+	}
 }

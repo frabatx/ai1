@@ -37,11 +37,15 @@ export type Message =
 	| MediaMessage
 	| LinkMessage
 	| PlaceholderMessage
-	| MediaShareMessage;
+	| MediaShareMessage
+	| ViewOnceMessage
+	| VoiceMessage;
 
 type BaseMessage = {
 	id: string;
 	timestamp: Date;
+	/** The same moment as Instagram gives it, to put in order what is close */
+	microseconds?: number;
 	userId: string;
 	username: string;
 	isOutgoing: boolean;
@@ -50,6 +54,8 @@ type BaseMessage = {
 	repliedTo?: RepliedToMessage;
 	item_id?: string;
 	client_context?: string;
+	/** Set on what was written here, until Instagram sends it back */
+	delivery?: 'sending' | 'sent';
 };
 
 export type TextMessage = {
@@ -70,12 +76,40 @@ export type LinkMessage = {
 export type PlaceholderMessage = {
 	itemType: 'placeholder';
 	text: string;
+	/** Something Instagram shows only in the list, such as a like */
+	isHidden?: boolean;
 } & BaseMessage;
 
 export type MediaShareMessage = {
 	itemType: 'media_share';
 	mediaSharePost: Post;
 	mediaShareIndex?: number;
+	/** What was shared, a post when missing */
+	shareKind?: 'post' | 'reel' | 'story';
+	/** Set when only a preview came with the message: id of the media to fetch */
+	fetchMediaId?: string;
+} & BaseMessage;
+
+/** Photo or video that disappears after being opened */
+export type ViewOnceMessage = {
+	itemType: 'view_once';
+	/** `replayable` media can be opened a second time */
+	viewMode: 'once' | 'replayable';
+	mediaKind: 'photo' | 'video';
+	/** Missing when Instagram did not send it: it may do so if asked again */
+	media?: MessageMedia;
+	/** How many times the current user opened it */
+	openCount: number;
+	/** Whether it was opened as many times as it could be */
+	isOver?: boolean;
+} & BaseMessage;
+
+export type VoiceMessage = {
+	itemType: 'voice';
+	audioUrl: string;
+	durationMs?: number;
+	/** How loud it is from the beginning to the end */
+	waveform?: readonly number[];
 } & BaseMessage;
 
 export type MessageMedia = {
@@ -89,6 +123,9 @@ export type MessageMedia = {
 	original_height: number;
 };
 
+/** Sections of the inbox, as in the Instagram app */
+export type InboxFolder = 'primary' | 'general' | 'requests';
+
 export type Thread = {
 	id: string;
 	title: string;
@@ -96,7 +133,15 @@ export type Thread = {
 	lastMessage?: Message;
 	lastActivity: Date;
 	unread: boolean;
+	/** Put among those to read by hand, on any device */
+	isMarkedUnread?: boolean;
 	muted: boolean;
+	/** Message request that has not been accepted yet */
+	isRequest?: boolean;
+	/** Also when only one other person is left */
+	isGroup?: boolean;
+	/** The others have seen what was written until this moment */
+	seenAt?: Date;
 };
 
 export type User = {
@@ -130,9 +175,9 @@ export type ChatState = {
 	error?: string;
 	messageCursor?: string;
 	hasMoreThreads?: boolean;
-	selectedMessageIndex: number | undefined;
+	/** An id and not a position: messages can be added on both sides */
+	selectedMessageId: string | undefined;
 	isSelectionMode: boolean;
-	recipientAlreadyRead: boolean;
 };
 
 export type AuthState = {

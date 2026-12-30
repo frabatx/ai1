@@ -11,7 +11,51 @@ const logger = createContextualLogger('preprocessMessage');
 type PreprocessContext = {
 	readonly client: InstagramClient;
 	readonly threadId: string;
+	/** Whether the text goes with a photo of its own, the only one allowed */
+	readonly hasPhoto?: boolean;
+	/** Called after each photo, with the text still to be sent */
+	readonly onPhotoSent?: (rest: string) => void;
 };
+
+export const onePhotoMessage =
+	'One photo at a time: take the path of the other one out of the text';
+
+/** Replaces :emoji_name: with actual emojis. */
+const expandEmojis = (text: string) =>
+	text.replaceAll(
+		/:(\w+):/g,
+		(tag, emojiName: string) => getEmojiByName(emojiName) ?? tag,
+	);
+
+/**
+ * The files named in a message, as #<path>.
+ * Supports: #"path with spaces", #'path with spaces', #/unquoted/path
+ */
+function findFiles(text: string): Array<{tag: string; filePath: string}> {
+	const filePathRegex =
+		/(#"([^#"]*[./~][^#"]*)")|(#'([^#']*[./~][^#']*)')|(#([^\s#]*[./~][^\s#]*))/g;
+	return [...text.matchAll(filePathRegex)]
+		.map(([tag]) => ({
+			tag,
+			name: tag
+				.slice(1)
+				.replaceAll(/^["'(<]+/g, '')
+				.replaceAll(/[)"'>.,!?]*$/g, ''),
+		}))
+		.filter(({name}) => name.length > 0)
+		.map(({tag, name}) => ({tag, filePath: resolveUserPath(name)}));
+}
+
+/** Whether sending this text would send a photo from a file. */
+export async function hasPhotoPath(text: string): Promise<boolean> {
+	const files = findFiles(expandEmojis(await normalizeDroppedPath(text)));
+	const types = await Promise.all(
+		files.map(async ({filePath}) =>
+			fileTypeFromFile(filePath).catch(() => undefined),
+		),
+	);
+	return types.some(type => type?.mime.startsWith('image/'));
+}
 
 /**
  * Preprocesses a message to handle special syntax for file embedding and emojis.
@@ -24,32 +68,13 @@ export async function preprocessMessage(
 	context: PreprocessContext,
 ): Promise<string> {
 	// A message that is only a drag-and-dropped file path becomes #"path".
-	let processedText = await normalizeDroppedPath(text);
+	// 1. Emoji Handling
+	let processedText = expandEmojis(await normalizeDroppedPath(text));
 	const textContents: string[] = [];
 
-	// 1. Emoji Handling: Replace :emoji_name: with actual emojis
-	// eslint-disable-next-line unicorn/prefer-string-replace-all
-	processedText = processedText.replace(/:(\w+):/g, (_, emojiName: string) => {
-		return getEmojiByName(emojiName) ?? `:${emojiName}:`;
-	});
-
 	// 2. File Path Handling: Find #<path> patterns with file indicators.
-	// Supports: #"path with spaces", #'path with spaces', #/unquoted/path
-	const filePathRegex =
-		/(#"([^#"]*[./~][^#"]*)")|(#'([^#']*[./~][^#']*)')|(#([^\s#]*[./~][^\s#]*))/g;
-	const matches = [...processedText.matchAll(filePathRegex)];
-
-	for (const match of matches) {
-		const rawFilePath = match[0];
-		if (!rawFilePath) continue;
-
-		const filePath = rawFilePath
-			.slice(1)
-			.replaceAll(/^["'(<]+/g, '')
-			.replaceAll(/[)"'>.,!?]*$/g, '');
-		if (filePath.length === 0) continue;
-
-		const absolutePath = resolveUserPath(filePath);
+	for (const {tag, filePath: absolutePath} of findFiles(processedText)) {
+		let imagePath: string | undefined;
 
 		try {
 			// eslint-disable-next-line no-await-in-loop
@@ -59,11 +84,8 @@ export async function preprocessMessage(
 			);
 
 			if (fileType?.mime.startsWith('image/')) {
-				// It's an image, upload it and remove the tag from the text
-				// eslint-disable-next-line no-await-in-loop
-				await context.client.sendPhoto(context.threadId, absolutePath);
-				logger.info(`Uploaded image: ${path.basename(absolutePath)}`);
-				processedText = processedText.replace(match[0], ''); // Remove the #<path> part
+				// It's an image: upload it below and remove the tag from the text
+				imagePath = absolutePath;
 			} else {
 				// Assume it could be a text file if not identified as a known binary type that isn't an image.
 				// We'll read it and check for binary content.
@@ -90,6 +112,17 @@ export async function preprocessMessage(
 			const errorMessage =
 				error instanceof Error ? error.message : 'Unknown error';
 			logger.warn(`Failed to process file ${absolutePath}: ${errorMessage}`);
+		}
+
+		if (imagePath) {
+			// It would stay in the chat, whatever was chosen for the other one
+			if (context.hasPhoto) throw new Error(onePhotoMessage);
+			// Not caught: a failed upload must not send the path as a message
+			// eslint-disable-next-line no-await-in-loop
+			await context.client.sendPhoto(context.threadId, imagePath);
+			logger.info(`Uploaded image: ${path.basename(imagePath)}`);
+			processedText = processedText.replace(tag, ''); // Remove the #<path> part
+			context.onPhotoSent?.(processedText.trim());
 		}
 	}
 

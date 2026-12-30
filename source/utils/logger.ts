@@ -15,6 +15,34 @@ export type LogEntry = {
 	readonly stack?: string;
 };
 
+/** Takes what people search for, and keys, out of the addresses. */
+export const hideSearches = (text: string): string =>
+	text.replaceAll(/((?:\/api\/v\d|https?:\/)\/[^\s?"']*)\?[^\s"']+/g, '$1?...');
+
+/** Takes out of the addresses which chat, message or person they are about. */
+export const hideIds = (text: string): string =>
+	text
+		.replaceAll(
+			/(\/(?:friendships|items|media|threads|users?|visual_threads)\/)(?=[^\s/?"']*\d)[^\s/?"']+/g,
+			'$1#',
+		)
+		.replaceAll(/(\/users\/)[^\s/?"']+(\/usernameinfo)/g, '$1#$2');
+
+const hidePrivate = (text: string) => hideIds(hideSearches(text));
+
+/**
+ * Takes out of the messages of the libraries what Instagram answers: only its
+ * reason is kept.
+ */
+export const hideAnswers = (text: string): string =>
+	text.replace(/( failed: )(.+)$/s, (_, start: string, answer: string) => {
+		const reason = /"message":"([^"]*)"/.exec(answer)?.[1];
+		return `${start}${reason ?? '(answer not kept)'}`;
+	});
+
+// Those with everything people write to each other, and who is asking for it
+const withoutMessages = (namespaces: string) => `${namespaces},-ig:mqtt:*`;
+
 class Logger {
 	// eslint-disable-next-line @typescript-eslint/class-literal-property-style
 	private static readonly MAX_BUFFER_SIZE = 1000;
@@ -69,7 +97,9 @@ class Logger {
 
 	enableVerbose(): void {
 		debugModule.enable(
-			'ig:*,CaaLogin,CaaTransport,LoginCommand,InstagramClient',
+			withoutMessages(
+				'ig:*,CaaLogin,CaaTransport,LoginCommand,InstagramClient',
+			),
 		);
 	}
 
@@ -166,24 +196,22 @@ class Logger {
 			// instead of stderr. This captures all debug output including ig:* namespaces
 			debugModule.log = (...args: any[]) => {
 				this.debug(
-					nodeUtil.formatWithOptions(
-						// @ts-expect-error Monkey patching
-						debugModule.inspectOpts,
-						// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-						...args,
+					hideAnswers(
+						nodeUtil.formatWithOptions(
+							// @ts-expect-error Monkey patching
+							debugModule.inspectOpts,
+							// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+							...args,
+						),
 					) + '\n',
 				);
 			};
 
 			// Enable debug output for instagram API if DEBUG env var is set
 			// Or enable it by default for better logging coverage
-			const debugEnv = process.env['DEBUG'];
-			if (debugEnv) {
-				debugModule.enable(debugEnv);
-			} else {
-				// Enable all ig:* namespaces by default for comprehensive API logging
-				debugModule.enable('ig:*');
-			}
+			let namespaces = 'ig:*';
+			if (process.env['DEBUG']) namespaces = process.env['DEBUG'];
+			debugModule.enable(withoutMessages(namespaces));
 
 			this.debugHookInstalled = true;
 		} catch {
@@ -225,7 +253,10 @@ class Logger {
 
 		try {
 			const formatted = this.formatLogEntry(entry);
-			await fs.promises.appendFile(this.logFilePath, `${formatted}\n`, 'utf8');
+			await fs.promises.appendFile(this.logFilePath, `${formatted}\n`, {
+				encoding: 'utf8',
+				mode: 0o600,
+			});
 		} catch {
 			// Silently fail if we can't write to file
 		}
@@ -240,9 +271,9 @@ class Logger {
 		return {
 			level,
 			timestamp: new Date().toISOString(),
-			message,
+			message: hidePrivate(message),
 			context,
-			stack,
+			stack: stack && hidePrivate(stack),
 		};
 	}
 }

@@ -2,7 +2,7 @@ import process from 'node:process';
 import React, {useEffect} from 'react';
 import {Text} from 'ink';
 import {useInstagramClient} from '../ui/hooks/use-instagram-client.js';
-import {type InstagramClient} from '../client.js';
+import {type InstagramClient, type SearchResult} from '../client.js';
 import {createContextualLogger} from './logger.js';
 
 const logger = createContextualLogger('OneTurn');
@@ -37,6 +37,41 @@ export function outputText(text: string): void {
 	process.stdout.write(text + '\n');
 }
 
+/** The only chat that can be meant by a title, or an error. */
+function chooseExact(query: string, results: SearchResult[]): string {
+	const name = query.toLowerCase();
+	const threads = results.map(({thread}) => thread);
+	const exact = threads.filter(({title}) => title.toLowerCase() === name);
+	// Instagram does not always find a username: a group called like that must
+	// not get what was meant for the person
+	if (/^[\w.]{1,30}$/.test(name)) {
+		const person = threads.find(
+			({users, isGroup}) =>
+				isGroup === false &&
+				users.length === 1 &&
+				users[0]!.username.toLowerCase() === name,
+		);
+		if (person) return person.id;
+		if (exact.length > 0) {
+			throw new Error(
+				`One word is taken as a username, and "${query}" was not found. For the chat with that title use its ID: ${exact.map(({id}) => id).join(' or ')}`,
+			);
+		}
+	}
+
+	if (exact.length === 1) return exact[0]!.id;
+	if (exact.length > 1) {
+		throw new Error(
+			`More than one chat is called "${query}": use the thread ID, from "inbox -o json"`,
+		);
+	}
+
+	const similar = threads.slice(0, 3).map(({title}) => title);
+	throw new Error(
+		`No chat is called exactly "${query}"${similar.length > 0 ? `. Similar ones: ${similar.join(', ')}` : ''}`,
+	);
+}
+
 /**
  * Resolves a thread identifier to a thread ID (and optionally user PK).
  *
@@ -45,11 +80,14 @@ export function outputText(text: string): void {
  *   2. Exact username → searchThreadByUsername → handles PENDING_ virtual threads
  *   3. Fuzzy thread title → searchThreadsByTitle
  *
+ * @param options.isExact - Refuse a title that only looks like the query: what is
+ *   sent must not end up in the chat of someone else
  * @returns An object with threadId and an optional userPk (set only for username matches)
  */
 export async function resolveThread(
 	client: InstagramClient,
 	query: string,
+	{isExact = false}: {isExact?: boolean} = {},
 ): Promise<{threadId: string; userPk?: string}> {
 	// 1. Raw thread ID passthrough
 	if (/^\d{20,}$/.test(query)) {
@@ -73,12 +111,16 @@ export async function resolveThread(
 
 			return {threadId, userPk};
 		}
-	} catch {
-		// Fall through to title search
+	} catch (error) {
+		// Unless the person really is not there, a chat with the same title is
+		// someone else's
+		if (isExact) throw error;
 	}
 
 	// 3. Fuzzy title search
 	const titleResults = await client.searchThreadsByTitle(query);
+	if (isExact) return {threadId: chooseExact(query, titleResults)};
+
 	if (titleResults.length > 0 && titleResults[0]) {
 		return {threadId: titleResults[0].thread.id};
 	}

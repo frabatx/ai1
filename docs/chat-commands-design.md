@@ -10,64 +10,40 @@ Interactive command system for message operations with visual selection. Command
 
 ```typescript
 interface ChatState {
-	selectedMessageIndex: number | null; // 0-based index in messages array
-	isSelectionMode: boolean; // UI selection mode active
+	selectedMessageId?: string; // the message, not its position, which changes
+	isSelectionMode: boolean; // the keys work on the messages
 	// other existing properties...
 }
 ```
 
 ### State Flow
 
-1. **Selection**: `:select` → `isSelectionMode: true`, `selectedMessageIndex: lastMessage`
-2. **Navigation**: `j`/`k` keys update `selectedMessageIndex`
-3. **Confirmation**: `Enter` → `isSelectionMode: false` (preserves `selectedMessageIndex`)
-4. **Execution**: Commands check `selectedMessageIndex !== null`
-5. **Cleanup**: Commands clear `selectedMessageIndex` after execution
+1. **Selection**: `Tab` or `:select` → `isSelectionMode: true`, the last message on screen is selected
+2. **Navigation**: `↑`/`↓` or `j`/`k` change `selectedMessageId`
+3. **Action**: `r`, `a`, `d` and `Enter` work on the selected message; `:`, or `Enter` when there is nothing to open, goes back to the composer and keeps the selection for a command
+4. **Cleanup**: `Esc` and the commands clear `selectedMessageId`
 
 ## Available Commands
 
-| Command          | Description                           | Selection Required |
-| ---------------- | ------------------------------------- | ------------------ |
-| `:help`          | Show available commands               | No                 |
-| `:select`        | Enter message selection mode          | No                 |
-| `:react [emoji]` | React to selected message             | Yes                |
-| `:unsend`        | Delete selected message               | Yes                |
-| `:upload <path>` | Upload file to thread                 | No                 |
-| `:k`             | Scroll up by 75% of viewport height   | No                 |
-| `:j`             | Scroll down by 75% of viewport height | No                 |
-| `:K`             | Jump to top of message history        | No                 |
-| `:J`             | Jump to bottom of message history     | No                 |
+| Command            | Description                                          | Selection Required | In Requests |
+| ------------------ | ---------------------------------------------------- | ------------------ | ----------- |
+| `:select`          | Move to the messages                                 | No                 | Yes         |
+| `:reply <text>`    | Reply to the selected message                        | Yes                | No          |
+| `:react [emoji]`   | React to the selected message                        | Yes                | No          |
+| `:unsend`          | Delete the selected message                          | Yes                | No          |
+| `:upload <path>`   | Upload a file                                        | No                 | No          |
+| `:view [number]`   | Open a photo, video or reel, or play a voice message | No                 | Yes         |
+| `:download [path]` | Download the selected media                          | Yes                | Yes         |
+| `:accept`          | Accept a message request                             | No                 | Yes         |
+| `:settings`        | Change the settings                                  | No                 | Yes         |
+| `:k` / `:j`        | Scroll up or down by 75% of the viewport             | No                 | Yes         |
+| `:K` / `:J`        | Jump to the top or bottom                            | No                 | Yes         |
 
-## Selection Logic
+### Results
 
-### Scrolling Behavior
+A handler returns a text to show, nothing, or `{notDone: reason}`. In the last case the command goes back to the composer so that it can be corrected, and the reason is shown.
 
-The message scrolling system uses a `ScrollView` component that provides smooth, viewport-relative navigation:
-
-- **Incremental Scrolling** (`:j` / `:k`): Scrolls by 75% of the viewport height for comfortable navigation with content overlap
-- **Jump Navigation** (`:J` / `:K`): Instantly jumps to the bottom or top of loaded messages
-- **Infinite Scroll**: When scrolling to the top (`:K` or reaching the boundary), older messages are automatically loaded from the API
-- **Auto-scroll**: After sending a message, the view automatically scrolls to the bottom to show the sent message
-- **Mouse Support**: Planned for future implementation to enable scroll wheel navigation
-
-The scrolling commands interact with the `ScrollView` component via ref methods, providing programmatic control over the scroll position while maintaining smooth UX.
-
-### UI Behavior
-
-- **Selection Mode**: Input disabled, shows "Selection mode active - use j/k to navigate, Esc to exit"
-- **Visual Feedback**: Selected message highlighted with yellow border
-- **Navigation**: `j` (down), `k` (up), `Enter` (confirm), `Esc` (cancel)
-
-### Command Execution
-
-- Commands check `chatState.selectedMessageIndex !== null`
-- Target message: `chatState.messages[selectedMessageIndex]`
-- After execution: `selectedMessageIndex` cleared to `null`
-
-### Key Bindings
-
-- **Normal Mode**: `Esc` → back to threads, `Ctrl+C` → quit
-- **Selection Mode**: `j`/`k` → navigate, `Enter` → confirm, `Esc` → cancel
+Commands work in a request that is not accepted yet only with `isAllowedInRequests: true`. New commands that the other person would notice must leave it out.
 
 ## Autocomplete System
 
@@ -162,6 +138,7 @@ The `preprocessMessage` function takes the raw text in input box, checks if it c
   - The `#<path>` string will be removed from the message text.
   - If the message contains only image paths, no text message will be sent.
   - If the message contains text and image paths, the images will be uploaded, and the remaining text will be sent as a separate message.
+  - If an image can't be uploaded nothing else is sent, and the message goes back to the composer.
 - **Drag-and-drop**: If the whole message is a single absolute path to an existing file (as inserted by dropping a file onto the terminal, either with spaces escaped as `\ ` or wrapped in single or double quotes), it is rewritten to the `#"<path>"` form before the rules above apply. Paths inside other text are not affected.
 
 > NOTE: For those interested, this design follows directly from Gemini CLI's UX, but we modified where text files are added. For AI, it doesn't matter if you just replace `#<path>` with the file content inline. But for human users, we're more used to seeing the file content as an "appendix" and referencing the file content with the file path. This is an intentional UX choice.

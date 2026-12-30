@@ -1,0 +1,58 @@
+// The computer does not find the way to Instagram
+const OFFLINE_CODES = [
+	'ENOTFOUND',
+	'EAI_AGAIN',
+	'ENETUNREACH',
+	'ENETDOWN',
+	'EHOSTUNREACH',
+	'EHOSTDOWN',
+	'EADDRNOTAVAIL',
+];
+// The way was there, and stopped working
+const INTERRUPTED_CODES = [
+	'ECONNRESET',
+	'ECONNREFUSED',
+	'ECONNABORTED',
+	'ETIMEDOUT',
+	'ESOCKETTIMEDOUT',
+	'EPIPE',
+	'UND_ERR_CONNECT_TIMEOUT',
+	'UND_ERR_SOCKET',
+];
+
+const offlineMessage =
+	'No connection: this computer cannot find Instagram. Is the network or the VPN down?';
+export const interruptedMessage = 'The connection to Instagram was interrupted';
+
+/** Whether an error only repeats the one inside it: the others have a reason */
+const isWrapper = ({name, message}: Error): boolean =>
+	name === 'RequestError' || message === 'fetch failed';
+
+/** The code of a network problem, also inside the errors of the libraries */
+function getNetworkCode(error: unknown): string | undefined {
+	if (!(error instanceof Error)) return undefined;
+
+	const {code} = error as {code?: unknown};
+	const known = [...OFFLINE_CODES, ...INTERRUPTED_CODES];
+	return (
+		known.find(name => name === code) ??
+		(isWrapper(error) ? getNetworkCode(error.cause) : undefined)
+	);
+}
+
+/** Whether something failed because the network did, not because of Instagram. */
+export const isConnectionProblem = (error: unknown): boolean =>
+	getNetworkCode(error) !== undefined;
+
+/** Whether a request never left this computer. */
+export const isOffline = (error: unknown): boolean =>
+	OFFLINE_CODES.includes(getNetworkCode(error) ?? '');
+
+/** What went wrong, in words to show. */
+export function getErrorText(error: unknown): string {
+	if (isOffline(error)) return offlineMessage;
+	if (isConnectionProblem(error)) return interruptedMessage;
+	return error instanceof Error ? error.message : String(error);
+}
+
+export const notLoadedMessage = 'Not sent: this chat is not loaded yet.';

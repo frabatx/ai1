@@ -10,6 +10,8 @@ type StatusBarProperties = {
 	readonly currentThread?: Thread;
 	readonly realtimeStatus: RealtimeStatus;
 	readonly searchMode?: 'username' | 'title';
+	/** What arrived meanwhile, instead of where you are */
+	readonly news?: string;
 };
 
 export default function StatusBar({
@@ -19,6 +21,7 @@ export default function StatusBar({
 	currentThread,
 	realtimeStatus,
 	searchMode,
+	news,
 }: StatusBarProperties) {
 	const getRealtimeIndicator = () => {
 		switch (realtimeStatus) {
@@ -53,29 +56,42 @@ export default function StatusBar({
 	};
 
 	return (
-		<Box paddingX={1} justifyContent="space-between" width="100%">
-			<Box>
+		<Box
+			paddingX={1}
+			justifyContent="space-between"
+			width="100%"
+			height={1}
+			flexShrink={0}
+			columnGap={2}
+		>
+			<Box flexShrink={1} overflow="hidden">
 				<Text bold color="magenta">
 					📷 InstagramCLI
 				</Text>
 				{getRealtimeIndicator()}
 				{getSearchModeIndicator()}
 				{currentView === 'chat' && currentThread && (
-					<Text> / Chat with {currentThread.title}</Text>
+					<Text wrap="truncate">
+						{' '}
+						/ Chat with {currentThread.title}
+						{currentThread.isRequest && <Text color="yellow"> (request)</Text>}
+						{currentThread.muted && <Text dimColor> (muted)</Text>}
+					</Text>
 				)}
 			</Box>
 
-			<Box>
+			<Box flexShrink={0}>
 				{/* {loading && <Spinner label="Loading..." />} */}
 				{isLoading && <Text color="yellow">Loading...</Text>}
 				{error && <Text color="red">Error</Text>}
 				{!isLoading && !error && (
-					<Text color="green">
-						{currentView === 'threads'
-							? searchMode
-								? 'Search'
-								: 'Threads'
-							: 'Chat'}
+					<Text color="green" bold={news !== undefined}>
+						{news ??
+							(currentView === 'threads'
+								? searchMode
+									? 'Search'
+									: 'Threads'
+								: 'Chat')}
 					</Text>
 				)}
 			</Box>

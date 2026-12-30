@@ -1,0 +1,93 @@
+import {useEffect, useRef, useState} from 'react';
+import type {InstagramClient} from '../../client.js';
+import type {Message} from '../../types/instagram.js';
+import {isConnectionProblem} from '../../utils/error-text.js';
+import type {ReadState} from '../../utils/read-state.js';
+import {useRetry} from './use-retry.js';
+
+// Passing by a chat, or by the window, is not reading
+const READING_DELAY_MS = 500;
+
+type SeenMarkerOptions = {
+	readonly client: Pick<InstagramClient, 'runInBackground'>;
+	readonly threadId: string | undefined;
+	readonly messages: Message[];
+	readonly readState: ReadState;
+	/** Whether the latest message of the chat is in front of the user */
+	readonly isReading: boolean;
+	/** The state of the live connection: a change may mean that it is back */
+	readonly connection: string;
+	/** Called once the sender was told */
+	readonly onSeen: () => void;
+};
+
+/** Tells the sender that a chat was read, only once it really is. */
+export function useSeenMarker({
+	client,
+	threadId,
+	messages,
+	readState,
+	isReading,
+	connection,
+	onSeen,
+}: SeenMarkerOptions): void {
+	// The live connection is only used for messages that arrived through it
+	const markedThreadRef = useRef<string | undefined>(undefined);
+	const [failedId, setFailedId] = useState<string | undefined>(undefined);
+	const [sentCount, setSentCount] = useState(0);
+	const receipt =
+		isReading && threadId
+			? readState.getReceipt(threadId, messages)
+			: undefined;
+
+	const mark = async () => {
+		if (!threadId || !receipt) return;
+
+		const isLive = markedThreadRef.current === threadId;
+		await readState.mark(threadId, receipt, isLive);
+		markedThreadRef.current = threadId;
+		// Something older can have come late: then the same item is marked again
+		setSentCount(count => count + 1);
+		onSeen();
+	};
+
+	const markRef = useRef(mark);
+	markRef.current = mark;
+	const itemId = receipt?.item.id;
+
+	useEffect(() => {
+		markedThreadRef.current = undefined;
+	}, [threadId]);
+
+	useEffect(() => {
+		if (!threadId || !itemId) return;
+
+		let isCurrent = true;
+		const timer = setTimeout(async () => {
+			try {
+				await markRef.current();
+			} catch (error) {
+				// Logged by the client. The chat stays unread: the next message, or
+				// coming back to it, tries again
+				if (isCurrent && isConnectionProblem(error)) setFailedId(itemId);
+			}
+		}, READING_DELAY_MS);
+
+		return () => {
+			isCurrent = false;
+			clearTimeout(timer);
+		};
+	}, [threadId, itemId, sentCount]);
+
+	useRetry(
+		itemId !== undefined && failedId === itemId,
+		async () => client.runInBackground(async () => markRef.current()),
+		{
+			startAgain: connection,
+			scope: itemId,
+			onGiveUp() {
+				setFailedId(undefined);
+			},
+		},
+	);
+}

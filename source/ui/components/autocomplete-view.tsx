@@ -4,6 +4,7 @@ import {Box, Text} from 'ink';
 type AutocompleteViewProps = {
 	readonly suggestions: readonly string[];
 	readonly selectedIndex: number;
+	readonly isCompact?: boolean;
 };
 
 const MAX_SUGGESTIONS = 3;
@@ -11,6 +12,7 @@ const MAX_SUGGESTIONS = 3;
 export function AutocompleteView({
 	suggestions,
 	selectedIndex,
+	isCompact = false,
 }: AutocompleteViewProps) {
 	if (suggestions.length === 0) {
 		return null;
@@ -33,18 +35,19 @@ export function AutocompleteView({
 	}
 
 	return (
-		<Box flexDirection="column" marginTop={1}>
+		<Box flexDirection="column" marginTop={isCompact ? 0 : 1}>
 			{visibleSuggestions.map((suggestion, index) => {
 				const actualIndex = startIndex + index;
 				const isSelected = actualIndex === selectedIndex;
 				return (
 					<Text
 						key={suggestion}
+						wrap="truncate"
 						color={isSelected ? 'magenta' : 'gray'}
 						bold={isSelected}
 						dimColor={!isSelected}
 					>
-						{isSelected ? '❯ ' : '  '}
+						{isSelected ? (isCompact ? '> ' : '❯ ') : '  '}
 						{suggestion}
 					</Text>
 				);

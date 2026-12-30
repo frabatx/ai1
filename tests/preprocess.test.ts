@@ -7,7 +7,11 @@ import path from 'node:path';
 import test from 'ava';
 import type {InstagramClient} from '../source/client.js';
 import {normalizeDroppedPath} from '../source/utils/path-utils.js';
-import {preprocessMessage} from '../source/utils/preprocess.js';
+import {
+	hasPhotoPath,
+	onePhotoMessage,
+	preprocessMessage,
+} from '../source/utils/preprocess.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -150,6 +154,22 @@ test('backslashes inside quotes are taken literally', async t => {
 
 // ── preprocessMessage ────────────────────────────────────────────────────────
 
+test('a text that goes with its own photo sends no other', async t => {
+	const {client, photos} = makeClient();
+	const text = `look #"${path.join(directory, 'photo one.png')}"`;
+	await t.throwsAsync(
+		preprocessMessage(text, {client, threadId: 'thread', hasPhoto: true}),
+		{message: onePhotoMessage},
+	);
+	t.deepEqual(photos, []);
+
+	// Also when the name of the file has an emoji in it
+	const file = path.join(directory, '❤️.png');
+	await fs.writeFile(file, pngBytes);
+	t.true(await hasPhotoPath(`#${path.join(directory, ':heart:.png')}`));
+	t.false(await hasPhotoPath(`#${path.join(directory, 'notes.txt')} hi`));
+});
+
 test('dropped image path is uploaded and removed from the message', async t => {
 	const {client, photos} = makeClient();
 	const result = await preprocessMessage(dropped('photo one.png'), {
@@ -210,4 +230,33 @@ test('path inside normal text is not embedded', async t => {
 	});
 	t.deepEqual(photos, []);
 	t.is(result, text);
+});
+
+test('a photo that cannot be uploaded does not become a message', async t => {
+	const client = {
+		async sendPhoto() {
+			throw new Error('No connection');
+		},
+	} as unknown as InstagramClient;
+	await t.throwsAsync(
+		preprocessMessage(`look #"${directory}/photo one.png"`, {
+			client,
+			threadId: 't',
+		}),
+		{message: 'No connection'},
+	);
+});
+
+test('what is left to send is known after each photo', async t => {
+	const left: string[] = [];
+	const {client} = makeClient();
+	const photo = `#"${directory}/photo one.png"`;
+	await preprocessMessage(`${photo} and ${photo} done`, {
+		client,
+		threadId: 't',
+		onPhotoSent(rest) {
+			left.push(rest);
+		},
+	});
+	t.deepEqual(left, [`and ${photo} done`, 'and  done']);
 });

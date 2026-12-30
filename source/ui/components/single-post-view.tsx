@@ -127,7 +127,7 @@ export default function SinglePostView({post, protocol, onClose}: Properties) {
 					>
 						<Box flexDirection="row" marginBottom={1}>
 							<Text color="green">👤 {post.user.username}</Text>
-							{post.taken_at && (
+							{post.taken_at > 0 && (
 								<Text color="gray">
 									{' ('}
 									{new Date(post.taken_at * 1000).toLocaleString()})

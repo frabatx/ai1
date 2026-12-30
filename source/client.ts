@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {join, extname} from 'node:path';
 import fs from 'node:fs';
 import {EventEmitter} from 'node:events';
@@ -16,17 +17,12 @@ import {
 	type DirectThreadRepositoryBroadcastResponsePayload,
 } from 'instagram-private-api';
 import Fuse from 'fuse.js';
-import {
-	withRealtime,
-	GraphQLSubscriptions,
-	SkywalkerSubscriptions,
-	type RealtimeClient,
-	IgApiClientExt,
-} from 'instagram_mqtt';
+import {type RealtimeClient, IgApiClientExt} from 'instagram_mqtt';
 import {SessionManager} from './session.js';
 import {ConfigManager} from './config.js';
 import type {
 	Thread,
+	InboxFolder,
 	Message,
 	User,
 	Story,
@@ -35,12 +31,47 @@ import type {
 	Post,
 } from './types/instagram.js';
 import {
+	getSeenByOthersAt,
+	isHiddenItem,
 	parseMessageItem,
 	parseReactionEvent,
 	parseSeenEvent,
 	getBestMediaUrl,
 } from './utils/message-parser.js';
+import {
+	normalizeMediaShareToPost,
+	type RawMediaSharePayload,
+} from './utils/rich-media-parser.js';
+import {getErrorText, isConnectionProblem} from './utils/error-text.js';
+import {withOpenCount} from './utils/view-once.js';
+import {InboxPager} from './utils/inbox-pager.js';
+import {SETTLE_MS} from './utils/read-state.js';
+import {
+	DEFAULT_BACKGROUND_LIMIT,
+	RequestGuard,
+	type RequestUsage,
+} from './utils/request-guard.js';
+import {LiveConnection} from './utils/live-connection.js';
+import {
+	keepTrustedUrl,
+	sanitizeDeep,
+	sanitizeText,
+	trustPost,
+} from './utils/safe-content.js';
+import {
+	explainUntrustedServer,
+	secureRequestOptions,
+} from './utils/secure-connections.js';
+import {preparePhoto, type Photo, type PhotoView} from './utils/photo.js';
+import {
+	explainLostAnswer,
+	isUncertain,
+	sendUploadedPhoto,
+	uploadPhoto,
+} from './utils/photo-sender.js';
 import {createContextualLogger} from './utils/logger.js';
+import {describeShape} from './utils/shape.js';
+import type {MessagePage} from './utils/thread-utils.js';
 import {
 	CaaLogin,
 	type CaaLoginOutcome,
@@ -160,6 +191,18 @@ export class InstagramClient extends EventEmitter {
 	private readonly ig: IgApiClientExt;
 	private realtime: RealtimeClient | undefined;
 	private realtimeStatus: RealtimeStatus = 'disconnected';
+	private liveConnection: LiveConnection | undefined;
+	private isRealtimeLost = false;
+	private isShutDown = false;
+	private readonly requestGuard: RequestGuard;
+	private problem: string | undefined;
+	// Chats whose sender must not notice anything until the user accepts
+	private readonly requestThreadIds = new Set<string>();
+	private readonly acceptedAt = new Map<string, number>();
+	/** The numbers of the photos that may have arrived, by chat and content */
+	private readonly unconfirmedPhotos = new Map<string, string>();
+	/** How many times each view-once photo or video was opened from here */
+	private readonly openCounts = new Map<string, number>();
 
 	private sessionManager: SessionManager | undefined = undefined;
 	private readonly configManager: ConfigManager;
@@ -172,9 +215,7 @@ export class InstagramClient extends EventEmitter {
 	private hasInitializedReelsTray = false;
 
 	// Inbox feed instance for pagination
-	private inboxFeed:
-		| ReturnType<IgApiClientExt['feed']['directInbox']>
-		| undefined = undefined;
+	private readonly inboxPagers = new Map<InboxFolder | 'all', InboxPager>();
 
 	// Threads cache for search functionality
 	private threadsCache: Thread[] = [];
@@ -196,6 +237,34 @@ export class InstagramClient extends EventEmitter {
 		super();
 		this.ig = new IgApiClientExt();
 		this.configManager = ConfigManager.getInstance();
+
+		this.requestGuard = new RequestGuard({
+			getBackgroundLimit: () =>
+				this.configManager.get(
+					'advanced.backgroundLimit',
+					DEFAULT_BACKGROUND_LIMIT,
+				),
+			onPause: pause => {
+				void this.sessionManager?.saveRequestPause(pause);
+			},
+			onLoginRequired: () => {
+				this.stopRealtime();
+				this.reportProblem(
+					'Instagram asks you to log in again: quit and run "instagram-cli auth login"',
+				);
+			},
+		});
+		const {request} = this.ig;
+		const send = request.send.bind(request);
+		request.send = (async (
+			options: Parameters<typeof send>[0],
+			onlyCheckHttpStatus?: boolean,
+		) =>
+			this.requestGuard.run(async () =>
+				explainUntrustedServer(async () =>
+					send({...options, ...secureRequestOptions}, onlyCheckHttpStatus),
+				),
+			)) as typeof request.send;
 
 		if (username) {
 			this.username = username;
@@ -340,6 +409,8 @@ export class InstagramClient extends EventEmitter {
 			});
 
 			await this.ig.state.deserialize(sessionData);
+			const pause = await this.sessionManager.loadRequestPause();
+			if (pause) this.requestGuard.restore(pause);
 
 			await this.postLoginSetup(this.username, {
 				initializeRealtime: sessionOptions.initializeRealtime,
@@ -353,7 +424,7 @@ export class InstagramClient extends EventEmitter {
 			this.logger.error('Failed to login with session', error);
 			return {
 				success: false,
-				error: error instanceof Error ? error.message : 'Unknown session error',
+				error: getErrorText(error),
 			};
 		}
 	}
@@ -386,9 +457,47 @@ export class InstagramClient extends EventEmitter {
 	 * For example when the app quits by Ctrl+C, it is not disconnected but it's ok.
 	 */
 	public async shutdown(): Promise<void> {
-		if (this.realtime) {
-			await this.realtime.disconnect();
+		this.isShutDown = true;
+		await this.liveConnection?.close();
+	}
+
+	/**
+	 * Whether the live connection could not be opened because the network was
+	 * down: it does not try again on its own.
+	 */
+	public hasLostRealtime(): boolean {
+		return this.isRealtimeLost;
+	}
+
+	/**
+	 * Opens the live connection again after it was refused, or if it could not
+	 * be opened at the start. Does nothing while the client is trying on its own.
+	 */
+	public async retryRealtime(): Promise<void> {
+		if (this.isShutDown || this.realtimeStatus !== 'error') return;
+
+		this.stopRealtime();
+		try {
+			await this.initializeRealtime();
+			this.problem = undefined;
+		} catch (error) {
+			this.isRealtimeLost = isConnectionProblem(error);
+			this.setRealtimeStatus('error');
+			throw error;
 		}
+	}
+
+	/**
+	 * Runs something the user did not ask for, such as a periodic check: its
+	 * requests stay under the limit for automatic ones.
+	 */
+	public async runInBackground<T>(work: () => Promise<T>): Promise<T> {
+		return this.requestGuard.runInBackground(work);
+	}
+
+	/** Something the user should know, that happened before anyone listened */
+	public getProblem(): string | undefined {
+		return this.problem;
 	}
 
 	public async switchUser(username: string): Promise<void> {
@@ -418,6 +527,10 @@ export class InstagramClient extends EventEmitter {
 		return this.username;
 	}
 
+	public getRequestUsage(): RequestUsage {
+		return this.requestGuard.getUsage();
+	}
+
 	public getRealtimeStatus(): RealtimeStatus {
 		return this.realtimeStatus;
 	}
@@ -429,7 +542,7 @@ export class InstagramClient extends EventEmitter {
 				pk: user.pk.toString(),
 				username: user.username,
 				fullName: user.full_name,
-				profilePicUrl: user.profile_pic_url,
+				profilePicUrl: keepTrustedUrl(user.profile_pic_url),
 				isVerified: user.is_verified,
 			};
 		} catch (error) {
@@ -449,7 +562,7 @@ export class InstagramClient extends EventEmitter {
 			pk: user.pk.toString(),
 			username: info.username,
 			fullName: info.full_name,
-			profilePicUrl: info.profile_pic_url,
+			profilePicUrl: keepTrustedUrl(info.profile_pic_url),
 			isVerified: info.is_verified,
 			isPrivate: info.is_private,
 			biography: info.biography,
@@ -474,18 +587,25 @@ export class InstagramClient extends EventEmitter {
 
 	public async getThreads(
 		loadMore = false,
+		folder?: InboxFolder,
 	): Promise<{threads: Thread[]; hasMore: boolean}> {
+		const askedAt = Date.now();
 		try {
-			// Create a new feed for fresh load, or reuse existing for pagination
-			if (!loadMore || !this.inboxFeed) {
-				this.inboxFeed = this.ig.feed.directInbox();
-				this.userCache.clear();
-				// Invalidate threads cache on fresh load
-				this.threadsCache = [];
-				this.threadsCacheTimestamp = undefined;
+			const pagerKey = folder ?? 'all';
+			// Create a new pager for fresh load, or reuse existing for pagination
+			let pager = this.inboxPagers.get(pagerKey);
+			if (!loadMore || !pager) {
+				pager = new InboxPager(this.ig, folder);
+				this.inboxPagers.set(pagerKey, pager);
+				if (!folder) {
+					this.userCache.clear();
+					// Invalidate threads cache on fresh load
+					this.threadsCache = [];
+					this.threadsCacheTimestamp = undefined;
+				}
 			}
 
-			const inbox = await this.inboxFeed.items();
+			const inbox = await pager.next();
 
 			for (const thread of inbox) {
 				if (thread.users) {
@@ -498,19 +618,15 @@ export class InstagramClient extends EventEmitter {
 				}
 			}
 
-			const threads = inbox.map(thread => ({
-				id: thread.thread_id,
-				title: this.getThreadTitle(thread),
-				users: this.getThreadUsers(thread),
-				lastMessage: this.getLastMessage(thread),
-				lastActivity: new Date(Number(thread.last_activity_at) / 1000),
-				// This field is not documented but appears to indicate unread status
-				unread: (thread as any).read_state === 1,
-				muted: Boolean(thread.muted),
-			}));
+			const threads = inbox.map(thread =>
+				this.toThread(thread, folder === 'requests'),
+			);
+			for (const thread of threads) this.noteRequest(thread, askedAt);
 
-			// Update threads cache
-			if (loadMore) {
+			// Update threads cache, which search uses and covers every folder
+			if (folder) {
+				this.logger.debug(`Loaded ${threads.length} ${folder} threads`);
+			} else if (loadMore) {
 				// Pagination: append to cache
 				this.threadsCache.push(...threads);
 				this.logger.debug(
@@ -527,7 +643,7 @@ export class InstagramClient extends EventEmitter {
 
 			return {
 				threads,
-				hasMore: this.inboxFeed.isMoreAvailable(),
+				hasMore: pager.hasMore,
 			};
 		} catch (error) {
 			this.logger.error('Failed to fetch threads', error);
@@ -560,13 +676,13 @@ export class InstagramClient extends EventEmitter {
 
 				const thread: Thread = {
 					id: `PENDING_${user.pk}`, // Virtual ID
-					title: `${user.username}${fullName}`,
+					title: sanitizeText(`${user.username}${fullName}`),
 					users: [
 						{
 							pk: user.pk.toString(),
 							username: user.username,
-							fullName: user.full_name,
-							profilePicUrl: user.profile_pic_url,
+							fullName: sanitizeText(user.full_name),
+							profilePicUrl: keepTrustedUrl(user.profile_pic_url),
 							isVerified: user.is_verified,
 						},
 					],
@@ -609,13 +725,13 @@ export class InstagramClient extends EventEmitter {
 
 				const thread: Thread = {
 					id: `PENDING_${user.pk}`, // Virtual ID
-					title: `${user.username}${fullName}`,
+					title: sanitizeText(`${user.username}${fullName}`),
 					users: [
 						{
 							pk: user.pk.toString(),
 							username: user.username,
-							fullName: user.full_name,
-							profilePicUrl: user.profile_pic_url,
+							fullName: sanitizeText(user.full_name),
+							profilePicUrl: keepTrustedUrl(user.profile_pic_url),
 							isVerified: user.is_verified,
 						},
 					],
@@ -659,6 +775,7 @@ export class InstagramClient extends EventEmitter {
 	 * @returns The real Thread object
 	 */
 	public async ensureThread(userPk: string | number): Promise<Thread> {
+		const askedAt = Date.now();
 		try {
 			// Ensure we pass an array of numbers or an array of strings, not mixed
 			const response = await this.ig.directThread.getByParticipants(
@@ -670,21 +787,13 @@ export class InstagramClient extends EventEmitter {
 				throw new Error('Thread not found');
 			}
 
-			return {
-				id: thread.thread_id,
-				title: this.getThreadTitle(
-					thread as unknown as DirectInboxFeedResponseThreadsItem,
-				),
-				users: this.getThreadUsers(
-					thread as unknown as DirectInboxFeedResponseThreadsItem,
-				),
-				lastMessage: this.getLastMessage(
-					thread as unknown as DirectInboxFeedResponseThreadsItem,
-				),
-				lastActivity: new Date(Number(thread.last_activity_at) / 1000),
-				unread: (thread as any).read_state === 1,
-				muted: Boolean((thread as any).muted),
-			};
+			const found = this.toThread(
+				thread as unknown as DirectInboxFeedResponseThreadsItem,
+				// Searching for someone must not hide that they are only asking
+				thread.pending,
+			);
+			this.noteRequest(found, askedAt);
+			return found;
 		} catch (error) {
 			this.logger.error('Failed to ensure thread', error);
 			throw error;
@@ -746,26 +855,27 @@ export class InstagramClient extends EventEmitter {
 	public async getMessages(
 		threadId: string,
 		cursor?: string,
-	): Promise<{messages: Message[]; cursor: string | undefined}> {
+	): Promise<MessagePage> {
 		try {
 			const thread = this.ig.feed.directThread({
 				thread_id: threadId,
 				oldest_cursor: cursor ?? '',
 			});
 			const items = await thread.items();
+			const parse = (item: (typeof items)[number], isPreview = false) =>
+				this.parseItem(item, threadId, isPreview);
 			const messages = items
-				.map(item =>
-					// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-					parseMessageItem(item as any, threadId, {
-						userCache: this.userCache,
-						currentUserId: this.ig.state.cookieUserId,
-					}),
-				)
+				.map(item => parse(item))
 				.filter((message): message is Message => message !== undefined);
+			const activity = items
+				.filter(item => isHiddenItem(item))
+				.map(item => parse(item, true))
+				.find(item => item && !item.isOutgoing);
 
 			return {
 				messages: messages.reverse(),
 				cursor: thread.cursor,
+				activity,
 			};
 		} catch (error) {
 			this.logger.error('Failed to fetch messages', error);
@@ -777,6 +887,7 @@ export class InstagramClient extends EventEmitter {
 		threadId: string,
 		itemId: string,
 	): Promise<void> {
+		this.assertAccepted(threadId);
 		try {
 			await this.ig.entity.directThread(threadId).markItemSeen(itemId);
 		} catch (error) {
@@ -785,17 +896,102 @@ export class InstagramClient extends EventEmitter {
 		}
 	}
 
-	public async markItemAsSeen(threadId: string, itemId: string): Promise<void> {
-		if (this.realtimeStatus === 'connected' && this.realtime?.direct) {
-			try {
-				await this.realtime.direct.markAsSeen({threadId, itemId});
-			} catch {
-				this.logger.warn('MQTT mark as seen failed, falling back to API.');
-			}
+	/** Puts a chat back among those to read. The others are not told. */
+	public async markThreadAsUnread(threadId: string): Promise<void> {
+		this.assertAccepted(threadId);
+		try {
+			await this.ig.request.send({
+				url: `/api/v1/direct_v2/threads/${threadId}/mark_unread/`,
+				method: 'POST',
+				form: {
+					_csrftoken: this.ig.state.cookieCsrfToken,
+					_uuid: this.ig.state.uuid,
+				},
+			});
+		} catch (error) {
+			this.logger.error('Failed to mark a chat as unread', error);
+			throw error;
 		}
 	}
 
+	/** Accepts a message request, moving the chat to the main inbox. */
+	public async acceptRequest(threadId: string): Promise<void> {
+		await this.ig.request.send({
+			url: `/api/v1/direct_v2/threads/${threadId}/approve/`,
+			method: 'POST',
+			form: {
+				_csrftoken: this.ig.state.cookieCsrfToken,
+				_uuid: this.ig.state.uuid,
+			},
+		});
+		this.requestThreadIds.delete(threadId);
+		this.acceptedAt.set(threadId, Date.now());
+	}
+
+	/**
+	 * Tells Instagram, and so the sender, that a view-once photo or video was
+	 * opened.
+	 */
+	public async markViewOnceAsOpened(
+		threadId: string,
+		itemId: string,
+		isReplay = false,
+	): Promise<void> {
+		this.assertAccepted(threadId);
+		// Nobody would see it
+		if (this.isShutDown) throw new Error('The app is closing');
+		const action = isReplay ? 'item_replayed' : 'item_seen';
+		await this.ig.request.send({
+			url: `/api/v1/direct_v2/visual_threads/${threadId}/${action}/`,
+			method: 'POST',
+			form: this.ig.request.sign({
+				_csrftoken: this.ig.state.cookieCsrfToken,
+				_uuid: this.ig.state.uuid,
+				_uid: this.ig.state.cookieUserId,
+				// Ids don't fit in a JavaScript number, so no JSON.stringify
+				item_ids: `[${itemId}]`,
+				...(isReplay ? {} : {target_item_type: 'raven_media'}),
+			}),
+		});
+		this.openCounts.set(itemId, isReplay ? 2 : 1);
+	}
+
+	/** Fetches a post, reel or story shared with only a preview. */
+	public async getPost(mediaId: string): Promise<Post | undefined> {
+		const {items} = await this.ig.media.info(mediaId);
+		const post = normalizeMediaShareToPost(
+			items[0] as unknown as RawMediaSharePayload,
+		);
+		return post && trustPost(sanitizeDeep(post));
+	}
+
+	/** A message of the latest page as Instagram has it now, if it is there. */
+	public async getMessage(
+		threadId: string,
+		itemId: string,
+	): Promise<Message | undefined> {
+		const {messages} = await this.getMessages(threadId);
+		return messages.find(({id}) => id === itemId);
+	}
+
+	public async markItemAsSeen(threadId: string, itemId: string): Promise<void> {
+		this.assertAccepted(threadId);
+		this.requestGuard.assertNotPaused();
+		if (this.realtimeStatus === 'connected' && this.realtime?.direct) {
+			try {
+				await this.realtime.direct.markAsSeen({threadId, itemId});
+				return;
+			} catch {
+				if (this.isShutDown) return;
+				this.logger.warn('MQTT mark as seen failed, falling back to API.');
+			}
+		}
+
+		await this.markThreadAsSeen(threadId, itemId);
+	}
+
 	public async sendMessage(threadId: string, text: string): Promise<string> {
+		this.assertAccepted(threadId);
 		// if (this.realtimeStatus === 'connected' && this.realtime?.direct) {
 		// 	try {
 		// 		await this.realtime.direct.sendText({threadId, text});
@@ -822,6 +1018,7 @@ export class InstagramClient extends EventEmitter {
 		text: string,
 		replyToMessage: Message,
 	): Promise<string> {
+		this.assertAccepted(threadId);
 		try {
 			const result = await this.ig.entity
 				.directThread(threadId)
@@ -842,6 +1039,7 @@ export class InstagramClient extends EventEmitter {
 		itemId: string,
 		emoji: string,
 	): Promise<void> {
+		this.assertAccepted(threadId);
 		if (this.realtimeStatus === 'connected' && this.realtime) {
 			try {
 				await this.realtime.direct?.sendReaction({
@@ -859,15 +1057,39 @@ export class InstagramClient extends EventEmitter {
 		}
 	}
 
-	public async sendPhoto(threadId: string, filePath: string): Promise<string> {
+	/** @param photo - What to send, or the path of a file with it */
+	public async sendPhoto(
+		threadId: string,
+		photo: string | Photo,
+		view: PhotoView = 'keep',
+	): Promise<string> {
+		this.assertAccepted(threadId);
 		try {
-			const fileBuffer = await fs.promises.readFile(filePath);
-			const result = await this.ig.entity
-				.directThread(threadId)
-				.broadcastPhoto({
-					file: fileBuffer,
-				});
-			return extractItemId(result);
+			const prepared =
+				typeof photo === 'string'
+					? await preparePhoto(await fs.promises.readFile(photo))
+					: photo;
+			const content = createHash('sha256').update(prepared.data).digest('hex');
+			const key = `${threadId}:${view}:${content}`;
+			// The same number tells Instagram that it is not another photo
+			const sendingId = this.unconfirmedPhotos.get(key) ?? prepared.sendingId;
+			const ready = {...prepared, sendingId};
+			const attachmentId = await this.requestGuard.run(async () =>
+				explainUntrustedServer(async () => uploadPhoto(this.ig, ready, view)),
+			);
+			const itemId = await sendUploadedPhoto(
+				this.ig,
+				threadId,
+				attachmentId,
+				ready,
+				view,
+			).catch((error: unknown) => {
+				const problem = explainLostAnswer(error);
+				if (isUncertain(problem)) this.unconfirmedPhotos.set(key, sendingId);
+				throw problem;
+			});
+			this.unconfirmedPhotos.delete(key);
+			return itemId;
 		} catch (error) {
 			this.logger.error('Failed to send photo', error);
 			throw error;
@@ -875,6 +1097,7 @@ export class InstagramClient extends EventEmitter {
 	}
 
 	public async sendVideo(threadId: string, filePath: string): Promise<string> {
+		this.assertAccepted(threadId);
 		try {
 			const fileBuffer = await fs.promises.readFile(filePath);
 			const result = await this.ig.entity
@@ -1080,61 +1303,102 @@ export class InstagramClient extends EventEmitter {
 		}
 	}
 
-	private setRealtimeStatus(status: RealtimeStatus) {
+	/** An answer can still have among the requests one that was accepted. */
+	private noteRequest({id, isRequest}: Thread, askedAt: number): void {
+		if (!isRequest) {
+			this.requestThreadIds.delete(id);
+		} else if (askedAt > (this.acceptedAt.get(id) ?? 0) + SETTLE_MS) {
+			this.requestThreadIds.add(id);
+		}
+	}
+
+	/** Whatever the interface does, a request gets no sign of life. */
+	private assertAccepted(threadId: string): void {
+		if (this.requestThreadIds.has(threadId)) {
+			throw new Error('Accept the request first with :accept');
+		}
+	}
+
+	private reportProblem(message: string): void {
+		this.problem = message;
+		// Without a listener, an "error" event is thrown
+		if (this.listenerCount('error') > 0) {
+			this.emit('error', new Error(message));
+		}
+	}
+
+	private stopRealtime(): void {
+		void this.liveConnection?.close();
+		this.setRealtimeStatus('error');
+	}
+
+	/** @param reason why it dropped */
+	private setRealtimeStatus(status: RealtimeStatus, reason?: string) {
 		this.realtimeStatus = status;
-		this.emit('realtimeStatus', status);
+		this.emit('realtimeStatus', status, reason);
 	}
 
 	private async initializeRealtime(): Promise<void> {
 		this.setRealtimeStatus('connecting');
-		this.realtime = withRealtime(this.ig).realtime;
-
-		this.realtime.on('error', error => {
-			this.logger.error('Realtime Error', error);
-			this.setRealtimeStatus('error');
-			this.emit('error', error);
+		const connection = new LiveConnection(this.ig, (status, problem) => {
+			// It may be an old connection, closed to open another
+			if (this.liveConnection !== connection) return;
+			this.setRealtimeStatus(status, problem?.reason);
+			// In the other cases it tries again on its own
+			if (problem && (problem.isBlocked || status === 'error')) {
+				this.reportProblem(problem.reason);
+			}
 		});
+		this.liveConnection = connection;
+		this.realtime = connection.realtime;
 
-		this.realtime.on('close', () => {
-			this.setRealtimeStatus('disconnected');
-		});
+		const inbox = await this.ig.feed.directInbox().request();
+		// From here on it tries again on its own
+		this.isRealtimeLost = false;
+		if (this.isShutDown) return;
 
 		this.realtime.on('message', (wrapper: any) => {
-			this.logger.debug(`Received MQTT "message": ${JSON.stringify(wrapper)}`);
-			// Handle reaction events
-			if (
-				wrapper.delta_type === 'deltaCreateReaction' &&
-				wrapper.message?.action_type !== 'action_log'
-			) {
-				// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-				const reactionData = parseReactionEvent(wrapper.message);
-				if (reactionData) {
-					this.emit('reaction', reactionData);
-				} else {
-					this.logger.warn(
-						`Failed to parse realtime reaction event: ${JSON.stringify(wrapper)}`,
-					);
-				}
-			} else if (wrapper.delta_type === 'deltaNewMessage') {
-				// Handle regular message events
-				// ThreadId must exist otherwise it's not possible to identify where this event belongs
+			this.handleLiveEvent(wrapper);
+		});
 
-				const threadId =
-					wrapper?.message?.thread_id ?? wrapper?.message?.thread_v2_id;
-				if (!threadId) return;
+		const isOpen = await connection.open({
+			seq_id: inbox.seq_id,
+			snapshot_at_ms: inbox.snapshot_at_ms,
+		});
+		if (!isOpen && this.realtimeStatus === 'connecting') {
+			this.setRealtimeStatus('disconnected');
+		}
+	}
 
-				// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-				const parsedMessage = parseMessageItem(wrapper.message, threadId, {
-					userCache: this.userCache,
-					currentUserId: this.ig.state.cookieUserId,
-				});
-				if (parsedMessage) {
-					this.emit('message', parsedMessage);
+	/** Tells the interface what the live connection brings */
+	private handleLiveEvent(wrapper: any): void {
+		const {delta_type: type, message} = wrapper;
+		// Only the type: the rest is what people write to each other
+		this.logger.debug(`Received MQTT "message": ${type}`);
+		const isActivity = isHiddenItem(message);
+		switch (type) {
+			case 'deltaCreateReaction': {
+				if (isActivity) this.receiveItem(message, isActivity);
+				else if (message?.action_type !== 'action_log') {
+					this.receiveReaction(message);
 				}
-			} else if (wrapper.delta_type === 'deltaReadReceipt') {
-				// Handle read receipt events
+
+				break;
+			}
+
+			case 'deltaNewMessage': {
+				this.receiveItem(message, isActivity);
+				break;
+			}
+
+			case 'deltaNewRavenMessage': {
+				this.receiveViewOnce(message);
+				break;
+			}
+
+			case 'deltaReadReceipt': {
 				// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-				const seenData = parseSeenEvent(wrapper.message);
+				const seenData = parseSeenEvent(message);
 				const currentUserId = this.ig.state.cookieUserId;
 				if (
 					seenData?.threadId &&
@@ -1143,29 +1407,100 @@ export class InstagramClient extends EventEmitter {
 				) {
 					this.emit('threadSeen', seenData);
 				}
+
+				break;
 			}
-		});
 
-		await this.realtime.connect({
-			graphQlSubs: [
-				GraphQLSubscriptions.getAppPresenceSubscription(),
-				GraphQLSubscriptions.getZeroProvisionSubscription(
-					this.ig.state.phoneId,
-				),
-				GraphQLSubscriptions.getDirectStatusSubscription(),
-				GraphQLSubscriptions.getDirectTypingSubscription(
-					this.ig.state.cookieUserId,
-				),
-				GraphQLSubscriptions.getAsyncAdSubscription(this.ig.state.cookieUserId),
-			],
-			skywalkerSubs: [
-				SkywalkerSubscriptions.directSub(this.ig.state.cookieUserId),
-				SkywalkerSubscriptions.liveSub(this.ig.state.cookieUserId),
-			],
-			irisData: await this.ig.feed.directInbox().request(),
-		});
+			case 'deltaMarkRead':
+			case 'deltaRavenAction': {
+				// Not used yet: a chat read, or view-once media opened, on another device
+				this.logger.debug(`${type}: ${describeShape(message)}`);
+				break;
+			}
 
-		this.setRealtimeStatus('connected');
+			default: {
+				break;
+			}
+		}
+	}
+
+	private receiveReaction(event: any): void {
+		// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+		const reactionData = parseReactionEvent(event);
+		if (reactionData) {
+			this.emit('reaction', sanitizeDeep(reactionData));
+		} else {
+			this.logger.warn(
+				`Failed to parse a realtime reaction event: ${describeShape(event)}`,
+			);
+		}
+	}
+
+	private receiveItem(item: any, isActivity = false): void {
+		// ThreadId must exist otherwise it's not possible to identify where this event belongs
+		const threadId = item?.thread_id ?? item?.thread_v2_id;
+		if (!threadId) return;
+
+		const parsedMessage = this.parseItem(item, String(threadId), isActivity);
+		if (parsedMessage && !isActivity) {
+			this.emit('message', parsedMessage);
+			// A like leaves the chat to read without a message to show
+		} else if (parsedMessage && !parsedMessage.isOutgoing) {
+			this.emit('activity', parsedMessage);
+		}
+	}
+
+	/** View-once photos and videos have an event of their own. */
+	private receiveViewOnce(event: any): void {
+		const visual = event?.visual_media;
+		const shapes = [event, visual, visual?.media].map(part =>
+			describeShape(part),
+		);
+		this.logger.debug(`deltaNewRavenMessage: ${shapes.join('; ')}`);
+
+		const threadId = event?.thread_id ?? event?.thread_v2_id;
+		if (!threadId) return;
+
+		const isReadable =
+			event.item_id && event.user_id && event.timestamp && visual;
+		const item = {...event, item_type: 'raven_media'};
+		const message = isReadable
+			? this.parseItem(item, String(threadId))
+			: undefined;
+		const isShown =
+			message?.itemType === 'media' || message?.itemType === 'view_once';
+		if (isShown) this.emit('message', message);
+
+		// Those sent from here are never opened: what they are is enough
+		const isComplete =
+			isShown &&
+			(message.media !== undefined ||
+				(message.itemType === 'view_once' && message.isOver === true) ||
+				(message.isOutgoing && Boolean(visual.media?.media_type)));
+		// The chat has what the event does not say
+		if (!isComplete) this.emit('incomplete', String(threadId));
+	}
+
+	private parseItem(
+		item: any,
+		threadId: string,
+		isPreview = false,
+	): Message | undefined {
+		const message = parseMessageItem(
+			// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+			item,
+			threadId,
+			{
+				userCache: this.userCache,
+				currentUserId: this.ig.state.cookieUserId,
+			},
+			{isPreview},
+		);
+		// Instagram can take a while to know what was opened here
+		const openCount = this.openCounts.get(message?.id ?? '') ?? 0;
+		return message?.itemType === 'view_once' && openCount > message.openCount
+			? withOpenCount(message, openCount)
+			: message;
 	}
 
 	private async saveSessionState(): Promise<void> {
@@ -1211,13 +1546,39 @@ export class InstagramClient extends EventEmitter {
 			.join(', ');
 	}
 
+	private toThread(
+		thread: DirectInboxFeedResponseThreadsItem,
+		isRequest: boolean,
+	): Thread {
+		return {
+			id: thread.thread_id,
+			title: sanitizeText(this.getThreadTitle(thread)),
+			users: this.getThreadUsers(thread),
+			lastMessage: this.getLastMessage(thread),
+			lastActivity: new Date(Number(thread.last_activity_at) / 1000),
+			// These are not documented: the second one is for the chats put back
+			// among those to read by hand
+			unread:
+				(thread as any).read_state === 1 ||
+				(thread as any).marked_as_unread === true,
+			isMarkedUnread: (thread as any).marked_as_unread === true,
+			muted: Boolean(thread.muted),
+			isRequest,
+			isGroup: thread.is_group,
+			seenAt: getSeenByOthersAt(
+				thread.last_seen_at as unknown,
+				this.ig.state.cookieUserId,
+			),
+		};
+	}
+
 	private getThreadUsers(thread: DirectInboxFeedResponseThreadsItem): User[] {
 		const users = thread.users || [];
 		return users.map((user: DirectInboxFeedResponseUsersItem) => ({
 			pk: user.pk.toString(),
-			username: user.username || '',
-			fullName: user.full_name || '',
-			profilePicUrl: user.profile_pic_url,
+			username: sanitizeText(user.username || ''),
+			fullName: sanitizeText(user.full_name || ''),
+			profilePicUrl: keepTrustedUrl(user.profile_pic_url),
 			isVerified: user.is_verified || false,
 		}));
 	}
@@ -1232,18 +1593,7 @@ export class InstagramClient extends EventEmitter {
 			return undefined;
 		}
 
-		return parseMessageItem(
-			// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-			lastItem as any,
-			thread.thread_id,
-			{
-				userCache: this.userCache,
-				currentUserId: this.ig.state.cookieUserId,
-			},
-			{
-				isPreview: true,
-			},
-		);
+		return this.parseItem(lastItem, thread.thread_id, true);
 	}
 
 	private mapStoryItem(
@@ -1262,7 +1612,7 @@ export class InstagramClient extends EventEmitter {
 				pk: item.user.pk,
 				username: item.user.username,
 				full_name: item.user.full_name,
-				profilePicUrl: item.user.profile_pic_url,
+				profilePicUrl: keepTrustedUrl(item.user.profile_pic_url),
 			},
 			// We validated that this field exists on the returned object
 			// eslint-disable-next-line @typescript-eslint/no-unsafe-call
@@ -1381,13 +1731,15 @@ export class InstagramClient extends EventEmitter {
 					try {
 						await this.initializeRealtime();
 					} catch (error) {
+						this.isRealtimeLost = isConnectionProblem(error);
 						this.setRealtimeStatus('error');
-						this.emit(
-							'error',
-							new Error(
-								`Realtime connection failed: ${(error as Error).message}`,
-							),
-						);
+						if (!this.problem) {
+							this.reportProblem(
+								this.isRealtimeLost
+									? getErrorText(error)
+									: `Realtime connection failed: ${getErrorText(error)}`,
+							);
+						}
 					}
 				}
 			})(),

@@ -1,4 +1,19 @@
+import stringWidth from 'string-width';
+
 const segmenter = new Intl.Segmenter();
+
+/**
+ * Returns the width, in terminal cells, of a column that fits all `texts`,
+ * capped at `maxWidth`.
+ */
+export function getColumnWidth(texts: string[], maxWidth: number): number {
+	let widest = 1;
+	for (const text of texts) {
+		widest = Math.max(widest, stringWidth(text));
+	}
+
+	return Math.min(widest, Math.max(1, maxWidth));
+}
 
 /**
  * Returns the number of grapheme clusters in a string.
@@ -40,4 +55,22 @@ export function truncateText(
 	if (iter.next().done) return text;
 
 	return kept.join('') + suffix;
+}
+
+/** Where the character before `offset` starts, counting emoji as one. */
+export function getPreviousOffset(text: string, offset: number): number {
+	return segmenter.segment(text).containing(offset - 1)?.index ?? 0;
+}
+
+/** Where the character after the one at `offset` starts. */
+export function getNextOffset(text: string, offset: number): number {
+	const current = segmenter.segment(text).containing(offset);
+	return current ? current.index + current.segment.length : text.length;
+}
+
+/** Splits a text into characters as people see them, with their position. */
+export function splitCharacters(
+	text: string,
+): Array<{segment: string; index: number}> {
+	return [...segmenter.segment(text)];
 }

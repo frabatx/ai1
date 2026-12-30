@@ -1,3 +1,4 @@
+import {Buffer} from 'node:buffer';
 import {extname} from 'node:path';
 import {EventEmitter} from 'node:events';
 import Fuse from 'fuse.js';
@@ -8,6 +9,8 @@ import type {
 	SearchResult,
 } from '../client.js';
 import type {
+	InboxFolder,
+	Post,
 	Thread,
 	Message,
 	User,
@@ -16,9 +19,12 @@ import type {
 	ProfileInfo,
 } from '../types/instagram.js';
 import {createContextualLogger} from '../utils/logger.js';
+import type {Photo, PhotoView} from '../utils/photo.js';
+import type {RequestUsage} from '../utils/request-guard.js';
 import {
 	mockMessages,
 	generateThreads,
+	mockPosts,
 	mockStories,
 	mockUsers,
 } from './mock-data.js';
@@ -37,6 +43,23 @@ class MockClient extends EventEmitter {
 	}
 
 	private readonly threads: Thread[] = generateThreads(50);
+	private readonly generalThreads: Thread[] = generateThreads(5).map(
+		thread => ({
+			...thread,
+			id: `general_${thread.id}`,
+			title: `Shop ${thread.title}`,
+		}),
+	);
+
+	private readonly requestThreads: Thread[] = generateThreads(2).map(
+		thread => ({
+			...thread,
+			id: `request_${thread.id}`,
+			title: `Stranger ${thread.title}`,
+			isRequest: true,
+		}),
+	);
+
 	private threadsPage = 0;
 	private readonly sentMessages: Message[] = [];
 
@@ -51,6 +74,7 @@ class MockClient extends EventEmitter {
 
 	async getThreads(
 		loadMore = false,
+		folder?: InboxFolder,
 	): Promise<{threads: Thread[]; hasMore: boolean}> {
 		// Simulate network delay
 		await new Promise(resolve => {
@@ -61,14 +85,53 @@ class MockClient extends EventEmitter {
 			this.threadsPage = 0;
 		}
 
-		const threads = this.threads.slice(
+		const all = this.getFolder(folder);
+		const threads = all.slice(
 			this.threadsPage * threads_per_page,
 			(this.threadsPage + 1) * threads_per_page,
 		);
-		const hasMore =
-			(this.threadsPage + 1) * threads_per_page < this.threads.length;
+		const hasMore = (this.threadsPage + 1) * threads_per_page < all.length;
 		this.threadsPage += 1;
 		return {threads, hasMore};
+	}
+
+	async acceptRequest(threadId: string): Promise<void> {
+		logger.info(`Mock: Accepted request ${threadId}`);
+	}
+
+	async markThreadAsUnread(threadId: string): Promise<void> {
+		logger.info(`Mock: Marked thread ${threadId} as unread`);
+	}
+
+	async markViewOnceAsOpened(threadId: string, itemId: string): Promise<void> {
+		logger.info(`Mock: Opened view-once ${itemId} in thread ${threadId}`);
+	}
+
+	async getMessage(
+		_threadId: string,
+		itemId: string,
+	): Promise<Message | undefined> {
+		return mockMessages.find(({id}) => id === itemId);
+	}
+
+	hasLostRealtime(): boolean {
+		return false;
+	}
+
+	async retryRealtime(): Promise<void> {
+		logger.info('Mock: Tried to connect again');
+	}
+
+	async runInBackground<T>(work: () => Promise<T>): Promise<T> {
+		return work();
+	}
+
+	getProblem(): string | undefined {
+		return undefined;
+	}
+
+	async getPost(mediaId: string): Promise<Post | undefined> {
+		return mockPosts.find(post => post.id === mediaId) ?? mockPosts[0];
 	}
 
 	async getMessages(
@@ -106,7 +169,7 @@ class MockClient extends EventEmitter {
 		};
 	}
 
-	async sendMessage(threadId: string, text: string): Promise<void> {
+	async sendMessage(threadId: string, text: string): Promise<string> {
 		// Simulate sending a message
 		const newMessage: Message = {
 			id: `sent_${Date.now()}`,
@@ -128,6 +191,7 @@ class MockClient extends EventEmitter {
 
 		// Emit the message event to simulate realtime
 		this.emit('message', newMessage);
+		return newMessage.id;
 	}
 
 	async sendReaction(
@@ -158,7 +222,7 @@ class MockClient extends EventEmitter {
 		threadId: string,
 		text: string,
 		replyToMessage: Message,
-	): Promise<void> {
+	): Promise<string> {
 		// Simulate sending a reply
 		const newMessage: Message = {
 			id: `reply_${Date.now()}`,
@@ -190,10 +254,35 @@ class MockClient extends EventEmitter {
 			setTimeout(resolve, 150);
 		});
 		this.emit('message', newMessage);
+		return newMessage.id;
 	}
 
-	async sendPhoto(threadId: string, filePath: string): Promise<void> {
+	async sendPhoto(
+		threadId: string,
+		photo: string | Photo,
+		view: PhotoView = 'keep',
+	): Promise<string> {
 		// Simulate sending a photo
+		const isFile = typeof photo === 'string';
+		const width = isFile ? 1080 : photo.width;
+		const height = isFile ? 1080 : photo.height;
+		const media = {
+			id: `media_${Date.now()}`,
+			media_type: 1, // Image
+			image_versions2: {
+				candidates: [
+					{
+						url: isFile
+							? photo
+							: `data:image/jpeg;base64,${Buffer.from(photo.data).toString('base64')}`,
+						width,
+						height,
+					},
+				],
+			},
+			original_width: width,
+			original_height: height,
+		};
 		const newMessage: Message = {
 			id: `photo_${Date.now()}`,
 			timestamp: new Date(),
@@ -201,22 +290,14 @@ class MockClient extends EventEmitter {
 			username: 'current_user',
 			isOutgoing: true,
 			threadId,
-			itemType: 'media',
-			media: {
-				id: `media_${Date.now()}`,
-				media_type: 1, // Image
-				image_versions2: {
-					candidates: [
-						{
-							url: filePath,
-							width: 1080,
-							height: 1080,
-						},
-					],
-				},
-				original_width: 1080,
-				original_height: 1080,
-			},
+			...(view === 'keep'
+				? {itemType: 'media', media}
+				: {
+						itemType: 'view_once',
+						viewMode: view,
+						mediaKind: 'photo',
+						openCount: 0,
+					}),
 		};
 
 		this.sentMessages.push(newMessage);
@@ -224,6 +305,7 @@ class MockClient extends EventEmitter {
 			setTimeout(resolve, 200);
 		});
 		this.emit('message', newMessage);
+		return newMessage.id;
 	}
 
 	async sendVideo(threadId: string, filePath: string): Promise<void> {
@@ -591,8 +673,18 @@ class MockClient extends EventEmitter {
 		return 'mock_user';
 	}
 
+	getRequestUsage(): RequestUsage {
+		return {lastHour: 12, background: 3, total: 40};
+	}
+
 	getRealtimeStatus(): RealtimeStatus {
 		return this.realtimeStatus;
+	}
+
+	private getFolder(folder?: InboxFolder): Thread[] {
+		if (folder === 'general') return this.generalThreads;
+		if (folder === 'requests') return this.requestThreads;
+		return this.threads;
 	}
 }
 

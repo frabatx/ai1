@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import {stripVTControlCharacters} from 'node:util';
 import React from 'react';
 import test, {type ExecutionContext} from 'ava';
 import {render} from 'ink-testing-library';
@@ -140,5 +141,56 @@ test('chat view displays messages when thread is selected', async (t: ExecutionC
 		t.fail('Expected last mock message to be text');
 	}
 
+	unmount();
+});
+
+test('inbox fills the screen and switches between folders', async (t: ExecutionContext) => {
+	const {lastFrame, stdin, unmount} = render(<AppMock view="chat" />);
+	const getFrame = () => lastFrame() as string | undefined;
+
+	const primary = await waitForFrame(getFrame, frame =>
+		frame.includes('Alice Smith 1'),
+	);
+	t.true(primary.includes('Primary'));
+
+	stdin.write('\t');
+	const general = await waitForFrame(getFrame, frame => frame.includes('Shop'));
+	t.true(general.includes('Shop Alice Smith 1'));
+
+	stdin.write('3');
+	const requests = await waitForFrame(getFrame, frame =>
+		frame.includes('Stranger'),
+	);
+	t.true(requests.includes('Stranger Alice Smith 1'));
+	t.false(requests.includes('Shop'));
+	unmount();
+});
+
+test('settings open from the chat list, also by typing /settings', async (t: ExecutionContext) => {
+	const {lastFrame, stdin, unmount} = render(<AppMock view="chat" />);
+	const getFrame = () => lastFrame() as string | undefined;
+	const isList = (frame: string) => frame.includes('Alice Smith 1');
+	const isSettings = (frame: string) => frame.includes('Automatic requests');
+	await waitForFrame(getFrame, isList);
+
+	stdin.write('s');
+	t.true(isSettings(await waitForFrame(getFrame, isSettings)));
+	stdin.write('q');
+	t.true(isList(await waitForFrame(getFrame, isList)));
+
+	for (const character of '/settings') {
+		stdin.write(character);
+		// eslint-disable-next-line no-await-in-loop -- one key at a time
+		await delay(50);
+	}
+
+	const isReady = (frame: string) =>
+		stripVTControlCharacters(frame).includes('Enter settings');
+	t.true(isReady(await waitForFrame(getFrame, isReady)));
+	stdin.write('\r');
+	const frame = await waitForFrame(getFrame, isSettings);
+	t.true(isSettings(frame));
+	// That Enter opened the settings, it did not change the first one
+	t.regex(stripVTControlCharacters(frame), /Compact view +‹ off ›/);
 	unmount();
 });

@@ -3,6 +3,7 @@
 import test from 'ava';
 import {
 	chatCommands,
+	parseAndDispatchChatCommand,
 	type ChatCommandContext,
 } from '../source/utils/chat-commands.js';
 import {mockClient} from '../source/mocks/mock-client.js';
@@ -25,10 +26,9 @@ function makeContext(overrides?: Partial<ChatState>): ChatCommandContext {
 			messages: [],
 			currentThread: mockThread,
 			isSelectionMode: false,
-			selectedMessageIndex: undefined,
+			selectedMessageId: undefined,
 			threads: [mockThread],
 			loading: false,
-			recipientAlreadyRead: false,
 			...overrides,
 		},
 		setChatState() {},
@@ -76,7 +76,9 @@ test(':upload with video extension uploads video', async t => {
 
 test(':upload with unsupported extension returns error', async t => {
 	const result = await uploadHandler(['Desktop/document.pdf'], makeContext());
-	t.is(result, 'Unsupported file type. Please upload an image or video.');
+	t.deepEqual(result, {
+		notDone: 'Unsupported file type. Please upload an image or video.',
+	});
 });
 
 test(':upload with no arguments returns usage hint', async t => {
@@ -90,4 +92,49 @@ test(':upload without active thread returns undefined', async t => {
 		makeContext({currentThread: undefined}),
 	);
 	t.is(result, undefined);
+});
+
+// ── :settings command ─────────────────────────────────────────────────────────
+
+test('both :settings and /settings open the settings', async t => {
+	let opened = 0;
+	const context: ChatCommandContext = {
+		...makeContext(),
+		onOpenSettings() {
+			opened++;
+		},
+	};
+	const withColon = await parseAndDispatchChatCommand(':settings', context);
+	const withSlash = await parseAndDispatchChatCommand('/settings', context);
+	t.true(withColon.isCommand && withSlash.isCommand);
+	t.is(opened, 2);
+
+	// Any other text starting with a slash is a message
+	const message = await parseAndDispatchChatCommand('/settingsfoo', context);
+	t.false(message.isCommand);
+});
+
+// ── Requests and mistakes ─────────────────────────────────────────────────────
+
+test('commands that would answer a request are refused until it is accepted', async t => {
+	const context = makeContext({
+		currentThread: {...mockThread, isRequest: true},
+	});
+	for (const command of [':upload a.png', ':react', ':unsend', ':reply hi']) {
+		// eslint-disable-next-line no-await-in-loop
+		const result = await parseAndDispatchChatCommand(command, context);
+		t.like(result, {isCommand: true, isDone: false});
+		t.regex(result.systemMessage!, /Accept the request first/);
+	}
+
+	const view = await parseAndDispatchChatCommand(':view', context);
+	t.true(view.isDone);
+});
+
+test('what is not done says so, to give the text back', async t => {
+	for (const command of [':replu hello', ':reply hello', ':constructor']) {
+		// eslint-disable-next-line no-await-in-loop
+		const result = await parseAndDispatchChatCommand(command, makeContext());
+		t.like(result, {isCommand: true, isDone: false});
+	}
 });

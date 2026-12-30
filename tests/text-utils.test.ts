@@ -1,7 +1,12 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
-import {truncateText, graphemeLength} from '../source/utils/text-utils.js';
+import {
+	getNextOffset,
+	getPreviousOffset,
+	graphemeLength,
+	truncateText,
+} from '../source/utils/text-utils.js';
 
 // ── graphemeLength ────────────────────────────────────────────────────────────
 
@@ -69,4 +74,16 @@ test('truncateText: Vietnamese combining diacritics are preserved', t => {
 	t.true(result.endsWith('...'));
 	// No broken characters — each cluster boundary is respected
 	t.is(graphemeLength(result.slice(0, -3)), 8);
+});
+
+// ── Moving through a text ─────────────────────────────────────────────────────
+
+test('the cursor goes over an emoji in one step', t => {
+	const family = '👨‍👩‍👧';
+	const text = `a${family}b`;
+	t.is(getNextOffset(text, 0), 1);
+	t.is(getNextOffset(text, 1), 1 + family.length);
+	t.is(getNextOffset(text, text.length), text.length);
+	t.is(getPreviousOffset(text, 1 + family.length), 1);
+	t.is(getPreviousOffset(text, 0), 0);
 });

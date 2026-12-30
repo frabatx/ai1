@@ -2,13 +2,23 @@ import {type DirectThreadFeedResponseItemsItem} from 'instagram-private-api';
 import {MessageSyncMessageTypes, type MessageSyncMessage} from 'instagram_mqtt';
 import type {
 	Message,
-	Post,
 	Reaction,
 	ReactionEvent,
 	RepliedToMessage,
 	SeenEvent,
 	MessageMedia,
 } from '../types/instagram.js';
+import {
+	normalizeMediaShareToPost,
+	parseInstagramRedirectUrl,
+	parseRichContent,
+	type RawMediaSharePayload,
+	type RawRichItem,
+} from './rich-media-parser.js';
+import {createContextualLogger} from './logger.js';
+import {sanitizeDeep, sanitizeText, trustMessage} from './safe-content.js';
+
+const logger = createContextualLogger('MessageParser');
 
 /**
  * Roses are red,
@@ -70,34 +80,6 @@ type ActionLogItem = ThreadBaseItem & {
 };
 
 /**
- * Raw media share payload from Instagram API/MQTT.
- */
-type RawMediaSharePayload = {
-	media?: RawMediaSharePayload;
-	user?: {
-		pk?: number;
-		id?: number;
-		username?: string;
-		profile_pic_url?: string;
-		profilePicUrl?: string;
-	};
-	id?: string;
-	pk?: number;
-	preview_medias?: RawMediaSharePayload[];
-	carousel_media?: Post['carousel_media'];
-	carousel_media_info?: Post['carousel_media'];
-	carousel_media_v2?: Post['carousel_media'];
-	carousel_media_count?: number;
-	caption?: string | {text: string};
-	image_versions2?: Post['image_versions2'];
-	video_versions?: Post['video_versions'];
-	like_count?: number;
-	comment_count?: number;
-	taken_at?: number;
-	media_type?: number;
-};
-
-/**
  * MediaShare item type for shared posts (not reels).
  * The media_share field contains the full post data.
  */
@@ -152,7 +134,7 @@ function getUsernameFromCache(
 	userCache: Map<string, string>,
 	currentUserId: string,
 ): string {
-	const userIdString = userId.toString();
+	const userIdString = String(userId);
 	if (userIdString === currentUserId) {
 		return 'You';
 	}
@@ -194,47 +176,6 @@ function parseReactions(
 }
 
 /**
- * Try to coerce any media-share-like payload into a Post the UI can render.
- */
-function normalizeMediaShareToPost(
-	rawMediaShare: RawMediaSharePayload | undefined,
-): Post | undefined {
-	if (!rawMediaShare) return undefined;
-
-	const media = rawMediaShare.media ?? rawMediaShare;
-	const user = media.user ?? rawMediaShare.user;
-	const id = media.id ?? media.pk ?? rawMediaShare.id ?? rawMediaShare.pk;
-
-	if (!id || !user?.username) return undefined;
-
-	const primary = media.preview_medias?.[0] ?? media;
-	const carouselMedia =
-		media.carousel_media ??
-		media.carousel_media_info ??
-		media.carousel_media_v2;
-	const captionText =
-		typeof media.caption === 'string' ? media.caption : media.caption?.text;
-
-	return {
-		id: String(id),
-		user: {
-			pk: Number(user.pk ?? user.id ?? 0),
-			username: user.username,
-			profilePicUrl: user.profile_pic_url ?? user.profilePicUrl,
-		},
-		caption: captionText ? {text: captionText} : undefined,
-		image_versions2: media.image_versions2 ?? primary.image_versions2,
-		like_count: media.like_count ?? 0,
-		comment_count: media.comment_count ?? 0,
-		taken_at: media.taken_at ?? Math.floor(Date.now() / 1000),
-		media_type: media.media_type ?? primary.media_type ?? 1,
-		video_versions: media.video_versions ?? primary.video_versions,
-		carousel_media_count: media.carousel_media_count ?? carouselMedia?.length,
-		carousel_media: carouselMedia,
-	};
-}
-
-/**
  * A shared parser for message items from any source (API or Realtime).
  * @param item The raw message item object, likely MessageSyncMessage type from realtime
  * @param context The context needed for parsing (e.g., user cache).
@@ -253,6 +194,45 @@ export function parseMessageItem(
 ): Message | undefined {
 	if (!item.item_id) return undefined;
 
+	try {
+		const message = parseItem(item, threadId, context, options);
+		return message && trustMessage(sanitizeDeep(message));
+	} catch (error) {
+		// One message in an unknown shape must not hide the whole conversation
+		logger.error('Failed to parse a message', error);
+		return {
+			id: item.item_id,
+			item_id: item.item_id,
+			timestamp: new Date(Number(item.timestamp) / 1000),
+			userId: String(item.user_id),
+			username: sanitizeText(
+				getUsernameFromCache(
+					item.user_id,
+					context.userCache,
+					context.currentUserId,
+				),
+			),
+			isOutgoing: String(item.user_id) === context.currentUserId,
+			threadId,
+			itemType: 'placeholder',
+			text: '[This message cannot be shown here]',
+		};
+	}
+}
+
+/** What Instagram adds to a chat without showing it there, such as a like */
+export const isHiddenItem = (item: unknown): boolean => {
+	const {item_type: type, hide_in_thread: isHidden} = (item ??
+		{}) as Partial<ActionLogItem>;
+	return type === MessageSyncMessageTypes.ActionLog && isHidden !== 0;
+};
+
+function parseItem(
+	item: RealChatItem,
+	threadId: string,
+	context: MessageParsingContext,
+	options: MessageParsingOptions,
+): Message | undefined {
 	const userId = item.user_id.toString();
 	const timestamp = new Date(Number(item.timestamp) / 1000);
 
@@ -277,6 +257,7 @@ export function parseMessageItem(
 	const baseMessage = {
 		id: item.item_id,
 		timestamp,
+		microseconds: Number(item.timestamp),
 		userId,
 		username: getUsernameFromCache(
 			Number(userId),
@@ -388,22 +369,13 @@ export function parseMessageItem(
 			};
 		}
 
-		// Reels and RavenMedia (disappearing) remain as brainrot blockers
-		case MessageSyncMessageTypes.RavenMedia:
-		case MessageSyncMessageTypes.ReelShare: {
-			return {
-				...baseMessage,
-				itemType: 'placeholder',
-				text: `[Instagram CLI successfully blocked a brainrot]`,
-			};
-		}
-
 		case MessageSyncMessageTypes.ActionLog: {
-			if (options.isPreview || item.hide_in_thread === 0) {
+			if (options.isPreview || !isHiddenItem(item)) {
 				return {
 					...baseMessage,
 					itemType: 'placeholder',
 					text: item.action_log.description,
+					isHidden: isHiddenItem(item),
 				};
 			}
 
@@ -411,13 +383,12 @@ export function parseMessageItem(
 		}
 
 		default: {
-			// clip seems to be a new type that is not documented and is the same as brainrot / reels
-			if ((item.item_type as any) === 'clip') {
-				return {
-					...baseMessage,
-					itemType: 'placeholder',
-					text: `[Instagram CLI successfully blocked a brainrot]`,
-				};
+			const content = parseRichContent(
+				item as unknown as RawRichItem,
+				context.currentUserId,
+			);
+			if (content) {
+				return {...baseMessage, ...content};
 			}
 
 			return {
@@ -484,28 +455,6 @@ export function parseReactionEvent(
 	}
 }
 
-/**
- * Parses an Instagram redirect link to extract the original URL.
- * This is to better protect privacy by avoiding Instagram's potential redirect tracking.
- * @param url The Instagram redirect URL.
- * @returns The original URL if found, otherwise the input URL.
- */
-function parseInstagramRedirectUrl(url: string): string {
-	try {
-		const urlObj = new URL(url);
-		if (urlObj.hostname === 'l.instagram.com' && urlObj.searchParams.has('u')) {
-			const originalUrl = urlObj.searchParams.get('u');
-			if (originalUrl) {
-				return decodeURIComponent(originalUrl);
-			}
-		}
-	} catch {
-		// Ignore errors and return the original URL
-	}
-
-	return url;
-}
-
 type SeenEventMessage = {
 	path: string;
 	op: 'add' | 'replace' | string;
@@ -551,6 +500,23 @@ export function parseSeenEvent(
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * Until when the others have read a chat, out of the times Instagram gives for
+ * each person, in microseconds.
+ */
+export function getSeenByOthersAt(
+	lastSeenAt: unknown,
+	currentUserId: string,
+): Date | undefined {
+	if (typeof lastSeenAt !== 'object' || !lastSeenAt) return undefined;
+
+	const times = Object.entries(lastSeenAt)
+		.filter(([userId]) => userId !== currentUserId)
+		.map(([, seen]) => Number((seen as {timestamp?: string})?.timestamp) / 1000)
+		.filter(time => time > 0);
+	return times.length > 0 ? new Date(Math.max(...times)) : undefined;
 }
 
 /**

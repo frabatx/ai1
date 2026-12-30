@@ -2,281 +2,154 @@
 
 ## Overview
 
-This document describes the design and behavior of the Instagram CLI chat interface, addressing the core issues of pagination, view management, and input handling.
+This document describes the design and behavior of the chat interface. The app is made to stay open all day in a terminal window, so it shows as many chats and messages as possible, sends few requests and never does by mistake something that other people can see.
 
-## Core Issues to Solve
+## Layouts
 
-1. **Pagination**: Never show more items than can fit on screen
-2. **View Transitions**: Proper window management between thread list and chat view
-3. **Command Consumption**: Clear input after command execution
-4. **Navigation**: Proper bounds checking and scrolling
+There are two, chosen with `chat.compact`, and everything else is the same in both: `ChatView` holds the state and the keys, and picks the components that draw.
 
-## UI Architecture
+| Part         | Default                     | Compact                                           |
+| ------------ | --------------------------- | ------------------------------------------------- |
+| First rows   | `StatusBar` and the folders | One row with folders or chat, news and connection |
+| Chat         | `ThreadItem`, four rows     | `CompactThreadItem`, one row                      |
+| Conversation | `MessageList`               | `CompactMessageList`                              |
+| Composer     | `InputBox` with a frame     | `InputBox` without it                             |
+| Leaving      | `Esc` or `q` in the list    | Only `q`, because it is easy to press `Esc` twice |
 
-### 1. View Management
+`ChatHeader` and `ThreadList` choose between the two. What they have in common (names, labels, reactions, "Seen") is in `utils/message-display.ts`. A new kind of message has to be added to both message lists.
 
-The chat UI operates in two distinct views that never overlap:
+### Compact
+
+The chat list and the conversation are never on screen together. Both have one row at the top, one or two at the bottom, and everything else is for the content: in a window of 24 rows, 21 chats or 20 messages.
 
 ```
-┌─────────────────────────────────────┐
-│ Status Bar (current view, username) │
-├─────────────────────────────────────┤
-│                                     │
-│  THREAD LIST VIEW                   │
-│  ┌─────────────────────────────────┐ │
-│  │ Thread 1 [selected]             │ │
-│  │ Thread 2                        │ │
-│  │ Thread 3                        │ │
-│  │ ...                             │ │
-│  │ 1-10 of 50 threads              │ │
-│  └─────────────────────────────────┘ │
-│                                     │
-├─────────────────────────────────────┤
-│ Help: j/k navigate, Enter select    │
-└─────────────────────────────────────┘
+[1 Primary 3]   2 General ?   3 Requests ?            1-21 of 40+   Live
+>*  alice          Are you coming tonight?                         13:14
+  m bob            You  See you tomorrow                             Mon
+    carol          Draft  I was thinking                           22/12
+...
+Enter open   Tab folder   / chats   @ people   u mark read        q quit
 ```
 
 ```
-┌─────────────────────────────────────┐
-│ Status Bar (chat view, thread name) │
-├─────────────────────────────────────┤
-│                                     │
-│  CHAT VIEW                          │
-│  ┌─────────────────────────────────┐ │
-│  │ [Message 1]                     │ │
-│  │ [Message 2]                     │ │
-│  │ [Message 3]                     │ │
-│  │ ...                             │ │
-│  │ 1-15 of 100 messages            │ │
-│  └─────────────────────────────────┘ │
-│  ┌─────────────────────────────────┐ │
-│  │ Message: [input field]          │ │
-│  └─────────────────────────────────┘ │
-├─────────────────────────────────────┤
-│ Help: Esc back, j/k scroll          │
-└─────────────────────────────────────┘
+alice                                                  bob +2   Live
+  Today
+    alice        ▄▄▄▄ [1] Photo                                    12:54
+                 ▄▄▄▄
+    You          Nice!                                       Seen  12:59
+> Message
+Enter send   Tab messages   : commands   ^V photo              Esc inbox
 ```
 
-### 2. Pagination Design
+- **Header**: the folders, or the name of the open chat; then what arrived in the other chats, which stays there until they are opened, and the state of the connection.
+- **Rows of the list**: `>` selected, `*` new messages, `m` muted. The number of new messages of a folder is known only after loading it; before that there is a `?`.
+- **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Thumbnails take two rows and are hidden in narrow windows. The number in brackets is the one for `:view` and never changes while the chat is open.
+- **Last row**: the keys that work at that moment, or for a few seconds the result of the last action.
 
-#### Thread List Pagination
+## Behavior
 
-- **Available Space**: `terminal_height - 4` (status bar + help + padding)
-- **Window Size**: Dynamic based on available space
-- **Navigation**:
-  - `j/k` or arrow keys move selection
-  - Selection stays within visible window
-  - Window scrolls to keep selection visible
-  - Never show more threads than fit on screen
+### The right chat
 
-#### Message List Scrolling
+- Every time a chat is opened a counter changes. Answers that arrive with an old counter are discarded, so a slow chat never shows up in the one opened after it.
+- The selection follows the chat, not its row: a new message reorders the list without changing what `Enter` opens.
+- Several keys can arrive before the next render. The handlers read the selection from a ref, so `↓` and `Enter` work also when they come together.
+- Search results belong to the text they were searched for. `Enter` does nothing until the results for the current text are on screen.
 
-The message list uses a `ScrollView` component that provides smooth, viewport-relative scrolling with automatic content measurement.
+### Seen
 
-- **Available Space**: `terminal_height - 8` (status bar + input box + help + padding)
-- **Scrolling Behavior**:
-  - `:j` / `:k` commands scroll by 75% of viewport height
-  - `:J` jumps to the bottom (newest messages)
-  - `:K` jumps to the top (oldest loaded messages)
-  - Automatically scrolls to bottom when entering a chat or sending a message
-  - Infinite scroll: Loading older messages when scrolling to the top
-- **Content Rendering**: All messages are rendered; `ScrollView` handles viewport clipping
-- **Mouse Support**: Scroll wheel navigation and click-to-select for messages and threads (see `docs/mouse-support-design.md`)
+`useSeenMarker` marks a chat as seen only when all of these are true for half a second:
 
-**Technical Implementation:**
+- the terminal window has the focus (`useWindowFocus`, which asks the terminal to report it; terminals that don't are treated as focused);
+- the chat is open and nothing covers it;
+- its latest message is on screen, and the others did something that is not marked yet;
+- the chat is not a request to accept.
 
-- `ScrollView` component manages scroll offset using negative margins
-- `useContentSize` hook polls at 60fps to measure total content dimensions
-- Scroll position is controlled programmatically via ref methods
-- `onScrollToStart` callback triggers loading of older messages from the API
+A like leaves the chat to read too, but Instagram sends it as an item to hide: `getMessages` and the `activity` event give it apart from the messages, and marking it is what takes the chat away from those to read. A like that arrives in another chat updates the list without a notice. Marking an item marks also all that came before it: a message that the app knows of and the chat does not show stops the receipt right before it.
 
-### 3. View Transitions
+The list, the pages of messages and the live connection tell the same things at different times, and each of them can be late. `Inbox` puts them together outside of React, for all the folders and for the chats found by searching, and the screen only copies it with `showInbox`. Inside it, `ReadState` knows which chats are to read and because of what:
 
-#### Thread List → Chat View
+- every request and every event takes a number from a counter (`now()`), so that an answer never cancels what arrived after it was asked for, nor a newer answer;
+- the list tells only the last thing of a chat, and after an interruption something can be missing before what comes live. In both cases nothing is marked until a page of messages asked for later is on screen;
+- a message that is no longer in the page a minute later was taken back, and holds the others no more, unless the page is an old one, without what came after it either;
+- for a minute after something was marked or received, an answer that says the opposite is taken as old;
+- a receipt goes out once for each item, even when `u` and the open chat ask for it together, and is tried again if the connection was down. What arrives before it is answered stays to read.
 
-1. User selects thread with Enter
-2. **Clear screen**: Remove thread list completely
-3. **Load messages**: Fetch messages for selected thread
-4. **Reset state**: Clear message scroll offset, reset UI mode
-5. **Render chat view**: Show messages and input box
+`u` in the list marks the selected chat as read, which the others can see, or as unread. The help line says which of the two, and if something changes right before the key is pressed nothing is marked.
 
-#### Chat View → Thread List
+### Texts are not lost
 
-1. User presses Escape or `:back` command
-2. **Clear screen**: Remove chat view completely
-3. **Reset state**: Clear current thread, messages, scroll offset
-4. **Render thread list**: Show threads again
+- What is written in a chat stays there as a draft until the app is closed.
+- A message is shown at once as `Sending`. If it can't be sent it goes back to the composer of its own chat, even if another one is open.
+- Commands that could not be done also go back to the composer.
 
-### 4. Input Management
+### Without a connection
 
-#### Command Input
+The errors of the network are told in the same words, whichever library they come from (`utils/error-text.ts`). A chat or a list that could not be loaded for this reason is tried again by `useRetry`, one attempt at a time, and so is a live connection that could not be opened. For any other reason the attempts stop, the screen says why and waits for the user. Requests that never left the computer don't count towards the hourly limit.
 
-1. User types `:command` in input box
-2. Command is parsed and executed
-3. **Input is cleared** (consumed)
-4. System message shows command result
-5. Input box is ready for next input
+When the live connection drops, `LiveConnection` says why in plain words and the screen shows each reason once for each interruption, then `Connected again`. The logs keep the same reason, without addresses.
 
-#### Message Input
+### Photos to send
 
-1. User types message in input box
-2. Message is sent to Instagram
-3. **Input is cleared** (consumed)
-4. Message appears in chat
-5. Input box is ready for next message
+A pasted photo stays above the composer until it is sent, one for each chat. `Tab` changes how long it can be seen, `Esc` removes it before anything else, `Enter` sends it and then the text. A photo that takes the place of another keeps its choice, and the old one goes away at once, so that it cannot be sent by mistake. `Esc`, or leaving the chat, also stops a photo still being prepared. A text with the path of another photo is refused while one is attached, because that one would stay in the chat. If sending fails, the photo and the text are still there, and trying again uses the same number, so that Instagram does not take it for another one. Only a clear refusal counts as not sent: after a lost answer the photo says that it may have been sent. If one sent as view once comes back as a normal photo, the app says so.
 
-#### Navigation Input
+### Voice messages
 
-- **Thread List**: `j/k` move selection, `Enter` select thread
-- **Chat View**: `j/k` scroll messages, `Esc` go back
-- **Input Box**: Handles text input, passes navigation to parent when not typing
+- They play where they are, with nothing covering the chat. `createVoicePlayer` (`utils/voice-player.ts`) is outside of React and of the open chat: it holds the only voice message being listened to, which goes on while the user writes, changes chat or opens the settings, and stops when the app is left. Opening a video pauses it.
+- `VoiceBar` takes one row under the header, in the list and in every chat, for as long as there is something to listen to. When it comes and goes the messages stay where they are on the screen: it covers the first row (`rowsAbove` of `ScrollView`). In a window so low that no message is left on screen, nothing is marked as seen. Its keys all need `Ctrl`, because they have to work while writing; where the row is not on screen they do nothing.
+- The wave comes with the message (`waveform_data`); without it the bars are all the same and still show how much was heard.
+- The position is what ffmpeg says it has played, five times per second. The screen is drawn again only when the time or the wave change, and React updates only the row and that message: `useVoicePlayback` lets each component choose what it wants to know.
+- Pausing, skipping and changing the speed start ffmpeg again from the same point. The sound stays in memory until another voice message plays or the row is closed, so Instagram is asked for it only once.
+- At the end, or skipping past it, the next message of the chat starts if it is a voice message of the same person. With a text or someone else in between it stops. `useVoicePlayer` keeps the messages of the chat it is in after it is left, so what arrives there later is not played until the chat is opened again.
 
-## Implementation Details
+### Requests and view-once media
 
-### State Management
+- Nothing can be sent to who wrote a request until it is accepted with `:accept`.
+- View-once media asks for a confirmation with `o`, so pressing `Enter` twice doesn't open it: the question stays there, with the key to press. The app first downloads all of it in memory and checks that this terminal can show it, asking Instagram once more if its address is missing or has expired, and only then tells the sender (`utils/view-once.ts`). If it can't be shown, the screen and the logs say why; if it turns out to be something else, such as a video instead of a photo, it asks again. Leaving meanwhile stops everything, and the sender is not told.
+- What was opened here stays opened while the app is on, even if Instagram still gives it as new for a while.
+- It arrives with a live event of its own, `deltaNewRavenMessage`. When that says too little, `useIncompleteNews` loads the chat, or the list, again, after what is already loading; if it fails it tries a few more times, waiting longer each time.
+- One sent from here is in the chat at once, and Instagram's takes its place when it comes.
 
-```typescript
-interface ChatUIState {
-	// View state
-	currentView: 'threads' | 'chat';
+### Navigation
 
-	// Thread list state
-	threads: Thread[];
-	selectedThreadIndex: number;
-	threadWindowStart: number;
-	threadWindowSize: number;
+- `Tab` moves from the composer to the messages, where single keys work on the selected one: `r` reply, `a` react, `d` download, `Enter` open, `:` command. `i`, `Tab` or `Esc` go back to the composer.
+- With `chat.vimKeys`, `Esc` goes from the composer to the messages and from there to the list, after removing a photo or a reply not sent yet. A key pressed right after `Esc` reaches the app together with it, as if with `Alt`: it counts as `Esc` and then that key, and is never typed. In both cases an `Enter` that comes together with `Esc` doesn't send, whatever is between the two: `useEscapeLock` ignores the keys until what `Esc` did is on screen, and `useEscapeSequences` recognizes those that Ink gives as if pressed on their own. It holds each `Enter` for 25 ms: if a paste or an unknown sequence comes within that time, before or after, the `Enter` counts for nothing.
+- Pasted text goes only where something can be written: elsewhere it is ignored, so that its letters don't act as keys.
+- `Enter` on a message that can't be opened goes back to the composer and keeps it selected, for commands such as `:react`.
+- `Esc` goes back one step. From the list it closes the app, except in the compact layout.
+- Closing what covers the chat (settings, photos, videos) goes back to the same row and the same point of the conversation.
 
-	// Chat state
-	currentThread?: Thread;
-	messages: Message[];
-	messageCursor?: string; // Cursor for loading older messages
+## Components
 
-	// UI state machine
-	uiMode: 'normal' | 'reply' | 'unsend' | 'selecting';
-	selectedMessageIndex?: number;
-	isSelectionMode: boolean;
+| Component or hook                    | What it does                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------ |
+| `ChatView`                           | Holds the state, talks to the client and decides what is on screen                   |
+| `VoiceBar`, `VoiceNote`              | The voice message being listened to, and each of them in a conversation              |
+| `ChatHeader`, `KeyHelp`              | First and last row                                                                   |
+| `ThreadList`                         | Draw only the visible rows; `onPositionChange` lets `ChatView` restore the position  |
+| `ScrollView`                         | Draws all its content and shows a part of it by means of negative margins            |
+| `MessageList`, `CompactMessageList`  | Days, senders, messages and thumbnails                                               |
+| `InputBox`, `TextInput`              | Composer with suggestions for commands and paths                                     |
+| `ViewOncePrompt`, `ReactionPicker`   | Take the place of the composer and have their own keys                               |
+| `useChatSearch`                      | Searches while typing and discards late answers                                      |
+| `usePhotoDraft`                      | Keeps the pasted photo of each chat, its viewing option and the state of its sending |
+| `useMediaOpener`                     | Opens photos, videos and reels, with the confirmation for view-once media            |
+| `useVoicePlayer`, `useVoicePlayback` | See [Voice messages](#voice-messages)                                                |
+| `useSeenMarker`, `useWindowFocus`    | See [Seen](#seen)                                                                    |
+| `useEscapeSequences`                 | See [Navigation](#navigation), with `useEscapeLock`                                  |
+| `useRetry`                           | See [Without a connection](#without-a-connection)                                    |
+| `useIncompleteNews`                  | See [Requests and view-once media](#requests-and-view-once-media)                    |
+| `Inbox`, `ReadState`                 | Not components: what the screen copies, see [Seen](#seen)                            |
 
-	// Loading states
-	loading: boolean;
-	error?: string;
-}
-```
+### ScrollView
 
-**Note:** The `visibleMessageOffset` property has been removed as scrolling is now managed internally by the `ScrollView` component.
+- `useBoxMetrics` from Ink measures the content when it changes. Nothing is polled, so an idle chat uses almost no CPU.
+- At the end it follows new messages; elsewhere it stays where it is and the header says `New below`.
+- When older messages are added at the start (`firstChildKey` changes) the offset grows by the same number of rows, so what is being read doesn't move.
+- `onScrollToStart` loads older messages.
+- The methods `scrollTo`, `scrollToStart`, `scrollToEnd`, `scrollToChild` and `getLastVisibleChild` are available through a ref.
 
-### Component Responsibilities
+## Performance
 
-#### ChatView (Main Controller)
-
-- Manages view transitions
-- Handles global navigation (Escape, Ctrl+C)
-- Coordinates between ThreadList and MessageList
-- Manages state machine for UI modes
-
-#### ThreadList
-
-- Renders visible threads based on window
-- Handles thread selection navigation
-- Shows pagination info
-- Never renders more than `threadWindowSize` items
-
-#### MessageList
-
-- Renders all messages in a simple flex column layout
-- No longer manages windowing or pagination internally
-- Wrapped by `ScrollView` component which handles viewport clipping
-- Shows message content, reactions, and selection highlights
-
-#### ScrollView
-
-- Reusable scrolling container component
-- Supports both vertical and horizontal scrolling
-- Uses negative margins to shift content within a clipped viewport
-- Provides imperative API via ref:
-  - `scrollTo(offset)`: Scroll to specific position
-  - `scrollToStart()`: Jump to beginning
-  - `scrollToEnd()`: Jump to end
-- Automatically measures content size using `useContentSize` hook
-- Triggers callbacks when reaching boundaries (`onScrollToStart`, `onScrollToEnd`)
-- Handles mouse scroll wheel and child click detection internally via `mouseScrollLines` and `onChildClick` props
-
-#### InputBox
-
-- Handles text input for messages and commands
-- Clears input after submission
-- Passes navigation events to parent when not typing
-- Manages typing state to prevent navigation conflicts
-- Handles mouse click-to-cursor positioning internally (see `docs/mouse-support-design.md`)
-
-### Navigation Flow
-
-#### Thread List Navigation
-
-```
-j/k pressed → update selectedThreadIndex →
-check if selection is in window →
-if not, update threadWindowStart →
-re-render with new window
-```
-
-#### Chat Navigation
-
-```
-:j/:k pressed → call scrollViewRef.scrollTo() →
-scroll by 75% of viewport height →
-if at top boundary, trigger onScrollToStart →
-load older messages from API →
-re-render with new messages
-
-:J/:K pressed → call scrollToEnd()/scrollToStart() →
-jump to bottom/top of content →
-update scroll offset immediately (doesn't fetch more messages)
-```
-
-**Auto-scroll Behaviors:**
-
-- When entering a chat: Automatically scrolls to bottom (newest messages)
-- After sending a message: Automatically scrolls to bottom to show sent message
-
-#### View Transitions
-
-```
-Enter in thread list →
-clear thread list →
-load messages →
-render chat view
-
-Escape in chat →
-clear chat view →
-reset state →
-render thread list
-```
-
-## Key Principles
-
-1. **Single Source of Truth**: All state managed in ChatView
-2. **ScrollView Abstraction**: Centralized scrolling logic with imperative control
-3. **Content-based Rendering**: All items rendered; viewport manages visibility
-4. **Input Consumption**: Always clear input after processing
-5. **Clean Transitions**: Complete view replacement, not stacking
-6. **Bounds Checking**: Navigation never goes out of bounds
-7. **Responsive Layout**: Adapt to terminal size changes
-
-## Error Handling
-
-- **Network errors**: Show in status bar, don't break UI
-- **Invalid commands**: Show error message, clear input
-- **Loading states**: Show spinner, prevent input
-- **Empty states**: Show appropriate messages
-
-## Performance Considerations
-
-- **Lazy loading**: Only load messages when needed (infinite scroll)
-- **Efficient content measurement**: Polls at 60fps using Yoga layout engine
-- **Viewport clipping**: Only visible content affects rendering performance
-- **Debounced input**: Prevent excessive re-renders
-- **Efficient updates**: Use React's reconciliation properly
-
-## Future Enhancements
-
-- **Bounds Checking**: Prevent navigation beyond available messages
+- A list redraws only its visible rows.
+- Requests are made only when needed: one page of chats at the start (more only to fill the screen), a folder when it is opened, older messages when scrolling to the top.
+- New messages arrive through the realtime connection. After an interruption the open chat is caught up with its latest page.

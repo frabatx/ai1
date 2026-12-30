@@ -64,7 +64,9 @@ export default function Reply({args: commandArgs, options}: Properties) {
 			const [threadQuery] = commandArgs;
 			const isJson = options.output === 'json';
 
-			const {threadId} = await resolveThread(client, threadQuery);
+			const {threadId} = await resolveThread(client, threadQuery, {
+				isExact: true,
+			});
 
 			let replyToMessage;
 			let cursor: string | undefined;

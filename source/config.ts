@@ -6,6 +6,7 @@ import process from 'node:process';
 import yaml from 'js-yaml';
 import {createContextualLogger} from './utils/logger.js';
 import {expandTilde} from './utils/path-utils.js';
+import {DEFAULT_BACKGROUND_LIMIT} from './utils/request-guard.js';
 
 type LoginConfig = {
 	defaultUsername?: string;
@@ -15,6 +16,24 @@ type LoginConfig = {
 type ChatConfig = {
 	layout: string;
 	colors: boolean;
+	/** One row for each chat and message */
+	compact: boolean;
+	/** Move from the text to the messages with Esc, as in vim */
+	vimKeys: boolean;
+	/** Size of photos and videos inside a chat; unset, it depends on the layout */
+	previews?: 'off' | 'small' | 'large';
+	/** Show shared reels; when false they stay hidden as distractions */
+	reels: boolean;
+	/** Allow opening view-once media, which tells the sender it was seen */
+	viewOnce: boolean;
+	/** Play videos with sound */
+	sound: boolean;
+	/** Show GIFs, which come from Giphy and not from Instagram */
+	gifs: boolean;
+	/** How fast voice messages play: 1, 1.5 or 2 */
+	voiceSpeed: number;
+	/** Go on with the voice message that the same person sent right after */
+	voiceAutoplay: boolean;
 };
 
 type PrivacyConfig = {
@@ -32,6 +51,10 @@ type ImageConfig = {
 
 type AdvancedConfig = {
 	debugMode: boolean;
+	/** Most requests the app sends on its own in an hour; 0 means no limit */
+	backgroundLimit?: number;
+	/** Accept only servers whose certificate belongs to Meta */
+	strictConnection?: boolean;
 	dataDir?: string;
 	usersDir?: string;
 	cacheDir?: string;
@@ -172,6 +195,14 @@ const DEFAULT_CONFIG: Config = {
 	chat: {
 		layout: 'compact',
 		colors: true,
+		compact: false,
+		vimKeys: false,
+		reels: true,
+		viewOnce: true,
+		sound: true,
+		gifs: false,
+		voiceSpeed: 1,
+		voiceAutoplay: true,
 	},
 	privacy: {
 		invisibleMode: false,
@@ -182,6 +213,8 @@ const DEFAULT_CONFIG: Config = {
 	},
 	advanced: {
 		debugMode: false,
+		backgroundLimit: DEFAULT_BACKGROUND_LIMIT,
+		strictConnection: true,
 	},
 	image: {},
 };
@@ -198,6 +231,7 @@ export class ConfigManager {
 	private readonly configDir: string;
 	private readonly configFile: string;
 	private readonly logger = createContextualLogger('ConfigManager');
+	private pendingSave: Promise<void> = Promise.resolve();
 
 	private constructor() {
 		this.layout = resolvePathLayout();
@@ -310,6 +344,12 @@ export class ConfigManager {
 	}
 
 	private async saveConfig(): Promise<void> {
+		// One write at a time, or quick changes could mix in the file
+		this.pendingSave = this.pendingSave.then(async () => this.writeConfig());
+		return this.pendingSave;
+	}
+
+	private async writeConfig(): Promise<void> {
 		try {
 			await fs.mkdir(this.configDir, {recursive: true});
 			const yamlContent = yaml.dump(this.config);

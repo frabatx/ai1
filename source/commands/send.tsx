@@ -99,7 +99,9 @@ export default function Send({args: commandArgs, options}: Properties) {
 			const [recipient] = commandArgs;
 			const isJson = options.output === 'json';
 
-			const {threadId} = await resolveThread(client, recipient);
+			const {threadId} = await resolveThread(client, recipient, {
+				isExact: true,
+			});
 
 			if (options.file) {
 				const mediaType = options.type ?? detectMediaType(options.file);

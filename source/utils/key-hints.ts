@@ -1,0 +1,144 @@
+import type {Key} from 'ink';
+
+/** A key and what it does now */
+export type KeyHint = readonly [key: string, action: string];
+
+type KeyHintsState = {
+	readonly screen: 'threads' | 'chat' | 'search';
+	/** The roomier layout can also be left with Esc, as it always could */
+	readonly isCompact: boolean;
+	/** Esc goes from the text to the messages, and from there to the list */
+	readonly hasVimKeys: boolean;
+	readonly isSettingsQuery: boolean;
+	readonly isSelectedUnread: boolean;
+	readonly isRequest: boolean;
+	readonly isReplying: boolean;
+	readonly hasPhoto: boolean;
+	readonly isReacting: boolean;
+	readonly isOpeningViewOnce: boolean;
+	readonly isSelecting: boolean;
+	readonly canOpenSelected: boolean;
+	/** What Enter does to the selected voice message */
+	readonly voiceAction?: 'play' | 'pause';
+	readonly canDownloadSelected: boolean;
+};
+
+type KeyHints = {
+	/** From the most to the least useful */
+	readonly hints: readonly KeyHint[];
+	/** How to go back */
+	readonly back: KeyHint;
+};
+
+/** The keys that work in each part of the chat. */
+export function getKeyHints(state: KeyHintsState): KeyHints {
+	const {isRequest, isReplying, hasVimKeys} = state;
+	if (state.screen === 'search') {
+		return {
+			hints: [
+				['Enter', state.isSettingsQuery ? 'settings' : 'open'],
+				['↑↓', 'choose'],
+			],
+			back: ['Esc', 'cancel'],
+		};
+	}
+
+	if (state.screen === 'threads') {
+		return {
+			hints: [
+				['Enter', 'open'],
+				['Tab', 'folder'],
+				['/', 'chats'],
+				['@', 'people'],
+				['u', state.isSelectedUnread ? 'mark read' : 'mark unread'],
+				['s', 'settings'],
+				['r', 'refresh'],
+			],
+			back: [state.isCompact ? 'q' : 'Esc', 'quit'],
+		};
+	}
+
+	if (state.isOpeningViewOnce) {
+		// The question says how to answer
+		return {hints: [], back: ['Esc', 'cancel']};
+	}
+
+	if (state.isReacting) {
+		return {
+			hints: [
+				['Enter', 'send'],
+				['←→', 'choose'],
+			],
+			back: ['Esc', 'cancel'],
+		};
+	}
+
+	if (state.isSelecting) {
+		const hints: KeyHint[] = [
+			['j/k', 'move'],
+			[
+				'Enter',
+				state.voiceAction ?? (state.canOpenSelected ? 'open' : 'choose'),
+			],
+		];
+		if (hasVimKeys) hints.push(['i', 'write']);
+		if (!isRequest) {
+			hints.push(['r', 'reply'], ['a', 'react'], [':', 'commands']);
+		}
+
+		if (state.canDownloadSelected) hints.push(['d', 'download']);
+		return {hints, back: ['Esc', hasVimKeys ? 'inbox' : 'write']};
+	}
+
+	const toMessages: KeyHint = [hasVimKeys ? 'Esc' : 'Tab', 'messages'];
+	if (isRequest) {
+		return hasVimKeys
+			? {hints: [[':accept', 'to reply']], back: toMessages}
+			: {
+					hints: [[':accept', 'to reply'], toMessages],
+					back: ['Esc', 'back, unseen'],
+				};
+	}
+
+	if (state.hasPhoto) {
+		return {
+			hints: [
+				['Enter', 'send photo'],
+				['Tab', 'how long it stays'],
+			],
+			back: ['Esc', 'remove photo'],
+		};
+	}
+
+	return {
+		hints: [
+			['Enter', isReplying ? 'send reply' : 'send'],
+			...(hasVimKeys && !isReplying ? [] : [['Tab', 'messages'] as const]),
+			[':', 'commands'],
+			['^V', 'photo'],
+		],
+		back: isReplying
+			? ['Esc', 'no reply']
+			: hasVimKeys
+				? toMessages
+				: ['Esc', 'inbox'],
+	};
+}
+
+/** How far a key moves the selection in a list of `count` items, if it does. */
+export function getSelectionStep(
+	input: string,
+	key: Partial<Pick<Key, 'upArrow' | 'downArrow' | 'home' | 'end'>>,
+	count: number,
+): number | undefined {
+	if (key.upArrow) return -1;
+	if (key.downArrow) return 1;
+	if (key.home) return -count;
+	if (key.end) return count;
+	return new Map([
+		['k', -1],
+		['j', 1],
+		['g', -count],
+		['G', count],
+	]).get(input);
+}

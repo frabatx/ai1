@@ -9,12 +9,15 @@ type ThreadItemProperties = {
 	readonly thread: Thread;
 	readonly isSelected: boolean;
 	readonly isHovered: boolean;
+	/** Text written here and not sent yet */
+	readonly draft?: string;
 };
 
 export default function ThreadItem({
 	thread,
 	isSelected,
 	isHovered,
+	draft,
 }: ThreadItemProperties) {
 	const imageProtocol = useImageProtocol();
 	const formatTime = (date: Date) => {
@@ -35,9 +38,11 @@ export default function ThreadItem({
 		return `${days}d`;
 	};
 
-	const lastMessageText = thread.lastMessage
-		? getMessagePreviewText(thread.lastMessage)
-		: '';
+	const lastMessageText = draft
+		? `Draft: ${draft}`
+		: thread.lastMessage
+			? getMessagePreviewText(thread.lastMessage)
+			: '';
 
 	const threadAvatar = thread.users[0]?.profilePicUrl;
 

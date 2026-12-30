@@ -7,11 +7,13 @@ import React, {
 	forwardRef,
 	useCallback,
 } from 'react';
-import {Box, type DOMElement} from 'ink';
-import useContentSize, {
+import {Box, useBoxMetrics, type DOMElement} from 'ink';
+import {
 	findChildAtPosition,
+	findLastChildBefore,
+	getChildLayout,
 	measureAbsoluteLayout,
-} from '../hooks/use-content-size.js';
+} from '../hooks/layout.js';
 import {useMouse} from '../context/mouse-context.js';
 
 /**
@@ -28,10 +30,21 @@ export type ScrollViewRef = {
 	scrollToStart: (fireCallback?: boolean) => void;
 	/** Scroll to the end of the content */
 	scrollToEnd: (fireCallback?: boolean) => void;
+	/** Scroll just enough to show a child, by index */
+	scrollToChild: (index: number) => void;
+	/** Index of the lowest child on screen, or -1 */
+	getLastVisibleChild: () => number;
 	/** Get the current scroll offset */
 	getScrollOffset: () => number;
 	/** Get the total content dimensions */
 	getContentSize: () => {width: number; height: number};
+};
+
+/** Where the user is in the content */
+export type ScrollPosition = {
+	readonly offset: number;
+	/** At the end, and staying there when the content grows */
+	readonly isFollowing: boolean;
 };
 
 type ScrollDirection = 'vertical' | 'horizontal';
@@ -47,9 +60,21 @@ type Props = {
 	/** Direction of scrolling - defaults to 'vertical' */
 	readonly scrollDirection?: ScrollDirection;
 	/** Initial scroll position when component mounts - defaults to 'end' */
-	readonly initialScrollPosition?: 'start' | 'end';
+	readonly initialScrollPosition?: 'start' | 'end' | ScrollPosition;
 	/** Content to be rendered inside the scrollable area */
 	readonly children: ReactNode;
+	/**
+	 * Identifies the first child. When it changes, older content was added
+	 * before it, and what is on screen stays where it is.
+	 */
+	readonly firstChildKey?: string;
+	/**
+	 * Rows that something else takes above it now. When they change, the
+	 * viewport begins further down or up, and the content stays where it is.
+	 */
+	readonly rowsAbove?: number;
+	/** Called when the position changes, also because the content did */
+	readonly onPositionChange?: (position: ScrollPosition) => void;
 	/** Callback that is triggered when the scroll view hits the top */
 	readonly onScrollToStart?: () => void;
 	/** Callback that is triggered when the scroll view hits the bottom */
@@ -72,6 +97,9 @@ const ScrollView = forwardRef<ScrollViewRef | undefined, Props>(
 			children,
 			scrollDirection = 'vertical',
 			initialScrollPosition = 'end',
+			firstChildKey,
+			rowsAbove = 0,
+			onPositionChange,
 			onScrollToStart,
 			onScrollToEnd,
 			mouseScrollLines,
@@ -79,44 +107,70 @@ const ScrollView = forwardRef<ScrollViewRef | undefined, Props>(
 		}: Props,
 		ref: React.Ref<ScrollViewRef | undefined>,
 	) => {
-		// eslint-disable-next-line @typescript-eslint/no-restricted-types
-		const containerRef = useRef<DOMElement | null>(null);
+		const containerRef = useRef<DOMElement>(null as unknown as DOMElement);
 		// eslint-disable-next-line @typescript-eslint/no-restricted-types
 		const viewportRef = useRef<DOMElement | null>(null);
-		const [offset, setOffset] = useState<number>(0);
-		const contentSize = useContentSize(containerRef);
+		const isVertical = scrollDirection === 'vertical';
+		const [position, setPosition] = useState<ScrollPosition>(
+			typeof initialScrollPosition === 'object'
+				? initialScrollPosition
+				: {offset: 0, isFollowing: initialScrollPosition === 'end'},
+		);
+		// The new height comes one render after the rows that are above
+		const [viewport, setViewport] = useState({height, rowsAbove});
+		if (viewport.height !== height) {
+			setViewport({height, rowsAbove});
+			const added = rowsAbove - viewport.rowsAbove;
+			if (added !== 0 && !position.isFollowing) {
+				setPosition({
+					...position,
+					offset: Math.max(0, position.offset + added),
+				});
+			}
+		}
 
-		// Track whether boundary callbacks should fire on the next offset change.
-		// This avoids calling parent setState inside a state updater
-		const fireBoundaryCallbacksRef = useRef(false);
+		// The container never shrinks, so its size is the size of the content
+		const content = useBoxMetrics(containerRef);
+		const contentLength = isVertical ? content.height : content.width;
+		const maxOffset = Math.max(
+			0,
+			contentLength - (isVertical ? height : width),
+		);
+		const offset = position.isFollowing
+			? maxOffset
+			: Math.min(position.offset, maxOffset);
 
-		// Fire boundary callbacks after offset settles, outside of render
+		// Several events can come before the next render
+		const latestRef = useRef({offset, maxOffset});
+		latestRef.current = {offset, maxOffset};
+
+		const isMeasured = contentLength > 0;
+		const isAtEnd = offset >= maxOffset;
 		useEffect(() => {
-			if (!fireBoundaryCallbacksRef.current) return;
-			fireBoundaryCallbacksRef.current = false;
+			if (isMeasured) onPositionChange?.({offset, isFollowing: isAtEnd});
+		}, [isMeasured, offset, isAtEnd, onPositionChange]);
 
-			const maxOffset =
-				scrollDirection === 'vertical'
-					? contentSize.height - height
-					: contentSize.width - width;
-
-			if (onScrollToStart && offset === 0) {
-				onScrollToStart();
+		// Older content was added above: move down by as much
+		const measuredRef = useRef({firstChildKey, contentLength});
+		useEffect(() => {
+			const previous = measuredRef.current;
+			// The new size comes one render after the new children
+			if (contentLength === previous.contentLength) return;
+			measuredRef.current = {firstChildKey, contentLength};
+			if (
+				previous.contentLength > 0 &&
+				previous.firstChildKey !== firstChildKey
+			) {
+				setPosition(current =>
+					current.isFollowing
+						? current
+						: {
+								...current,
+								offset: current.offset + contentLength - previous.contentLength,
+							},
+				);
 			}
-
-			if (onScrollToEnd && maxOffset > 0 && offset >= maxOffset) {
-				onScrollToEnd();
-			}
-		}, [
-			offset,
-			contentSize.height,
-			contentSize.width,
-			height,
-			width,
-			scrollDirection,
-			onScrollToStart,
-			onScrollToEnd,
-		]);
+		}, [contentLength, firstChildKey]);
 
 		/**
 		 * Scroll to a specific offset, clamping to valid bounds.
@@ -124,59 +178,73 @@ const ScrollView = forwardRef<ScrollViewRef | undefined, Props>(
 		 */
 		const scrollTo = useCallback(
 			(
-				currentOffset: number | ((currentOffset: number) => number),
+				requested: number | ((currentOffset: number) => number),
 				fireCallback = true,
 			) => {
-				fireBoundaryCallbacksRef.current = fireCallback;
-				setOffset(currentValue => {
-					const requestedOffset =
-						typeof currentOffset === 'number'
-							? currentOffset
-							: currentOffset(currentValue);
-
-					// Clamp offset to valid scrollable range
-					const maxOffset =
-						scrollDirection === 'vertical'
-							? contentSize.height - height
-							: contentSize.width - width;
-
-					return Math.max(0, Math.min(maxOffset, requestedOffset));
+				const latest = latestRef.current;
+				const wanted =
+					typeof requested === 'number' ? requested : requested(latest.offset);
+				const next = Math.round(
+					Math.max(0, Math.min(latest.maxOffset, wanted)),
+				);
+				latest.offset = next;
+				setPosition({
+					offset: next,
+					isFollowing:
+						initialScrollPosition !== 'start' && next >= latest.maxOffset,
 				});
+
+				if (!fireCallback) return;
+				if (next === 0) onScrollToStart?.();
+				if (latest.maxOffset > 0 && next >= latest.maxOffset) {
+					onScrollToEnd?.();
+				}
 			},
-			[contentSize.height, contentSize.width, height, width, scrollDirection],
+			[initialScrollPosition, onScrollToStart, onScrollToEnd],
 		);
 
-		const scrollToStart = useCallback((fireCallback = true) => {
-			fireBoundaryCallbacksRef.current = fireCallback;
-			setOffset(0);
-		}, []);
+		const scrollToStart = useCallback(
+			(fireCallback = true) => {
+				scrollTo(0, fireCallback);
+			},
+			[scrollTo],
+		);
 
 		const scrollToEnd = useCallback(
 			(fireCallback = true) => {
-				fireBoundaryCallbacksRef.current = fireCallback;
-				setOffset(
-					scrollDirection === 'vertical'
-						? Math.max(0, contentSize.height - height)
-						: Math.max(0, contentSize.width - width),
-				);
+				scrollTo(Number.MAX_SAFE_INTEGER, fireCallback);
 			},
-			[contentSize.height, contentSize.width, height, width, scrollDirection],
+			[scrollTo],
 		);
 
-		const getScrollOffset = useCallback(() => {
-			return offset;
-		}, [offset]);
-
-		const getContentSize = useCallback(() => {
-			return contentSize;
-		}, [contentSize]);
+		const scrollToChild = useCallback(
+			(index: number) => {
+				const layout = getChildLayout(containerRef.current, index);
+				if (!layout) return;
+				const start = isVertical ? layout.y : layout.x;
+				const length = isVertical ? layout.height : layout.width;
+				const viewport = isVertical ? height : width;
+				scrollTo(current => {
+					if (start < current || length > viewport) return start;
+					return Math.max(current, start + length - viewport);
+				}, false);
+			},
+			[scrollTo, isVertical, height, width],
+		);
 
 		useImperativeHandle(ref, () => ({
 			scrollTo,
 			scrollToStart,
 			scrollToEnd,
-			getScrollOffset,
-			getContentSize,
+			scrollToChild,
+			getLastVisibleChild: () =>
+				findLastChildBefore(
+					containerRef.current,
+					latestRef.current.offset + (isVertical ? height : width),
+					isVertical,
+				),
+			getScrollOffset: () => latestRef.current.offset,
+			getContentSize: () => ({width: content.width, height: content.height}),
 		}));
 
 		// Handle mouse scroll and click events internally
@@ -239,42 +307,25 @@ const ScrollView = forwardRef<ScrollViewRef | undefined, Props>(
 			{isActive: mouseScrollLines !== undefined || onChildClick !== undefined},
 		);
 
-		// Set initial scroll position only once when component mounts
-		useEffect(() => {
-			if (!containerRef?.current) {
-				return;
-			}
-
-			if (initialScrollPosition === 'end') {
-				setOffset(
-					scrollDirection === 'vertical'
-						? Math.max(0, contentSize.height - height)
-						: Math.max(0, contentSize.width - width),
-				);
-			} else {
-				setOffset(0);
-			}
-			// eslint-disable-next-line react-hooks/exhaustive-deps
-		}, [containerRef.current]);
-
 		return (
 			<Box
 				ref={viewportRef}
-				flexDirection={scrollDirection === 'horizontal' ? 'row' : 'column'}
+				flexDirection={isVertical ? 'column' : 'row'}
 				overflow="hidden"
 				width={width}
 				height={height}
 			>
 				<Box
 					ref={containerRef}
-					width={scrollDirection === 'horizontal' ? undefined : '100%'}
-					height={scrollDirection === 'vertical' ? undefined : '100%'}
-					flexDirection={scrollDirection === 'horizontal' ? 'row' : 'column'}
+					flexShrink={0}
+					width={isVertical ? '100%' : undefined}
+					height={isVertical ? undefined : '100%'}
+					flexDirection={isVertical ? 'column' : 'row'}
 					// Apply negative margin to shift content based on scroll offset
 					// Note: margin is used instead of padding as it properly moves content out of view
-					marginTop={scrollDirection === 'vertical' ? -offset : undefined}
+					marginTop={isVertical ? -offset : undefined}
 					// Note: the positive offset is not a typo. From testing somehow it is the correct way for setting horizontal offset
-					marginLeft={scrollDirection === 'horizontal' ? offset : undefined}
+					marginLeft={isVertical ? undefined : offset}
 				>
 					{children}
 				</Box>

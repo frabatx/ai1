@@ -24,7 +24,7 @@ Every command that targets a thread accepts a `<thread>` argument resolved in th
 
 1. **Thread ID** (20+ digit number like `340282366920938463...`) — direct, zero extra API calls
 2. **Username** — exact Instagram username (e.g. `johndoe`)
-3. **Thread title** — fuzzy search across inbox (e.g. `"Book Club"`)
+3. **Thread title** — fuzzy search across inbox (e.g. `"Book Club"`); it must be exact for `send`, `reply` and `unsend`, which take a single word only as a username (for a group called with one word, pass its thread ID)
 
 **Best practice for multi-step workflows:** call `inbox --output json` first to get thread IDs,
 then pass those IDs directly to subsequent commands. This avoids redundant search API calls and

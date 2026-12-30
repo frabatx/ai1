@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {ConfigManager} from './config.js';
 import {createContextualLogger} from './utils/logger.js';
+import type {RequestPause} from './utils/request-guard.js';
 
 export type SerializedState = Record<string, any>;
 
@@ -97,6 +98,30 @@ export class SessionManager {
 		}
 	}
 
+	/** Remembers a pause asked by Instagram, so that it outlives the app. */
+	public async saveRequestPause(pause: RequestPause): Promise<void> {
+		try {
+			await this.ensureSessionDir();
+			await fs.writeFile(this.getRequestPausePath(), JSON.stringify(pause));
+		} catch (error) {
+			this.logger.error('Error saving the pause of requests:', error);
+		}
+	}
+
+	public async loadRequestPause(): Promise<RequestPause | undefined> {
+		try {
+			const {pausedUntil, strikes} = JSON.parse(
+				await fs.readFile(this.getRequestPausePath(), 'utf8'),
+			) as RequestPause;
+			return Number.isFinite(pausedUntil) && Number.isFinite(strikes)
+				? {pausedUntil, strikes}
+				: undefined;
+		} catch {
+			// Almost always missing: Instagram never asked to slow down
+			return undefined;
+		}
+	}
+
 	private getDefaultUsername(): string | undefined {
 		const current = this.configManager.get('login.currentUsername');
 		if (current) {
@@ -112,12 +137,22 @@ export class SessionManager {
 	}
 
 	private getSessionPath(): string {
+		return path.join(this.getUserDirectory(), 'session.ts.json');
+	}
+
+	private getRequestPausePath(): string {
+		return path.join(this.getUserDirectory(), 'request-pause.json');
+	}
+
+	private getUserDirectory(): string {
 		if (!this.username) {
 			throw new Error('Username is not set');
 		}
 
-		const usersDirectory = this.configManager.get('advanced.usersDir');
-		return path.join(usersDirectory, this.username, 'session.ts.json');
+		return path.join(
+			this.configManager.get('advanced.usersDir'),
+			this.username,
+		);
 	}
 
 	private async ensureSessionDir(): Promise<string> {

@@ -21,11 +21,11 @@ Terminal (stdin)
 | ------------------------------------- | ---------------------------------------------------------------- |
 | `source/utils/mouse.ts`               | Low-level ANSI mouse protocol parser (SGR + X11 formats)         |
 | `source/ui/context/mouse-context.tsx` | `MouseProvider` context and `useMouse()` hook                    |
-| `source/ui/hooks/use-content-size.ts` | Layout utilities: `measureAbsoluteLayout`, `findChildAtPosition` |
+| `source/ui/hooks/layout.ts`           | Layout utilities: `measureAbsoluteLayout`, `findChildAtPosition` |
 
 ## Layout Utilities
 
-All layout utilities live in `source/ui/hooks/use-content-size.ts`.
+All layout utilities live in `source/ui/hooks/layout.ts`.
 
 ### `measureAbsoluteLayout(node)`
 

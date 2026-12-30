@@ -24,6 +24,14 @@ export function getCommandSuggestions(
 	return suggestions;
 }
 
+/** Whether a command can run as it is, with nothing else to type. */
+export function isCompleteCommand(name: string): boolean {
+	return (
+		Object.hasOwn(chatCommands, name) &&
+		chatCommands[name]!.description.endsWith(`Usage: :${name}`)
+	);
+}
+
 /**
  * Provides file path suggestions for autocomplete.
  * @param query The partial path input by the user.

@@ -7,8 +7,14 @@
  * inputs that renders each character as the mask character.
  */
 import React, {useState, useEffect} from 'react';
-import {Text, useInput} from 'ink';
+import {Text, useInput, type Key} from 'ink';
 import chalk from 'chalk';
+import {
+	getNextOffset,
+	getPreviousOffset,
+	graphemeLength,
+	splitCharacters,
+} from '../../utils/text-utils.js';
 
 type TextInputProperties = {
 	/** Current text value (controlled). */
@@ -25,12 +31,32 @@ type TextInputProperties = {
 	readonly showCursor?: boolean;
 	/** Mask character for password-style inputs (e.g. '*'). When set, each character is displayed as this character instead of its actual value. */
 	readonly mask?: string;
+	/** Keys that whoever uses this wants for something else */
+	readonly isIgnored?: (input: string, key: Key) => boolean;
 	/**
 	 * External cursor offset. When set, overrides the internal cursor position.
 	 * A new object reference on every call is enough to re-trigger the effect —
 	 * no timestamp or counter needed.
 	 */
 	readonly cursorOffset?: {offset: number};
+};
+
+/** What a key deletes: a character, or more together with Ctrl. */
+const getDeletedRange = (
+	text: string,
+	cursor: number,
+	{isForward, control}: {isForward: boolean; control: string | undefined},
+): [start: number, end: number] => {
+	if (control === 'u') return [0, cursor];
+	if (control === 'w') {
+		return [text.slice(0, cursor).search(/\S*\s*$/), cursor];
+	}
+
+	// Any other key with Ctrl does nothing
+	if (control) return [cursor, cursor];
+	return isForward
+		? [cursor, getNextOffset(text, cursor)]
+		: [getPreviousOffset(text, cursor), cursor];
 };
 
 export default function TextInput({
@@ -41,6 +67,7 @@ export default function TextInput({
 	focus = true,
 	showCursor = true,
 	mask,
+	isIgnored,
 	cursorOffset: externalCursorOffset,
 }: TextInputProperties) {
 	const [internalCursorOffset, setInternalCursorOffset] = useState(
@@ -74,8 +101,9 @@ export default function TextInput({
 	// Regex to detect mouse escape sequences that Ink's input pipeline delivers
 	// to useInput with the leading ESC already stripped.
 	// SGR format: [<button;col;row[mM]   X11 format: [M + 3 raw bytes
+	// The terminal window gaining or losing focus arrives the same way: [I and [O
 
-	const MOUSE_INPUT_RE = /^\[(<\d+;\d+;\d+[Mm]|M[\s\S]{3})/;
+	const TERMINAL_REPORT_RE = /^\[(<\d+;\d+;\d+[Mm]|M[\s\S]{3}|[IO]$)/;
 
 	useInput(
 		(input, key) => {
@@ -89,13 +117,15 @@ export default function TextInput({
 				return;
 			}
 
+			if (isIgnored?.(input, key)) return;
+
 			if (key.return) {
 				onSubmit?.(originalValue);
 				return;
 			}
 
-			// Discard mouse escape sequences that leak through Ink's input pipeline
-			if (MOUSE_INPUT_RE.test(input)) {
+			// Discard reports of the terminal that leak through Ink's input pipeline
+			if (TERMINAL_REPORT_RE.test(input)) {
 				return;
 			}
 
@@ -104,34 +134,31 @@ export default function TextInput({
 
 			if (key.leftArrow) {
 				if (showCursor) {
-					nextCursorOffset = Math.max(0, nextCursorOffset - 1);
+					nextCursorOffset = getPreviousOffset(originalValue, nextCursorOffset);
 				}
 			} else if (key.rightArrow) {
 				if (showCursor) {
-					nextCursorOffset = Math.min(
-						originalValue.length,
-						nextCursorOffset + 1,
-					);
+					nextCursorOffset = getNextOffset(originalValue, nextCursorOffset);
 				}
-			} else if (key.backspace) {
-				if (internalCursorOffset > 0) {
-					nextValue =
-						originalValue.slice(0, internalCursorOffset - 1) +
-						originalValue.slice(internalCursorOffset);
-					nextCursorOffset = internalCursorOffset - 1;
-				}
-			} else if (key.delete) {
-				if (internalCursorOffset < originalValue.length) {
-					nextValue =
-						originalValue.slice(0, internalCursorOffset) +
-						originalValue.slice(internalCursorOffset + 1);
-				}
+			} else if (key.home || (key.ctrl && input === 'a')) {
+				nextCursorOffset = 0;
+			} else if (key.end || (key.ctrl && input === 'e')) {
+				nextCursorOffset = originalValue.length;
+			} else if (key.backspace || key.delete || key.ctrl) {
+				const [start, end] = getDeletedRange(originalValue, nextCursorOffset, {
+					isForward: key.delete,
+					control: key.ctrl ? input : undefined,
+				});
+				nextValue = originalValue.slice(0, start) + originalValue.slice(end);
+				nextCursorOffset = start;
 			} else {
+				// An Enter that comes together with a text is not a request to send it
+				const text = input.replace(/\r$/, '').replaceAll('\r', '\n');
 				nextValue =
 					originalValue.slice(0, internalCursorOffset) +
-					input +
+					text +
 					originalValue.slice(internalCursorOffset);
-				nextCursorOffset = internalCursorOffset + input.length;
+				nextCursorOffset = internalCursorOffset + text.length;
 			}
 
 			// Clamp
@@ -153,7 +180,7 @@ export default function TextInput({
 	const value = originalValue;
 	// If a mask character is provided, replace every character for display only.
 	// The real value is unchanged and still passed to onChange/onSubmit.
-	const displayValue = mask ? mask.repeat([...value].length) : value;
+	const displayValue = mask ? mask.repeat(graphemeLength(value)) : value;
 	let renderedValue = displayValue;
 	let renderedPlaceholder: string | undefined = placeholder
 		? chalk.grey(placeholder)
@@ -167,10 +194,19 @@ export default function TextInput({
 
 		renderedValue = displayValue.length > 0 ? '' : chalk.inverse(' ');
 
-		let i = 0;
-		for (const char of displayValue) {
-			renderedValue += i === internalCursorOffset ? chalk.inverse(char) : char;
-			i++;
+		// A masked value has one mark per character, whatever its length
+		const displayOffset = mask
+			? graphemeLength(value.slice(0, internalCursorOffset))
+			: internalCursorOffset;
+		for (const {segment, index} of splitCharacters(displayValue)) {
+			const isUnderCursor =
+				index <= displayOffset && displayOffset < index + segment.length;
+			// An inverted line break would not be visible
+			renderedValue += isUnderCursor
+				? segment === '\n'
+					? `${chalk.inverse(' ')}\n`
+					: chalk.inverse(segment)
+				: segment;
 		}
 
 		if (displayValue.length > 0 && internalCursorOffset === value.length) {

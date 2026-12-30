@@ -58,7 +58,9 @@ export default function Unsend({args: commandArgs, options}: Properties) {
 			const [threadQuery] = commandArgs;
 			const isJson = options.output === 'json';
 
-			const {threadId} = await resolveThread(client, threadQuery);
+			const {threadId} = await resolveThread(client, threadQuery, {
+				isExact: true,
+			});
 
 			await client.unsendMessage(threadId, options.messageId);
 
