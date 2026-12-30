@@ -2,19 +2,22 @@
 
 ## On this computer
 
-| What                          | Where                                            | How long                                                  |
-| ----------------------------- | ------------------------------------------------ | --------------------------------------------------------- |
-| Messages, names, drafts       | Memory                                           | Until the app closes                                      |
-| Photos, videos, voices        | Memory                                           | Until something else takes their place, or the app closes |
-| What `d` and `:download` save | Downloads folder                                 | Until you delete it                                       |
-| Session                       | `<data>/instagram/<username>/session`, encrypted | Until `ai1 logout`, or until someone else logs in         |
-| Pause asked by the service    | Next to the session                              | Has only a time and a number                              |
-| Settings                      | `config.yaml`                                    | Has the username, no secrets                              |
-| Logs                          | `<logs>/session-*.log`                           | Those older than two weeks go when the app opens          |
+| What                          | Where                                            | How long                                                     |
+| ----------------------------- | ------------------------------------------------ | ------------------------------------------------------------ |
+| Messages, names, drafts       | Memory                                           | Until the app closes                                         |
+| Photos, videos, voices        | Memory                                           | Until something else takes their place, or the app closes    |
+| What `d` and `:download` save | Downloads folder                                 | Until you delete it                                          |
+| Session of Instagram          | `<data>/instagram/<username>/session`, encrypted | Until `ai1 logout`, or until someone else logs in            |
+| Codes and key of Telegram     | `<data>/telegram/session`, encrypted             | Until `ai1 logout`, or until someone else logs in            |
+| Keys and chats of WhatsApp    | `<data>/whatsapp/account`, encrypted             | Until `ai1 logout`, or until the phone unlinks this computer |
+| Pause asked by the service    | Next to the session                              | Has only a time and a number                                 |
+| Settings                      | `config.yaml`                                    | Has the username, no secrets                                 |
+| Logs                          | `<logs>/session-*.log`                           | Those older than two weeks go when the app opens             |
 
 All of them can be read only by the user of the computer who made them.
 
 - **Session**: AES-256-GCM, with a random key that is in the Keychain on macOS. Where there is no Keychain the key is in a file next to the data: it protects a session copied on its own, not one copied with its key. `AI1_KEY_FILE` puts it elsewhere. A key file that others can read is refused, and without its key a session can't be opened: log in again.
+- **The file of WhatsApp** has the keys that open its messages and, for each chat, its id (which can be a phone number), the id and the time of the last message and until when you have read. No texts and no names.
 - **More windows**: a session removed or changed by another window is not written again by the ones still open. They take turns on each file (`storage/with-lock.ts`).
 - **View-once media** is never saved, and its sender is always told.
 - **Sounds and videos** go to FFmpeg through a pipe. When the index of an MP4 is at its end, `media/mp4-index.ts` moves it first in memory, so that FFmpeg needs no temporary file.
@@ -24,22 +27,26 @@ All of them can be read only by the user of the computer who made them.
 
 ## While they travel
 
-`connectors/instagram/secure-connections.ts` checks every connection of the app, whichever library opens it:
+Every connection to Instagram and WhatsApp is checked, whichever library opens it (`connectors/secure-connections.ts`):
 
-- the server must be one of Instagram (`known-servers.ts`);
+- the server must be one of that service (`connectors/instagram/known-servers.ts`, `connectors/whatsapp/worker/network.ts`);
 - its certificate must come from one of the public authorities that Node.js brings with it, not from one added to the computer, and must belong to Meta.
 
 Otherwise the connection is closed before anything is sent. A redirect is never followed. The proxies in the environment (`HTTPS_PROXY`) are not used, and if Node.js itself is told to use them (`NODE_USE_ENV_PROXY`) the app does not open. So a company proxy, or an antivirus that reads encrypted traffic, makes the app stop rather than go through it. `instagram.strictConnection` turns this off for who needs that proxy and trusts it; certificates are still checked by Node.js, with those added to the computer.
 
-GIFs are kept by Giphy: they are not loaded until `instagram.gifs` is on. What is opened in the browser with `o` follows the rules of the browser.
+**Telegram** has a protocol of its own instead of certificates. The addresses of its servers and the keys that only they can answer to are written in the library, and nothing else is used: see [telegram.md](telegram.md#safety).
 
-The settings (`s` in the list) show which servers were reached and who they belong to.
+**WhatsApp** encrypts messages from one phone to the other, and its library runs in a process of its own, which reads only its own code and reaches only its own servers: see [whatsapp.md](whatsapp.md#a-process-of-its-own). There is no way to turn its checks off.
+
+The GIFs of Instagram are kept by Giphy: they are not loaded until `instagram.gifs` is on. What is opened in the browser with `o` follows the rules of the browser.
+
+The settings (`s` in the list) show which servers of Instagram were reached and who they belong to.
 
 ## What this can't do
 
 - A program that runs with your user, or who controls the computer, can read the screen, the keyboard and the memory of the app.
-- The service reads what you write, as with its own app. Instagram chats that are encrypted end to end are not supported.
-- Each library in `package.json` can do all that the app does: that is why there are few.
+- Instagram and Telegram can read what you write, as with their own apps: the chats that are encrypted end to end are not supported there. WhatsApp can't, but it knows who you write to and when.
+- Each library in `package.json`, apart from the one of WhatsApp, can do all that the app does: that is why there are few.
 
 ## For who writes code
 

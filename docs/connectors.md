@@ -6,7 +6,8 @@ A connector is what stands between the screen and a messaging service, and has t
 graph LR
     UI["ui: the screen"] --> H["chat/hub.ts: Hub"]
     H --> I["connectors/instagram"]
-    H --> T["connectors/telegram, one day"]
+    H --> T["connectors/telegram"]
+    H --> W["connectors/whatsapp"]
     H --> D["demo: made-up chats"]
 ```
 
@@ -39,7 +40,7 @@ Two services can call different things with the same id. The `Hub` puts the name
 
 1. A folder in `source/connectors/` with a `Service`: who it is, its settings, whether someone has logged in and how to open it. See `connectors/instagram/service.ts`.
 2. Its line in `source/connectors/services.ts`: the commands find it there.
-3. `source/commands/login/<service>.tsx` and `logout/<service>.tsx`: they become `ai1 login <service>` and `ai1 logout <service>`. To log in by framing a code with the phone there is `ui/components/qr-code.tsx`.
+3. `source/commands/login/<service>.tsx` and `logout/<service>.tsx`: they become `ai1 login <service>` and `ai1 logout <service>`. To log in by framing a code with the phone there is `ui/components/qr-login.tsx`.
 4. Tests of how it reads what the service answers, with made-up answers.
 
-`source/demo/demo-connector.ts` is the shortest connector there is, and a good place to start reading.
+`source/demo/demo-connector.ts` is the shortest connector there is, and a good place to start reading. [telegram.md](telegram.md) and [whatsapp.md](whatsapp.md) say how the real ones work.

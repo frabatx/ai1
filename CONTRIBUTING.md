@@ -36,7 +36,7 @@ source/
 ├── media/            Photos, videos, voice messages and the clipboard
 ├── storage/          Secrets on the disk
 ├── ui/               The screen: views, components, hooks
-├── demo/             A made-up service, left out of what is installed
+├── demo/             Made-up chats, left out of what is installed
 └── utils/
 ```
 
