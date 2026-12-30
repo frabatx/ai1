@@ -129,6 +129,13 @@ const explainRefusal = (error: tl.RpcError): string => {
 		: `Telegram refused it (${getKind(text)})`;
 };
 
+/** For the logs: only the reasons known here, as a service could say anything */
+export const describeRefusal = ({kind}: TelegramError): string =>
+	/^[A-Z_]{1,60}$/.test(kind) &&
+	(kind.endsWith('_WAIT_N') || explanations.some(([kinds]) => kinds.test(kind)))
+		? kind
+		: 'another reason';
+
 /** An error of the library, as something that can be shown. */
 export function explain(error: unknown): unknown {
 	if (tl.RpcError.is(error)) {

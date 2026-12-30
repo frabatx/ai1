@@ -25,7 +25,12 @@ import {ChatLists, loadChats} from './chat-lists.js';
 import type {ChatGroup} from './chats.js';
 import {TelegramConnection} from './connection.js';
 import {downloadFile} from './downloads.js';
-import {explain, loginAgainMessage, TelegramError} from './errors.js';
+import {
+	describeRefusal,
+	explain,
+	loginAgainMessage,
+	TelegramError,
+} from './errors.js';
 import {loadHistory} from './history.js';
 import {makeLibrary} from './library.js';
 import {LiveUpdates} from './live-updates.js';
@@ -525,7 +530,8 @@ export class TelegramClient
 			return;
 		}
 
-		const kind = problem instanceof TelegramError ? ` (${problem.kind})` : '';
-		this.logger.error(`Failed to ${what}${kind}`, problem);
+		const reason =
+			problem instanceof TelegramError ? ` (${describeRefusal(problem)})` : '';
+		this.logger.error(`Failed to ${what}${reason}`, problem);
 	}
 }

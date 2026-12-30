@@ -307,7 +307,10 @@ test.serial(
 		server.pushMessage(makeMessage(11, ALICE, {message: secret}));
 		await until(() => getEvents('message').length === 1);
 		server.answer('messages.sendMessage', () =>
-			refuse(400, 'STRANGE_2001_ERROR'),
+			refuse(400, 'ALICE_2001_ERROR'),
+		);
+		server.answer('messages.sendReaction', () =>
+			refuse(400, 'REACTION_INVALID'),
 		);
 		server.answer('messages.getHistory', () => {
 			throw new Error(`Alice said: ${secret}`);
@@ -316,6 +319,7 @@ test.serial(
 			makeDialogs([makeDialog(ALICE, 11)], [makeMessage(11, ALICE)]),
 		);
 		await t.throwsAsync(client.sendText(alice, secret));
+		await t.throwsAsync(client.sendReaction(alice, `${alice}/11`, '👍'));
 		await t.throwsAsync(client.getMessages(alice, {limit: 5}));
 		await client.getThreads('main', {limit: 5});
 		await client.close();
@@ -332,10 +336,8 @@ test.serial(
 			t.notRegex(text, /alice|stone|2001/i);
 		}
 
-		t.true(
-			fs
-				.readFileSync(getLogger().getLogFilePath(), 'utf8')
-				.includes('Failed to send a message'),
-		);
+		const written = fs.readFileSync(getLogger().getLogFilePath(), 'utf8');
+		t.true(written.includes('Failed to send a message (another reason)'));
+		t.true(written.includes('Failed to send a reaction (REACTION_INVALID)'));
 	},
 );
