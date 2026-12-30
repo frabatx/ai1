@@ -64,7 +64,7 @@ test.serial('settings change with the arrows, and at once', async t => {
 	};
 
 	await delay(100);
-	t.regex(getFrame(), /❯ Thumbnails +‹ small ›/);
+	t.regex(getFrame(), /❯ Thumbnails +‹ medium ›/);
 	t.true(getFrame().includes('All is well'));
 	await press(RIGHT);
 	t.true(getFrame().includes('‹ large ›'));

@@ -1,9 +1,6 @@
-import type {
-	ChatState,
-	Message,
-	ReactionEvent,
-	ViewOnceMessage,
-} from './types.js';
+import {PREVIEW_WIDTH} from '../media/photo.js';
+import type {MediaToSend, MediaView} from '../media/to-send.js';
+import type {Message, ReactionEvent} from './types.js';
 import {getMessagePreviewText, mergeMessages} from './thread-utils.js';
 
 /** Whether a view-once message came without what the other one has. */
@@ -13,27 +10,27 @@ const isPartOf = (message: Message, other: Message): boolean =>
 	(other.itemType === 'media' ||
 		(other.itemType === 'view_once' && other.media !== undefined));
 
-/** Puts a message that has just arrived in its chat, if it is the open one. */
-export function receiveMessage(state: ChatState, message: Message): ChatState {
-	if (state.currentThread?.id !== message.threadId) return state;
-
-	const known = state.messages.find(({id}) => id === message.id);
-	if (known && !known.delivery && !isPartOf(known, message)) return state;
+/** Puts a message that has just arrived among the others of its chat. */
+export function receiveMessage(
+	messages: Message[],
+	message: Message,
+): Message[] {
+	const known = messages.find(({id}) => id === message.id);
+	if (known && !known.delivery && !isPartOf(known, message)) return messages;
 
 	// What was sent from here comes back too: it takes its own place
-	const sending = state.messages.find(
-		other =>
-			message.isOutgoing &&
-			other.delivery === 'sending' &&
-			getMessagePreviewText(other) === getMessagePreviewText(message),
+	const sending =
+		known ??
+		messages.find(
+			other =>
+				message.isOutgoing &&
+				other.delivery === 'sending' &&
+				getMessagePreviewText(other) === getMessagePreviewText(message),
+		);
+	return mergeMessages(
+		messages.filter(other => other !== sending),
+		[message],
 	);
-	return {
-		...state,
-		messages: mergeMessages(
-			state.messages.filter(other => other !== sending),
-			[message],
-		),
-	};
 }
 
 /** Puts a message that was changed in the place of what it was. */
@@ -58,34 +55,74 @@ export function addReaction(
 	});
 }
 
-/** A text written here, or a photo sent from here that disappears */
+/** A text written here, or a photo or a video sent from here */
+export type OwnContent =
+	| {readonly text: string}
+	| {readonly media: MediaToSend; readonly view: MediaView};
+
 export type OwnMessage = {
 	readonly id: string;
 	readonly threadId: string;
+	readonly username: string;
+	readonly content: OwnContent;
 	readonly replyTo?: Message;
 	readonly delivery: 'sending' | 'sent';
-} & ({readonly text: string} | {readonly view: ViewOnceMessage['viewMode']});
+};
 
-/** @param lastTime of the message it goes after */
+/** Where the screen finds a photo that is still only here, whole or small */
+export const getOwnRef = (
+	{sendingId}: MediaToSend,
+	size: 'whole' | 'preview',
+): string => `own:${size}:${sendingId}`;
+
+export const isOwnRef = (ref: string): boolean => ref.startsWith('own:');
+
+function getOwnContent(content: OwnContent) {
+	if ('text' in content) return {itemType: 'text', text: content.text} as const;
+
+	const {media, view} = content;
+	const {kind, width, height} = media;
+	const whole = {ref: getOwnRef(media, 'whole'), width, height};
+	const preview = {
+		ref: getOwnRef(media, 'preview'),
+		width: PREVIEW_WIDTH,
+		height: Math.round((height * PREVIEW_WIDTH) / width),
+	};
+	const photos = width > PREVIEW_WIDTH ? [preview, whole] : [whole];
+	return view === 'keep'
+		? ({
+				itemType: 'media',
+				media: {
+					id: media.sendingId,
+					kind,
+					photos: kind === 'photo' ? photos : [],
+					videos: [],
+				},
+			} as const)
+		: ({
+				itemType: 'view_once',
+				viewMode: view,
+				mediaKind: kind,
+				openCount: 0,
+			} as const);
+}
+
+/** Something written here, as the others will see it. */
 export function makeOwnMessage(
-	own: OwnMessage & {readonly username: string},
-	lastTime: number,
+	own: OwnMessage,
+	messages: readonly Message[],
 ): Message {
 	const {replyTo} = own;
+	const last = messages.findLast(({delivery}) => delivery !== 'sending');
 	return {
 		id: own.id,
 		threadId: own.threadId,
-		...('text' in own
-			? {itemType: 'text', text: own.text}
-			: {
-					itemType: 'view_once',
-					viewMode: own.view,
-					mediaKind: 'photo',
-					openCount: 0,
-				}),
+		...getOwnContent(own.content),
 		delivery: own.delivery,
 		// After the others, even if this clock and the one of the service differ
-		timestamp: new Date(Math.max(Date.now(), lastTime + 1)),
+		timestamp: new Date(
+			Math.max(Date.now(), (last?.timestamp.getTime() ?? 0) + 1),
+		),
 		userId: '',
 		username: own.username,
 		isOutgoing: true,
@@ -100,19 +137,15 @@ export function makeOwnMessage(
 }
 
 /**
- * Shows something sent from here, first while it is on its way and then, in place of
- * `replacedId`, with the id the service gave it.
+ * Adds something sent from here, first while it is on its way and then, in place
+ * of `replacedId`, with the id the service gave it.
  */
 export function addOwnMessage(
-	state: ChatState,
+	messages: Message[],
 	message: Message,
 	replacedId?: string,
-): ChatState {
-	const others = state.messages.filter(({id}) => id !== replacedId);
-	const isOpen = state.currentThread?.id === message.threadId;
+): Message[] {
+	const others = messages.filter(({id}) => id !== replacedId);
 	const isKnown = others.some(({id}) => id === message.id);
-	return {
-		...state,
-		messages: !isOpen || isKnown ? others : [...others, message],
-	};
+	return isKnown ? others : mergeMessages(others, [message]);
 }

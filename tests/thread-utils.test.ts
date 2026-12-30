@@ -117,7 +117,8 @@ test('after missing more than a page the chat starts again from the latest', t =
 		{before: new Set(['a', 'b']), isWhole: false},
 	);
 	t.true(hasGap);
-	t.deepEqual(toIds(messages), ['mine', 'y', 'z']);
+	// What is still leaving stays last
+	t.deepEqual(toIds(messages), ['y', 'z', 'mine']);
 });
 
 test('chats moved or deleted elsewhere leave the list when it is refreshed', t => {

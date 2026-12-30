@@ -6,4 +6,4 @@ import {DemoConnector} from './demo-connector.js';
 
 // The settings are the real ones, to try them. Nothing else is read or kept
 await ConfigManager.getInstance().initialize();
-render(<App connector={new DemoConnector()} />);
+render(<App open={async () => new DemoConnector()} />);

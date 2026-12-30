@@ -35,11 +35,12 @@ export const appSettings: readonly AppSetting[] = [
 		key: 'chat.previews',
 		label: 'Thumbnails',
 		help: 'Size of photos and videos inside a conversation.',
-		defaultValue: 'small',
+		defaultValue: 'medium',
 		safeValue: 'off',
 		options: [
 			{value: 'off', label: 'off'},
 			{value: 'small', label: 'small'},
+			{value: 'medium', label: 'medium'},
 			{value: 'large', label: 'large'},
 		],
 	},

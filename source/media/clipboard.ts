@@ -1,6 +1,5 @@
 import {execFile} from 'node:child_process';
 import {Buffer} from 'node:buffer';
-import fs from 'node:fs/promises';
 import process from 'node:process';
 import {promisify} from 'node:util';
 
@@ -10,6 +9,8 @@ const LIMITS = {timeout: 10_000, maxBuffer: 200 * 1024 * 1024};
 export type ClipboardContent = {
 	/** The file with the picture */
 	readonly picture?: Uint8Array;
+	/** The paths of the files copied in the Finder */
+	readonly files?: readonly string[];
 	readonly text?: string;
 };
 
@@ -19,10 +20,15 @@ const MAC_SCRIPT = `
 ObjC.import('AppKit');
 function run() {
 	const board = $.NSPasteboard.generalPasteboard;
-	const address = board.stringForType('public.file-url');
-	if (!address.isNil()) {
-		return JSON.stringify({file: $.NSURL.URLWithString(address).filePathURL.path.js});
+	const files = [];
+	const items = board.pasteboardItems;
+	for (let index = 0; index < items.count; index++) {
+		const address = items.objectAtIndex(index).stringForType('public.file-url');
+		if (!address.isNil()) {
+			files.push($.NSURL.URLWithString(address).filePathURL.path.js);
+		}
 	}
+	if (files.length > 0) return JSON.stringify({files});
 	for (const type of ['public.png', 'public.jpeg', 'public.tiff']) {
 		const data = board.dataForType(type);
 		if (!data.isNil()) {
@@ -39,20 +45,12 @@ async function readMacClipboard(): Promise<ClipboardContent> {
 		['-l', 'JavaScript', '-e', MAC_SCRIPT],
 		LIMITS,
 	);
-	const {file, picture, text} = JSON.parse(stdout) as {
-		file?: string;
+	const {files, picture, text} = JSON.parse(stdout) as {
+		files?: string[];
 		picture?: string;
 		text?: string;
 	};
-	if (file) {
-		// Its path alone, once sent, would become what is written in the file
-		if (!/\.(png|jpe?g|gif|bmp|tiff?|heic|heif|webp|avif)$/i.test(file)) {
-			throw new Error('only photos can be pasted, not other files');
-		}
-
-		return {picture: await fs.readFile(file)};
-	}
-
+	if (files) return {files};
 	return picture ? {picture: Buffer.from(picture, 'base64')} : {text};
 }
 

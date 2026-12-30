@@ -9,6 +9,8 @@ import type {
 	MediaFile,
 	Message,
 	MessagePage,
+	Post,
+	ShareMessage,
 	Thread,
 	ThreadPage,
 } from '../chat/types.js';
@@ -303,6 +305,15 @@ export class DemoConnector
 		this.addChat('Grace');
 		this.addOld('Grace', 'Grace', 55, text('Dinner at eight?'));
 		this.addOld('Grace', ME, 52, text("Perfect, I'll bring dessert"));
+		this.addOld(
+			'Grace',
+			'Grace',
+			50,
+			this.makeShare('reel', 'portrait', {
+				author: 'the.pastry.corner',
+				caption: 'Tiramisu in five minutes, with no eggs and no excuses',
+			}),
+		);
 
 		this.addChat('Climbing', {}, ['Barbara', 'Edsger']);
 		this.addOld('Climbing', 'Barbara', DAY, text('Saturday, if it is sunny'));
@@ -315,6 +326,15 @@ export class DemoConnector
 			2 * DAY,
 			text('We got the tickets! 🎉'),
 		);
+		this.addOld(
+			'Margaret',
+			'Margaret',
+			2 * DAY - 1,
+			this.makeShare('post', 'landscape', {
+				author: 'open.air.concerts',
+				caption: 'One night only, at the foot of the mountains',
+			}),
+		);
 
 		this.addChat('Neighbours', {muted: true}, ['Dennis', 'Radia']);
 		this.addOld('Neighbours', 'Radia', 3 * DAY, text('The lift works again'));
@@ -322,6 +342,10 @@ export class DemoConnector
 		this.addChat('Katherine');
 		this.addOld('Katherine', ME, 9 * DAY, text('Happy birthday! 🎂'));
 		this.addOld('Katherine', 'Katherine', 9 * DAY - 5, text('Thank you!'));
+		this.addOld('Katherine', 'Katherine', 8 * DAY, {
+			...this.makeShare('story', 'portrait', {author: ME}),
+			text: 'Wow, take me with you!',
+		});
 
 		this.addChat('Someone new', {unread: true, isRequest: true});
 		this.addOld('Someone new', 'Someone new', 90, text('Can I write to you?'));
@@ -429,6 +453,20 @@ export class DemoConnector
 		return {
 			itemType: 'media',
 			media: {id: ref, kind: 'photo', photos, videos: []},
+		};
+	}
+
+	private makeShare(
+		shareKind: ShareMessage['shareKind'],
+		ref: string,
+		post: Pick<Post, 'author' | 'caption'>,
+	) {
+		const [width, height] = ref === 'portrait' ? [800, 1200] : [1200, 800];
+		const {media} = this.makePhoto(ref, width, height);
+		return {
+			itemType: 'share',
+			shareKind,
+			post: {id: ref, likeCount: 12, commentCount: 3, items: [media], ...post},
 		};
 	}
 

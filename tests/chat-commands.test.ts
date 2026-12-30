@@ -6,7 +6,6 @@ import path from 'node:path';
 import test from 'ava';
 import {Jimp} from 'jimp';
 import type {ChatCommandContext} from '../source/chat/chat-commands.js';
-import type {ChatState} from '../source/chat/types.js';
 import {notLoadedMessage} from '../source/utils/error-text.js';
 import {FakeConnector, makeMessage, makeThread} from './_fake-chat.js';
 import {makeVideo} from './_made-up-video.js';
@@ -17,21 +16,18 @@ const {chatCommands, parseAndDispatchChatCommand} =
 
 const thread = makeThread('alice');
 
-function makeContext(changes: Partial<ChatState> = {}) {
+function makeContext(changes: Partial<ChatCommandContext> = {}) {
 	const connector = new FakeConnector();
 	const context: ChatCommandContext = {
 		connector,
+		thread,
+		messages: [],
 		isReady: true,
-		chatState: {
-			messages: [],
-			currentThread: thread,
-			isSelectionMode: false,
-			selectedMessageId: undefined,
-			threads: [thread],
-			loading: false,
-			...changes,
+		clearSelection() {},
+		async onUpload(media) {
+			await connector.sendMedia(thread.id, media, 'keep');
 		},
-		setChatState() {},
+		...changes,
 	};
 	return {connector, context};
 }
@@ -54,26 +50,52 @@ test.before(async () => {
 test(':upload sends a photo however its path is written', async t => {
 	const photo = path.join(directory, 'my photo.png');
 	// Autocomplete adds a "#"
-	for (const typed of [photo, `"${photo}"`, `'${photo}'`, `#${photo}`]) {
+	for (const typed of [
+		photo,
+		photo.replaceAll(' ', String.raw`\ `),
+		`"${photo}"`,
+		`'${photo}'`,
+		`#${photo}`,
+		`#"${photo}"`,
+	]) {
 		const {connector, context} = makeContext();
 		// eslint-disable-next-line no-await-in-loop
-		const result = await chatCommands['upload']!.handler(typed, context);
-		t.is(result, `Photo uploaded: ${photo}`);
-		t.deepEqual(connector.names(), ['photo alice 40x30 keep']);
+		await chatCommands['upload']!.handler(typed, context);
+		t.deepEqual(connector.names(), ['photo alice 40x30 keep'], `for ${typed}`);
 	}
 });
 
-test(':upload sends a video, and nothing else', async t => {
+test(':upload sends as many photos and videos as it is given', async t => {
+	const photo = path.join(directory, 'my photo.png');
+	const video = path.join(directory, 'clip.mp4');
+	for (const typed of [`"${photo}" ${video}`, `#"${photo}" #${video}`]) {
+		const {context} = makeContext();
+		const kinds: string[][] = [];
+		// eslint-disable-next-line no-await-in-loop
+		await chatCommands['upload']!.handler(typed, {
+			...context,
+			async onUpload(media) {
+				kinds.push(media.map(({kind}) => kind));
+			},
+		});
+		t.deepEqual(kinds, [['photo', 'video']], `for ${typed}`);
+	}
+});
+
+test(':upload sends nothing but photos and videos', async t => {
 	const {connector, context} = makeContext();
 	const upload = async (typed = '') =>
 		chatCommands['upload']!.handler(typed, context);
 	const video = path.join(directory, 'clip.mp4');
-	t.is(await upload(video), `Video uploaded: ${video}`);
 	const text = path.join(directory, 'clip.txt');
 	await fs.writeFile(text, 'not a video');
 	await t.throwsAsync(upload(text), {message: /^Only photos and MP4/});
+	// Not even the others, if one of them cannot go
+	await t.throwsAsync(upload(`${video} ${text}`));
 	t.is(await upload(), 'Usage: :upload <path-to-file>');
 	await t.throwsAsync(upload(path.join(directory, 'missing.mp4')));
+	t.deepEqual(connector.names(), []);
+	await upload(video);
 	t.deepEqual(connector.names(), ['video alice 640x360 keep']);
 });
 
@@ -131,7 +153,7 @@ test('both :settings and /settings open the settings', async t => {
 
 test('commands that would answer a request are refused until it is accepted', async t => {
 	const {connector, context} = makeContext({
-		currentThread: {...thread, isRequest: true},
+		thread: {...thread, isRequest: true},
 	});
 	for (const command of [':upload a.png', ':react', ':unsend', ':reply hi']) {
 		// eslint-disable-next-line no-await-in-loop

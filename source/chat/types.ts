@@ -98,6 +98,8 @@ export type ShareMessage = BaseMessage & {
 	readonly itemType: 'share';
 	readonly shareKind: 'post' | 'reel' | 'story';
 	readonly post: Post;
+	/** What was written with it, such as the answer to a story */
+	readonly text?: string;
 	/** Set when only a preview came with the message: the post to ask for */
 	readonly fetchId?: string;
 };
@@ -178,21 +180,6 @@ export type Thread = {
 export type ThreadPage = {
 	readonly threads: Thread[];
 	readonly hasMore: boolean;
-};
-
-/** What is on screen */
-export type ChatState = {
-	readonly currentThread?: Thread;
-	readonly threads: Thread[];
-	readonly messages: Message[];
-	readonly loading: boolean;
-	readonly loadingMoreThreads?: boolean;
-	readonly error?: string;
-	readonly messageCursor?: string;
-	readonly hasMoreThreads?: boolean;
-	/** An id and not a position: messages can be added on both sides */
-	readonly selectedMessageId: string | undefined;
-	readonly isSelectionMode: boolean;
 };
 
 export type ReactionEvent = Reaction & {

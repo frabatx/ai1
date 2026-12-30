@@ -20,7 +20,12 @@ if (values.production) {
 }
 
 async function runBuild() {
-	const entryPoints = ['source/cli.ts', 'source/commands/**/*.tsx'];
+	const entryPoints = [
+		'source/cli.ts',
+		'source/commands/**/*.tsx',
+		// What runs apart from the rest needs a file of its own
+		'source/media/photo-worker.ts',
+	];
 	// The demo is only for who works on the app
 	if (!values.production) entryPoints.push('source/demo/cli.tsx');
 
