@@ -1,0 +1,397 @@
+import {Buffer} from 'node:buffer';
+import {EventEmitter} from 'node:events';
+import {Jimp} from 'jimp';
+import type {
+	ConnectionStatus,
+	Connector,
+	ConnectorEvents,
+	PageOptions,
+	ServiceReport,
+} from '../../chat/connector.js';
+import type {
+	MediaFile,
+	Message,
+	MessagePage,
+	Thread,
+	ThreadPage,
+} from '../../chat/types.js';
+import {startDownload, type MediaDownload} from '../../media/media-download.js';
+import type {MediaToSend, MediaView} from '../../media/to-send.js';
+import {createContextualLogger} from '../../utils/logger.js';
+import {
+	WhatsAppAccount,
+	type AccountNews,
+	type AccountOptions,
+} from './account.js';
+import {
+	dropTexts,
+	endTexts,
+	stoppedText,
+	toSendError,
+	WhatsAppError,
+} from './problems.js';
+import {
+	parseLiveEvent,
+	type EndCode,
+	type MethodName,
+	type WorkerMethods,
+} from './protocol.js';
+import {getRetryDelay} from './retry-delay.js';
+import {whatsapp, whatsappSettings} from './settings.js';
+
+/** How long opening the app waits for the connection before going on */
+const OPEN_TIMEOUT_MS = 15_000;
+/** A process that lasts less than this has failed again */
+const STABLE_AFTER_MS = 60_000;
+/** What the others see of a photo before they load it */
+const THUMBNAIL_SIDE = 96;
+
+/** Reconnecting by hand can only help with these */
+const TEMPORARY_ENDS = new Set<EndCode>(['replaced', 'not-saved']);
+
+async function makeThumbnail(photo: Uint8Array): Promise<Uint8Array> {
+	const image = await Jimp.read(Buffer.from(photo));
+	image.scaleToFit({w: THUMBNAIL_SIDE, h: THUMBNAIL_SIDE});
+	return image.getBuffer('image/jpeg', {quality: 50});
+}
+
+/** The chats of a WhatsApp account: all the work is done by its own process. */
+export class WhatsAppClient
+	// eslint-disable-next-line unicorn/prefer-event-target
+	extends EventEmitter<ConnectorEvents>
+	implements Connector
+{
+	public readonly folders = [
+		{id: 'chats', label: 'Chats'},
+		{id: 'archived', label: 'Archived'},
+	] as const;
+
+	public readonly settings = whatsappSettings;
+
+	private readonly logger = createContextualLogger('WhatsApp');
+	private readonly account: WhatsAppAccount;
+	private status: ConnectionStatus = 'disconnected';
+	private end: EndCode | undefined;
+	private isClosed = false;
+	private startedAt = 0;
+	private failures = 0;
+	private restartTimer: NodeJS.Timeout | undefined;
+
+	constructor(options?: AccountOptions) {
+		super();
+		this.account = new WhatsAppAccount(
+			{
+				onNews: news => {
+					this.receive(news);
+				},
+				onGone: () => {
+					this.planRestart();
+				},
+			},
+			options,
+		);
+	}
+
+	/** Each is a message of its own: only some of them could arrive */
+	public get maxMediaTogether() {
+		return 1;
+	}
+
+	public getService() {
+		return whatsapp;
+	}
+
+	public getUsername(): undefined {
+		return undefined;
+	}
+
+	/** @throws if nobody is linked, or can no longer be */
+	public async open({timeout = OPEN_TIMEOUT_MS} = {}): Promise<void> {
+		this.setStatus('connecting');
+		this.startedAt = Date.now();
+		if (!(await this.account.open())) {
+			throw new Error('Nobody is logged in to WhatsApp');
+		}
+
+		// Without a network it goes on trying, while the other chats are open
+		await this.waitWhileConnecting(timeout);
+		if (this.end) {
+			await this.close();
+			throw new Error(endTexts[this.end]);
+		}
+	}
+
+	public async close(): Promise<void> {
+		this.isClosed = true;
+		clearTimeout(this.restartTimer);
+		await this.account.close();
+	}
+
+	public getStatus(): ConnectionStatus {
+		return this.status;
+	}
+
+	public getProblem(): string | undefined {
+		return this.end && endTexts[this.end];
+	}
+
+	/** Never: it tries again on its own, or it is the user who has to do it */
+	public isLost(): boolean {
+		return false;
+	}
+
+	public async reconnect(): Promise<void> {
+		const {end} = this;
+		if (this.isClosed || !end) return;
+		if (!TEMPORARY_ENDS.has(end)) throw new Error(endTexts[end]);
+
+		await this.account.close();
+		this.end = undefined;
+		this.setStatus('connecting');
+		try {
+			if (!(await this.account.open())) this.finish('logged-out');
+		} catch (error) {
+			this.finish(end);
+			throw error;
+		}
+	}
+
+	/** It asks for nothing on its own: there is nothing to limit. */
+	public async runInBackground<T>(work: () => Promise<T>): Promise<T> {
+		return work();
+	}
+
+	public getReport(): ServiceReport[] {
+		return [
+			{
+				text: 'WhatsApp runs in a process of its own, that cannot read your files and reaches only the servers of WhatsApp',
+			},
+			{
+				text: 'Its messages are only in memory: the old ones come from your phone, when it is on and connected',
+			},
+		];
+	}
+
+	public async getThreads(
+		folder: string,
+		{limit, isNextPage = false}: PageOptions & {readonly isNextPage?: boolean},
+	): Promise<ThreadPage> {
+		return this.ask('getThreads', folder, {limit, isNextPage});
+	}
+
+	public async searchThreads(query: string): Promise<Thread[]> {
+		return this.ask('searchThreads', query);
+	}
+
+	public async searchPeople(query: string): Promise<Thread[]> {
+		return this.ask('searchPeople', query);
+	}
+
+	public async openPerson(personId: string): Promise<Thread> {
+		return this.ask('openPerson', personId);
+	}
+
+	public async acceptRequest(): Promise<void> {
+		throw new Error('WhatsApp has no requests to accept');
+	}
+
+	public async markAsSeen(threadId: string, messageId: string): Promise<void> {
+		await this.ask('markAsSeen', threadId, messageId);
+	}
+
+	public async markAsUnread(threadId: string): Promise<void> {
+		await this.ask('markAsUnread', threadId);
+	}
+
+	public async getMessages(
+		threadId: string,
+		{limit, cursor}: PageOptions & {readonly cursor?: string},
+	): Promise<MessagePage> {
+		return this.ask('getMessages', threadId, {limit, cursor});
+	}
+
+	public async getMessage(
+		threadId: string,
+		messageId: string,
+	): Promise<Message | undefined> {
+		return this.ask('getMessage', threadId, messageId);
+	}
+
+	public async getPost(): Promise<undefined> {
+		return undefined;
+	}
+
+	public async markAsOpened(
+		threadId: string,
+		messageId: string,
+	): Promise<void> {
+		await this.ask('markAsOpened', threadId, messageId);
+	}
+
+	public download({ref}: MediaFile): MediaDownload {
+		return startDownload(signal =>
+			this.account.getProcess().download(ref, signal),
+		);
+	}
+
+	/** It is locked: only the app can open it */
+	public getWebAddress(): undefined {
+		return undefined;
+	}
+
+	public async sendText(
+		threadId: string,
+		text: string,
+		replyTo?: Message,
+	): Promise<string> {
+		return this.send('The message', 'sendText', threadId, text, replyTo?.id);
+	}
+
+	public getMediaViews(): readonly MediaView[] {
+		return ['keep', 'once'];
+	}
+
+	public async sendMedia(
+		threadId: string,
+		[media, ...others]: readonly MediaToSend[],
+		view: MediaView,
+	): Promise<string[]> {
+		if (!media) return [];
+		if (others.length > 0) throw new Error('One photo or video at a time');
+
+		const isPhoto = media.kind === 'photo';
+		// The others see it at once, and what disappears must not be seen before
+		const thumbnail =
+			isPhoto && view === 'keep' ? await makeThumbnail(media.data) : undefined;
+		const id = await this.send(
+			isPhoto ? 'The photo' : 'The video',
+			'sendMedia',
+			threadId,
+			{...media, thumbnail},
+			view,
+		);
+		return [id];
+	}
+
+	public async sendReaction(
+		threadId: string,
+		messageId: string,
+		emoji: string,
+	): Promise<void> {
+		await this.ask('sendReaction', threadId, messageId, emoji);
+	}
+
+	public async unsend(threadId: string, messageId: string): Promise<void> {
+		await this.ask('unsend', threadId, messageId);
+	}
+
+	private async send<Name extends 'sendText' | 'sendMedia'>(
+		what: string,
+		method: Name,
+		...values: Parameters<WorkerMethods[Name]>
+	): Promise<string> {
+		try {
+			return (await this.ask(method, ...values)) as string;
+		} catch (error) {
+			throw toSendError(what, error);
+		}
+	}
+
+	private async ask<Name extends MethodName>(
+		method: Name,
+		...values: Parameters<WorkerMethods[Name]>
+	): Promise<Awaited<ReturnType<WorkerMethods[Name]>>> {
+		try {
+			return await this.account.getProcess().call(method, ...values);
+		} catch (error) {
+			const reason = error instanceof WhatsAppError ? error.reason : 'unknown';
+			this.logger.error(`${method} did not work: ${reason}`);
+			throw error;
+		}
+	}
+
+	private receive(news: AccountNews): void {
+		switch (news.type) {
+			case 'status': {
+				this.setStatus(news.status, news.reason && dropTexts[news.reason]);
+				return;
+			}
+
+			case 'over': {
+				this.finish(news.reason);
+				return;
+			}
+
+			case 'live': {
+				const event = parseLiveEvent(news.name, news.value);
+				if (event) {
+					// Each name goes with its own value
+					this.emit(event.name, event.value as never);
+				} else {
+					this.logger.error(`An unexpected ${news.name} came`);
+				}
+
+				return;
+			}
+
+			case 'code': {
+				// WhatsApp wants this computer to be linked again
+				this.finish('logged-out');
+				return;
+			}
+
+			default:
+			// The others are only for who is logging in
+		}
+	}
+
+	/** Stops until the user does something about it. */
+	private finish(end: EndCode): void {
+		if (this.end) return;
+		this.end = end;
+		this.logger.error(`It does not open again on its own: ${end}`);
+		this.setStatus('error');
+		if (!this.isClosed) this.emit('problem', endTexts[end]);
+	}
+
+	private planRestart(): void {
+		if (this.isClosed || this.end) return;
+
+		const hasLasted = Date.now() - this.startedAt > STABLE_AFTER_MS;
+		this.failures = hasLasted ? 1 : this.failures + 1;
+		this.setStatus('disconnected', stoppedText);
+		this.restartTimer = setTimeout(async () => {
+			this.startedAt = Date.now();
+			this.setStatus('connecting');
+			try {
+				await this.account.restart();
+			} catch (error) {
+				this.logger.error('The process did not start again', error);
+				this.planRestart();
+			}
+		}, getRetryDelay(this.failures));
+		// It must not keep the app open
+		this.restartTimer.unref();
+	}
+
+	private setStatus(status: ConnectionStatus, reason?: string): void {
+		if (status === this.status && !reason) return;
+		this.status = status;
+		this.logger.info(`Connection: ${status}`);
+		this.emit('status', status, reason);
+	}
+
+	private async waitWhileConnecting(timeout: number): Promise<void> {
+		if (this.status !== 'connecting') return;
+		await new Promise<void>(resolve => {
+			const finish = () => {
+				clearTimeout(timer);
+				this.off('status', finish);
+				resolve();
+			};
+
+			const timer = setTimeout(finish, timeout);
+			this.on('status', finish);
+		});
+	}
+}
