@@ -329,6 +329,7 @@ export default function ChatView({
 		// What is loading now was asked for before
 		isLoading: () =>
 			list.isRefreshing() ||
+			chat.isRefreshing() ||
 			(chat.getId() !== undefined && chat.getStatus() === 'loading'),
 		refreshMessages: chat.refresh,
 		async refreshThreads(threadIds) {

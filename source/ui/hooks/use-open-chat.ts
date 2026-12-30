@@ -39,6 +39,7 @@ export function useOpenChat({
 	// Goes up every time a chat is opened or left: answers to an earlier visit
 	// are not for the one on screen
 	const visitRef = useRef(0);
+	const refreshingRef = useRef<number | undefined>(undefined);
 	const statusRef = useRef(status);
 	statusRef.current = status;
 	const openedRef = useRef(opened);
@@ -80,9 +81,15 @@ export function useOpenChat({
 		if (!thread || statusRef.current !== 'ready') return false;
 
 		const visit = visitRef.current;
-		const hasNews = await history.load(thread.id);
-		onChange();
-		return hasNews && visitRef.current === visit;
+		if (refreshingRef.current === visit) return false;
+		refreshingRef.current = visit;
+		try {
+			const hasNews = await history.load(thread.id);
+			onChange();
+			return hasNews && visitRef.current === visit;
+		} finally {
+			if (refreshingRef.current === visit) refreshingRef.current = undefined;
+		}
 	}, [history, onChange]);
 
 	const open = async (selected: Thread) => {
@@ -168,6 +175,7 @@ export function useOpenChat({
 		getId: useCallback(() => openedRef.current?.id, []),
 		status,
 		getStatus: useCallback(() => statusRef.current, []),
+		isRefreshing: () => refreshingRef.current === visitRef.current,
 		problem,
 		isLoadingOlder,
 		visit: visitRef.current,

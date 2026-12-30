@@ -886,6 +886,28 @@ test.serial('a reaction takes one row, whatever is in it', async t => {
 	await waitFor(/hello from alice +🟢 more/);
 });
 
+test.serial('opening a chat already asks for what was missing', async t => {
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	await press(ESCAPE);
+	await waitFor('hello from bob');
+
+	const {gate, open: answer} = makeGate();
+	connector.delays['alice'] = gate;
+	connector.messageRequests = 0;
+	connector.messages['alice']!.push(makeMessage('alice', 'later'));
+	connector.emit('incomplete', 'alice');
+	await press(ENTER);
+	await waitFor('Today');
+	await delay(6000);
+	answer();
+	await waitFor('later');
+	t.is(connector.messageRequests, 1);
+});
+
 test.serial('what is missing is asked for once at a time', async t => {
 	t.timeout(30_000);
 	const connector = makeConnector();
