@@ -80,8 +80,8 @@ export class History {
 	private readonly answers = new Map<string, Answer>();
 	/** Of which chat each question was: also for an answer that comes late */
 	private readonly questions = new Map<string, string>();
-	/** The chats whose last message was already asked for, and which one */
-	private readonly asked = new Map<string, string>();
+	/** The chats whose last message was asked for: which one, and if it came */
+	private readonly asked = new Map<string, {id: string; hasCome: boolean}>();
 	/** Those that were given without waiting any longer */
 	private readonly late = new Set<string>();
 	private readonly checks = new Set<() => void>();
@@ -98,14 +98,18 @@ export class History {
 	}
 
 	/**
-	 * The last message of each chat, for the list: only once.
+	 * The last message of each chat, for the list: only once, unless it came and
+	 * then there was no more room for it.
 	 *
 	 * @returns the chats that the phone does not have, as far as it says
 	 */
 	public async loadLast(chats: readonly Chat[]): Promise<Chat[]> {
 		const missing = chats.filter(
 			({id, last, messages}) =>
-				last && !last.isGone && messages.length === 0 && !this.asked.has(id),
+				last &&
+				!last.isGone &&
+				messages.length === 0 &&
+				this.asked.get(id)?.hasCome !== false,
 		);
 		if (missing.length === 0 || !this.phone.isConnected()) return [];
 
@@ -189,7 +193,7 @@ export class History {
 	/** The chat that a message was asked for. */
 	private findAsked({key}: WAMessage): Chat | undefined {
 		return [...this.asked]
-			.filter(([, id]) => id === key.id)
+			.filter(([, {id}]) => id === key.id)
 			.map(([chatId]) => this.store.lookUp(chatId))
 			.find(chat => chat && this.store.canBeOf(chat, key.remoteJid));
 	}
@@ -284,7 +288,10 @@ export class History {
 
 	/** @returns whether the question left */
 	private async askLast(chats: readonly Chat[]): Promise<boolean> {
-		for (const {id, last} of chats) this.asked.set(id, last!.id);
+		for (const {id, last} of chats) {
+			this.asked.set(id, {id: last!.id, hasCome: false});
+		}
+
 		try {
 			const keys = chats.map(chat => this.toKey(chat, chat.last!));
 			await inTime(this.phone.askAgain(keys), ASK_TIMEOUT_MS, 'not-told');
@@ -302,6 +309,11 @@ export class History {
 
 	private add(messages: readonly WAMessage[], chat?: Chat): void {
 		const changed = this.store.addMessages(messages, 'history', chat);
+		for (const id of changed) {
+			const asked = this.asked.get(id);
+			if (asked) asked.hasCome = true;
+		}
+
 		for (const check of this.checks) check();
 		this.store.tell(changed);
 		for (const id of changed) {

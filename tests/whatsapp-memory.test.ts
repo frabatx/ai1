@@ -71,6 +71,59 @@ test('what is in memory does not grow for as long as the app is open', t => {
 	t.true(countAll(deep) <= 5000);
 });
 
+test('it does not grow with the chats either, and none of them is lost', t => {
+	const store = openStore();
+	const all = Array.from({length: 5001}, (_, index) =>
+		makeMessage({id: 'A', remoteJid: getNumber(index)}, 'Hi', index),
+	);
+	store.addMessages(all, 'live');
+	t.true(countAll(store) <= 5000);
+	const chats = store.list('chats');
+	t.is(chats.length, 5001);
+	// The latest ones are still there, and all are still to read
+	t.is(chats[0]!.messages.length, 1);
+	t.true(chats.every(chat => store.toThread(chat).unread));
+});
+
+test('the last message of a chat that was let go is asked again, each time', async t => {
+	const opened = await openEngine();
+	const {engine, receive, getSocket} = opened;
+	const makeAll = (count: number, id: string, seconds: number) =>
+		Array.from({length: count}, (_, index) =>
+			makeMessage({id, remoteJid: getNumber(index)}, 'Hi', seconds + index),
+		);
+	receive(makeMessage({id: 'OLD'}, 'The first one', 0));
+	getSocket().onLastAsked = keys => {
+		const isAsked = keys.some(({id}) => id === 'OLD');
+		if (!isAsked) return;
+		getSocket().emit('messages.upsert', {
+			messages: [makeMessage({id: 'OLD'}, 'The first one', 0)],
+			type: 'notify',
+			requestId: 'last',
+		});
+	};
+
+	const getLast = async () => {
+		const {threads} = await engine.getThreads('chats', {
+			...page,
+			limit: 6000,
+		});
+		return threads.find(({id}) => id === anna)!.lastMessage;
+	};
+
+	for (const round of [1, 2]) {
+		receive(...makeAll(5001, `NEW${round}`, round * 10));
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		t.like(await getLast(), {text: 'The first one'});
+		t.is(
+			getSocket()
+				.lastAsked.flat()
+				.filter(id => id === 'OLD').length,
+			round,
+		);
+	}
+});
+
 test('what was let go comes again from the phone, as it was', async t => {
 	const opened = await openEngine();
 	const {engine, receive, getSocket} = opened;

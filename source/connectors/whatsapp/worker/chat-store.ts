@@ -163,8 +163,11 @@ const FOREVER = Infinity;
 const MAX_MESSAGES = 5000;
 /** Not to do it at every message */
 const MESSAGES_LEFT = 4000;
-/** How many are left in a chat, and in the end only what the list shows */
-const LEFT_IN_CHAT = [50, 1];
+/**
+ * How many are left in a chat, then only what the list shows. With more chats
+ * than that, the phone is asked for the last message of some of them
+ */
+const LEFT_IN_CHAT = [50, 1, 0];
 /** In each chat, to tell who wrote them: beyond that it is known how many */
 const MAX_MISSED = 100;
 const nothingUnread: Unread = {count: 0, after: 0};
@@ -886,9 +889,10 @@ export class ChatStore {
 
 	/** @returns how many messages are no longer in memory */
 	private shorten(chat: Chat, left: number): number {
-		const dropped = chat.messages.slice(0, -left);
-		if (dropped.length === 0) return 0;
-		chat.messages = chat.messages.slice(-left);
+		const count = Math.max(chat.messages.length - left, 0);
+		if (count === 0) return 0;
+		const dropped = chat.messages.slice(0, count);
+		chat.messages = chat.messages.slice(count);
 		const [missed, before] = splitMissed([
 			...chat.missed.values(),
 			...getMissed(dropped),
@@ -898,7 +902,7 @@ export class ChatStore {
 		// The phone has them, and is asked again
 		chat.isWhole = false;
 		chat.reached = undefined;
-		return dropped.length;
+		return count;
 	}
 
 	private isArchived(chat: Chat): boolean {

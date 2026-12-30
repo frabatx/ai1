@@ -47,7 +47,7 @@ Each message changes the keys that open the next ones, so an old copy of them is
 - Everything the account does (open, close, reconnect, log out) goes one at a time (`WhatsAppAccount.inTurn`). A new process starts, and another window gets in, only once the last process has really ended.
 - A login that failed deletes only what it has written, and only once: what is there later can be of another window.
 - Two programs with the same keys would spoil them, so only one window at a time has WhatsApp. The others say so, and the rest of the chats work there. A window that is only suspended, or left open while the computer slept, keeps its place: it is free again only when that program is over (`storage/with-lock.ts`).
-- Of your profile only the number and the hidden id are kept, which WhatsApp needs to let this computer in. The name and the username are not.
+- Of your profile only the number and the hidden id are kept, which WhatsApp needs to let this computer in. The name and the username are not, not even where the library writes them on its own (`Keys.saveCredentials`).
 
 ## Where the messages are
 
@@ -58,12 +58,12 @@ No message is ever on this computer's disk. In the encrypted file, next to the k
 So when the app opens:
 
 1. what arrived while it was closed comes from WhatsApp, with names, groups and the pinned, muted and archived chats;
-2. the last message of the chats in the list is asked to the phone, once;
+2. the last message of the chats in the list is asked to the phone, once, whether it answers or not;
 3. opening a chat asks the phone for the messages before.
 
 If the phone is off or doesn't answer, the app says that they are only there. The phone may also not give the ones older than some weeks.
 
-In memory there are at most 5000 messages, in all the chats together. Beyond that the oldest ones go away, starting from the chats you used the longest ago, and are asked to the phone again if you go back there. Only the chat where you are going back can have more.
+In memory there are at most 5000 messages, in all the chats together. Beyond that the oldest ones go away, starting from the chats you used the longest ago, and are asked to the phone again if you go back there. With thousands of chats this can be their last message too, which is asked again when the list shows them. Only the chat where you are going back can have more.
 
 ## What works
 
