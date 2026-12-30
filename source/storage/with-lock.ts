@@ -219,8 +219,9 @@ async function clearOldFolder(place: string): Promise<boolean> {
 		await fs.rmdir(place);
 		return true;
 	} catch (error) {
-		// It was left in the meantime
-		if (getCode(error) === 'ENOENT') return true;
+		// The folder disappeared or a new owner replaced it with a lock file.
+		// Retry the exclusive claim, which will check the current owner.
+		if (['ENOENT', 'ENOTDIR'].includes(getCode(error) ?? '')) return true;
 		if (['ENOTEMPTY', 'EEXIST'].includes(getCode(error) ?? '')) return false;
 		throw error;
 	}

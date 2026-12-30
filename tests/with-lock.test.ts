@@ -230,6 +230,37 @@ serial(
 	},
 );
 
+serial(
+	'portable - another window replaces a stale lock folder during cleanup',
+	async t => {
+		const lock = path.join(dataDir, 'old lock');
+		await fs.mkdir(lock, {recursive: true});
+		await fs.utimes(lock, 1, 1);
+		const owner = new WindowLock(lock);
+		const next = new WindowLock(lock);
+		const {rmdir} = fs;
+		t.teardown(async () => {
+			fs.rmdir = rmdir;
+			await owner.leave();
+			await next.leave();
+		});
+
+		// Another window removes the directory after our stat, before our rmdir.
+		fs.rmdir = async target => {
+			if (target === lock) {
+				await rmdir(lock);
+				await owner.take();
+			}
+
+			return rmdir(target);
+		};
+
+		await t.throwsAsync(next.take(), {name: 'OtherWindowError'});
+		await owner.leave();
+		await next.take();
+	},
+);
+
 test('a file that changes hands quickly is not a disk that is broken', async t => {
 	const filePath = path.join(dataDir, 'quick');
 	let count = 0;
