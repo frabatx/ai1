@@ -5,7 +5,7 @@ export const whatsapp: ServiceInfo = {
 	id: 'whatsapp',
 	name: 'WhatsApp',
 	shortName: 'WA',
-	colors: ['#25d366', '#128c7e', '#075e54'],
+	colors: ['#25d366', '#20c997', '#1ebea5'],
 };
 
 /** Nothing to choose: how it connects and what it keeps is always the safest */

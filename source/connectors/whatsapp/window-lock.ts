@@ -8,8 +8,13 @@ const BEAT_MS = 15_000;
 /** Whoever has not said to be there for this long has crashed */
 const ABANDONED_MS = 2 * 60_000;
 
-export const otherWindowMessage =
-	'WhatsApp is already open in another window: close it there first';
+export class OtherWindowError extends Error {
+	override name = 'OtherWindowError';
+
+	constructor() {
+		super('WhatsApp is already open in another window: close it there first');
+	}
+}
 
 const isRunning = (pid: number): boolean => {
 	try {
@@ -38,12 +43,13 @@ export class WindowLock {
 		this.onLost = onLost;
 	}
 
-	/** @throws if another window is using it */
+	/** @throws OtherWindowError if another window is using it */
 	public async take(): Promise<void> {
 		await withLock(this.filePath, async () => {
-			if (await this.isTaken()) throw new Error(otherWindowMessage);
+			if (await this.isTaken()) throw new OtherWindowError();
 			await writeWhole(this.filePath, this.mine);
 		});
+		clearInterval(this.timer);
 		this.timer = setInterval(() => {
 			void this.beat();
 		}, BEAT_MS);

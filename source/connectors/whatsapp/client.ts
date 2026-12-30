@@ -16,6 +16,7 @@ import type {
 	ThreadPage,
 } from '../../chat/types.js';
 import {startDownload, type MediaDownload} from '../../media/media-download.js';
+import type {Photo} from '../../media/photo.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import {
@@ -49,8 +50,8 @@ const THUMBNAIL_SIDE = 96;
 /** Reconnecting by hand can only help with these */
 const TEMPORARY_ENDS = new Set<EndCode>(['replaced', 'not-saved']);
 
-async function makeThumbnail(photo: Uint8Array): Promise<Uint8Array> {
-	const image = await Jimp.read(Buffer.from(photo));
+async function makeThumbnail({preview}: Photo): Promise<Uint8Array> {
+	const image = await Jimp.read(Buffer.from(preview));
 	image.scaleToFit({w: THUMBNAIL_SIDE, h: THUMBNAIL_SIDE});
 	return image.getBuffer('image/jpeg', {quality: 50});
 }
@@ -259,18 +260,17 @@ export class WhatsAppClient
 		if (!media) return [];
 		if (others.length > 0) throw new Error('One photo or video at a time');
 
-		const isPhoto = media.kind === 'photo';
+		if (media.kind === 'video') {
+			return [await this.send('The video', 'sendMedia', threadId, media, view)];
+		}
+
+		const {preview, ...photo} = media;
 		// The others see it at once, and what disappears must not be seen before
-		const thumbnail =
-			isPhoto && view === 'keep' ? await makeThumbnail(media.data) : undefined;
-		const id = await this.send(
-			isPhoto ? 'The photo' : 'The video',
-			'sendMedia',
-			threadId,
-			{...media, thumbnail},
-			view,
-		);
-		return [id];
+		const thumbnail = view === 'keep' ? await makeThumbnail(media) : undefined;
+		const outgoing = {...photo, thumbnail};
+		return [
+			await this.send('The photo', 'sendMedia', threadId, outgoing, view),
+		];
 	}
 
 	public async sendReaction(

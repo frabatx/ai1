@@ -116,11 +116,16 @@ export class WhatsAppAccount {
 		await this.window.leave();
 	}
 
-	/** Closes everything and forgets the keys. */
+	/**
+	 * Closes everything and forgets the keys.
+	 *
+	 * @throws OtherWindowError if another window is using them
+	 */
 	public async remove(): Promise<void> {
 		this.isOpen = false;
 		this.process?.stop();
 		this.process = undefined;
+		await this.window.take();
 		await this.store.remove();
 		await this.window.leave();
 	}

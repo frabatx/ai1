@@ -111,10 +111,11 @@ async function upload(
 
 /** Uploads a photo or a video, and makes the message that has its key. */
 export async function makeMediaMessage(
-	{kind, data, width, height, thumbnail, ...rest}: OutgoingMedia,
+	media: OutgoingMedia,
 	{isOnce, servers}: {isOnce: boolean; servers: MediaServers},
 ): Promise<proto.IMessage> {
-	const type = kind === 'photo' ? 'image' : 'video';
+	const {data, width, height} = media;
+	const type = media.kind === 'photo' ? 'image' : 'video';
 	const locked = await lockMedia(data, type);
 	const {url, direct_path: directPath} = await upload(locked, type, servers);
 	const {mediaKey, fileSha256, fileEncSha256, sidecar} = locked;
@@ -128,20 +129,22 @@ export async function makeMediaMessage(
 		mediaKeyTimestamp: Math.floor(Date.now() / 1000),
 		width,
 		height,
-		jpegThumbnail: thumbnail,
 		viewOnce: isOnce || undefined,
 	};
 	const message: proto.IMessage =
-		kind === 'photo'
-			? {imageMessage: {...node, mimetype: 'image/jpeg'}}
+		media.kind === 'photo'
+			? {
+					imageMessage: {
+						...node,
+						mimetype: 'image/jpeg',
+						jpegThumbnail: media.thumbnail,
+					},
+				}
 			: {
 					videoMessage: {
 						...node,
 						mimetype: 'video/mp4',
-						seconds:
-							'durationMs' in rest
-								? Math.max(1, Math.round(rest.durationMs / 1000))
-								: undefined,
+						seconds: Math.max(1, Math.round(media.durationMs / 1000)),
 						streamingSidecar: sidecar,
 					},
 				};

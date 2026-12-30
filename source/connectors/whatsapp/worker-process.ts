@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
-import {fileURLToPath} from 'node:url';
+import {findAppFile} from '../../utils/app-files.js';
 import {WhatsAppError} from './problems.js';
 import {
 	parseAnswer,
@@ -16,10 +16,7 @@ import {
 	type WorkerMethods,
 } from './protocol.js';
 
-/** Where the build puts it, starting from the folder of the app */
-const WORKER_FILE = 'connectors/whatsapp/worker/main.js';
-/** This file can end up in any folder of the build */
-const MAX_DEPTH = 4;
+const WORKER_NAME = 'connectors/whatsapp/worker/main';
 const ANSWER_TIMEOUT_MS = 90_000;
 /** A long video, on a slow network */
 const MEDIA_TIMEOUT_MS = 10 * 60_000;
@@ -32,15 +29,10 @@ export type WorkerCode = {
 };
 
 function findWorkerCode(): WorkerCode {
-	const here = fs.realpathSync(fileURLToPath(import.meta.url));
-	let folder = path.dirname(here);
-	for (let depth = 0; depth < MAX_DEPTH; depth++) {
-		const entry = path.join(folder, WORKER_FILE);
-		if (fs.existsSync(entry)) return {entry, folders: [folder]};
-		folder = path.dirname(folder);
-	}
-
-	throw new Error('A part of the app is missing: install it again');
+	const entry = findAppFile(WORKER_NAME);
+	// Its pieces are anywhere in the folder of the app
+	const end = WORKER_NAME.length + path.extname(entry).length;
+	return {entry, folders: [entry.slice(0, -end)]};
 }
 
 /** The folder of the libraries, with those of the libraries themselves. */

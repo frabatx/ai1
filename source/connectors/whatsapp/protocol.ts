@@ -6,7 +6,8 @@ import type {
 	Thread,
 	ThreadPage,
 } from '../../chat/types.js';
-import type {MediaToSend, MediaView} from '../../media/to-send.js';
+import type {Photo} from '../../media/photo.js';
+import type {MediaView, Video} from '../../media/to-send.js';
 import {sanitizeText} from '../../utils/safe-content.js';
 
 /**
@@ -174,7 +175,10 @@ const answers = {
 	markAsUnread: nothing,
 	getMessages: zod.object({
 		messages: zod.array(message).max(100_000),
-		cursor: id.optional(),
+		cursor: zod
+			.string()
+			.max(limits.id + 50)
+			.optional(),
 	}),
 	getMessage: message.optional(),
 	markAsOpened: nothing,
@@ -229,8 +233,12 @@ export type WorkerMethods = {
 };
 export type MethodName = keyof WorkerMethods;
 
-/** With what the others see before they load it */
-export type OutgoingMedia = MediaToSend & {readonly thumbnail?: Uint8Array};
+export type OutgoingMedia =
+	| Video
+	| (Omit<Photo, 'preview'> & {
+			/** What the others see before they load it */
+			readonly thumbnail?: Uint8Array;
+	  });
 
 /** What keeps this computer linked, as the process wrote it */
 export type SavedAccount = {

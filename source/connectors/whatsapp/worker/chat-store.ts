@@ -320,13 +320,21 @@ export class ChatStore {
 
 	/** Something changed about a message: its text, or who has read it. */
 	public updateMessage(key: WAMessageKey, update: Partial<WAMessage>): void {
-		const chat = this.findChatOf(key);
-		const stored = chat && this.findMessage(chat, key.id ?? '');
-		if (!chat || !stored) return;
-
 		const isRemoved =
 			update.message === null || update.messageStubType === Stub.REVOKE;
 		const edited = update.message?.editedMessage?.message;
+		const chat = this.findChatOf(key);
+		const stored = chat && this.findMessage(chat, key.id ?? '');
+		if (!chat) return;
+		if (!stored) {
+			// It can be on the screen, from before this process started
+			if (isRemoved || edited) {
+				this.emit({type: 'live', name: 'incomplete', value: chat.id});
+			}
+
+			return;
+		}
+
 		if (isRemoved) {
 			if (this.canRemove(chat, stored, key)) this.remove(chat, [stored]);
 		} else if (edited) {

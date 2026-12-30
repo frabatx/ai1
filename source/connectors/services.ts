@@ -1,6 +1,7 @@
 import type {Connector, ServiceInfo} from '../chat/connector.js';
 import type {AppSetting} from '../utils/app-settings.js';
 import {instagramService} from './instagram/service.js';
+import {whatsappService} from './whatsapp/service.js';
 
 /** What the commands of the shell need of a messaging service */
 export type Service = {
@@ -13,4 +14,4 @@ export type Service = {
 };
 
 /** Every service, in the order they are shown */
-export const services: readonly Service[] = [instagramService];
+export const services: readonly Service[] = [instagramService, whatsappService];

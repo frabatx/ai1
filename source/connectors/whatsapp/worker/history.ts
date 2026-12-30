@@ -40,6 +40,11 @@ const nothingElse = new Set<unknown>([
 	End.COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS,
 ]);
 
+const SEPARATOR = '/';
+/** Where the older messages start: also when, for when it is no longer here */
+const makeCursor = ({time, id}: StoredMessage): string =>
+	[time, id].join(SEPARATOR);
+
 const toAnchor = ({key, messageTimestamp}: WAMessage): Anchor => ({
 	id: key.id ?? '',
 	fromMe: key.fromMe === true,
@@ -117,7 +122,11 @@ export class History {
 
 		const messages = older.slice(-limit);
 		const hasMore = older.length > messages.length || !chat.isWhole;
-		return {messages, cursor: hasMore ? messages[0]?.id : undefined};
+		const [first] = messages;
+		return {
+			messages,
+			cursor: hasMore && first ? makeCursor(first) : undefined,
+		};
 	}
 
 	/** Some older messages came: those asked for, or too late for that. */
@@ -141,9 +150,12 @@ export class History {
 
 	private getBefore({messages}: Chat, cursor?: string): StoredMessage[] {
 		if (cursor === undefined) return messages;
-		const index = messages.findIndex(({id}) => id === cursor);
-		if (index === -1) throw new Problem('gone');
-		return messages.slice(0, index);
+		const [time, id] = cursor.split(SEPARATOR, 2);
+		const index = messages.findIndex(message => message.id === id);
+		// It can have been deleted, or be from before the process started again
+		return index === -1
+			? messages.filter(message => message.time < Number(time))
+			: messages.slice(0, index);
 	}
 
 	private getOldest(chat: Chat): Anchor | undefined {
