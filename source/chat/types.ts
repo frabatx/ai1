@@ -44,6 +44,7 @@ export type RepliedToMessage = {
 };
 
 type BaseMessage = {
+	/** Unique among all the chats of its service */
 	readonly id: string;
 	readonly timestamp: Date;
 	/** The same moment as the service gives it, to put in order what is close */

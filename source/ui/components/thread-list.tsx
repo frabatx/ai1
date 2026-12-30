@@ -7,6 +7,7 @@ import {
 	useWindowSize,
 	type DOMElement,
 } from 'ink';
+import type {ServiceInfo} from '../../chat/connector.js';
 import type {Thread} from '../../chat/types.js';
 import {useMouse} from '../context/mouse-context.js';
 import {getColumnWidth} from '../../utils/text-utils.js';
@@ -34,6 +35,8 @@ type ThreadListProperties = {
 	/** Whether a chat can be chosen; without it nothing is highlighted */
 	readonly isActive?: boolean;
 	readonly emptyMessage?: string;
+	/** Given when the chats are of more than one service, to tell which */
+	readonly getService?: (threadId: string) => ServiceInfo;
 	/** Texts not sent yet, by chat */
 	readonly drafts?: ReadonlyMap<string, string>;
 	readonly initialPosition?: ThreadListPosition;
@@ -61,6 +64,7 @@ export default function ThreadList({
 	isSearchMode = false,
 	isActive = true,
 	emptyMessage = 'No chats here',
+	getService,
 	drafts,
 	initialPosition,
 	onPositionChange,
@@ -231,6 +235,7 @@ export default function ThreadList({
 					thread,
 					isSelected: isActive && absoluteIndex === selectedIndex,
 					isHovered: isActive && absoluteIndex === hoveredIndex,
+					service: getService?.(thread.id),
 					draft: drafts?.get(thread.id),
 				};
 

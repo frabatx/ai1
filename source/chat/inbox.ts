@@ -1,4 +1,4 @@
-import type {Connector, Folder} from './connector.js';
+import type {Hub, ServiceFolder} from './hub.js';
 import type {Message, MessagePage, Thread} from './types.js';
 import {ReadState, SETTLE_MS} from './read-state.js';
 import {
@@ -38,12 +38,15 @@ export class Inbox {
 	private readonly changedAt = new Map<string, number>();
 	private readonly accepted = new Map<string, {at: number; clock: number}>();
 
-	private readonly requests: Folder | undefined;
+	private readonly folders: readonly ServiceFolder[];
+	private readonly getServiceId: (threadId: string) => string;
 
-	constructor(connector: Pick<Connector, 'folders' | 'markAsSeen'>) {
-		this.requests = connector.folders.find(({isRequests}) => isRequests);
-		this.readState = new ReadState(async (...receipt) =>
-			connector.markAsSeen(...receipt),
+	constructor(hub: Pick<Hub, 'folders' | 'getService' | 'markAsSeen'>) {
+		this.folders = hub.folders;
+		this.getServiceId = threadId => hub.getService(threadId).id;
+		this.readState = new ReadState(
+			async (...receipt) => hub.markAsSeen(...receipt),
+			this.getServiceId,
 		);
 	}
 
@@ -131,10 +134,10 @@ export class Inbox {
 		if (list) this.lists.set(folder, {...list, loadedAt: 0});
 	}
 
-	/** They load again when they are opened. */
-	public expireOthers(folder: string): void {
-		for (const name of this.lists.keys()) {
-			if (name !== folder) this.expire(name);
+	/** The folders of a service load again when they are opened, but for some. */
+	public expireOthers(serviceId: string, kept: readonly string[]): void {
+		for (const {id, service} of this.folders) {
+			if (service.id === serviceId && !kept.includes(id)) this.expire(id);
 		}
 	}
 
@@ -196,17 +199,24 @@ export class Inbox {
 
 	/** A request that was accepted is now in one of the other folders. */
 	public accept(thread: Thread): void {
-		const {id: folder = ''} = this.requests ?? {};
-		const requests = this.lists.get(folder);
-		if (requests) {
+		const serviceId = this.getServiceId(thread.id);
+		const requests = this.folders.filter(
+			({isRequests, service}) => isRequests && service.id === serviceId,
+		);
+		for (const {id: folder} of requests) {
+			const list = this.lists.get(folder);
+			if (!list) continue;
 			this.lists.set(folder, {
-				...requests,
-				threads: requests.threads.filter(({id}) => id !== thread.id),
+				...list,
+				threads: list.threads.filter(({id}) => id !== thread.id),
 			});
 		}
 
 		this.accepted.set(thread.id, {at: this.now(), clock: Date.now()});
-		this.expireOthers(folder);
+		this.expireOthers(
+			serviceId,
+			requests.map(({id}) => id),
+		);
 		this.others.set(thread.id, thread);
 		this.setRequest(thread.id, false);
 	}
@@ -227,7 +237,7 @@ export class Inbox {
 		threads: Thread[],
 		askedAt: number,
 	): Thread[] {
-		if (folder !== this.requests?.id) return threads;
+		if (!this.folders.find(({id}) => id === folder)?.isRequests) return threads;
 		return threads.filter(({id}) => {
 			const accepted = this.accepted.get(id);
 			return (

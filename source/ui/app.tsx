@@ -1,17 +1,17 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {useApp, useInput} from 'ink';
 import {InkPictureProvider} from 'ink-picture';
-import type {Connector} from '../chat/connector.js';
+import type {Hub} from '../chat/hub.js';
 import {getErrorText} from '../utils/error-text.js';
 import AltScreen from './components/alt-screen.js';
 import StartScreen from './components/start-screen.js';
-import {ConnectorContext} from './context/connector-context.js';
+import {HubContext} from './context/hub-context.js';
 import {MouseProvider} from './context/mouse-context.js';
 import ChatView from './views/chat-view.js';
 
 type AppProperties = {
 	/** Opens the chats, while the first screen says what is happening */
-	readonly open: () => Promise<Connector>;
+	readonly open: () => Promise<Hub>;
 	/** Called with the reason when they cannot be opened: the app is closing */
 	readonly onFailed?: (reason: string) => void;
 };
@@ -28,7 +28,7 @@ function Opening() {
 /** The whole screen of the app, from when it starts to when it is left. */
 export default function App({open, onFailed}: AppProperties) {
 	const {exit} = useApp();
-	const [connector, setConnector] = useState<Connector | undefined>(undefined);
+	const [hub, setHub] = useState<Hub | undefined>(undefined);
 	const startRef = useRef({open, onFailed});
 
 	useEffect(() => {
@@ -37,7 +37,7 @@ export default function App({open, onFailed}: AppProperties) {
 			try {
 				const opened = await startRef.current.open();
 				if (isLeft) await opened.close();
-				else setConnector(opened);
+				else setHub(opened);
 			} catch (error) {
 				if (isLeft) return;
 				startRef.current.onFailed?.(getErrorText(error));
@@ -57,10 +57,10 @@ export default function App({open, onFailed}: AppProperties) {
 		<AltScreen>
 			<InkPictureProvider>
 				<MouseProvider>
-					{connector ? (
-						<ConnectorContext.Provider value={connector}>
+					{hub ? (
+						<HubContext.Provider value={hub}>
 							<ChatView />
-						</ConnectorContext.Provider>
+						</HubContext.Provider>
 					) : (
 						<Opening />
 					)}

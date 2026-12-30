@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import type {Connector} from '../../chat/connector.js';
+import type {Hub} from '../../chat/hub.js';
 import type {Message} from '../../chat/types.js';
 import {isConnectionProblem} from '../../utils/error-text.js';
 import type {ReadState} from '../../chat/read-state.js';
@@ -9,7 +9,7 @@ import {useRetry} from './use-retry.js';
 const READING_DELAY_MS = 500;
 
 type SeenMarkerOptions = {
-	readonly connector: Pick<Connector, 'runInBackground'>;
+	readonly hub: Pick<Hub, 'runInBackground'>;
 	readonly threadId: string | undefined;
 	readonly messages: Message[];
 	readonly readState: ReadState;
@@ -23,7 +23,7 @@ type SeenMarkerOptions = {
 
 /** Tells the sender that a chat was read, only once it really is. */
 export function useSeenMarker({
-	connector,
+	hub,
 	threadId,
 	messages,
 	readState,
@@ -81,7 +81,7 @@ export function useSeenMarker({
 
 	useRetry(
 		itemId !== undefined && failedId === itemId,
-		async () => connector.runInBackground(async () => markRef.current()),
+		async () => hub.runInBackground(async () => markRef.current()),
 		{
 			startAgain: connection,
 			scope: itemId,

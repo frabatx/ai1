@@ -5,7 +5,7 @@ import type {ImageProtocolName} from 'ink-picture';
 import type {Post} from '../../chat/types.js';
 import {toViewerItem} from '../../chat/viewable.js';
 import {noBrowserMessage} from '../../utils/error-text.js';
-import {useConnector} from '../context/connector-context.js';
+import {useHub} from '../context/hub-context.js';
 import MediaPane from './media-pane.js';
 import FullScreen from './full-screen.js';
 
@@ -21,13 +21,13 @@ export default function SinglePostView({
 	protocol,
 	onClose,
 }: SinglePostViewProperties) {
-	const connector = useConnector();
+	const hub = useHub();
 	const [index, setIndex] = useState(0);
 	const [problem, setProblem] = useState('');
 	const {items, author, publishedAt, caption} = post;
 	const media = items[index];
 	const file = media && toViewerItem(media, author)?.file;
-	const webAddress = file && connector.getWebAddress(file);
+	const webAddress = file && hub.getWebAddress(file);
 
 	useInput((input, key) => {
 		if (input === 'h' || key.leftArrow) {

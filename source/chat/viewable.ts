@@ -1,5 +1,5 @@
 import type {MediaDownload} from '../media/media-download.js';
-import type {Connector} from './connector.js';
+import type {Hub} from './hub.js';
 import type {
 	Media,
 	MediaFile,
@@ -124,14 +124,14 @@ export function toViewerItem(
 
 /** What opening a message asks of its service */
 export type ViewerConnector = Pick<
-	Connector,
+	Hub,
 	'getService' | 'getPost' | 'getMessage' | 'markAsOpened' | 'download'
 >;
 
 /** Turns a message into something the viewer can show. */
 export async function resolveViewable(
 	message: Message,
-	connector: ViewerConnector,
+	hub: ViewerConnector,
 	options: ViewOnceOptions,
 ): Promise<OpenResult> {
 	const from = message.isOutgoing ? 'you' : message.username;
@@ -145,7 +145,7 @@ export async function resolveViewable(
 
 		case 'share': {
 			const post = message.fetchId
-				? await connector.getPost(message.fetchId)
+				? await hub.getPost(message.fetchId)
 				: message.post;
 			if (!post) return unavailable;
 
@@ -161,7 +161,7 @@ export async function resolveViewable(
 
 		case 'view_once': {
 			return canStillOpen(message)
-				? openViewOnce(message, connector, options)
+				? openViewOnce(message, hub, options)
 				: {error: alreadyOpenedMessage};
 		}
 

@@ -94,14 +94,14 @@ export type PageOptions = {
 /**
  * What the screen can ask of a messaging service. Each service has its own, and
  * whatever is particular to it stays behind this: the screen never looks inside
- * a `ref` or a `cursor`, and never asks which service it is talking to.
+ * a `ref` or a `cursor`, and never asks which service it is talking to. Its ids
+ * are its own: the `Hub` tells them from those of the other services.
  *
  * What fails throws an error whose message can be shown as it is.
  */
 export type Connector = {
 	readonly on: Listen;
 	readonly off: Listen;
-	readonly getService: (threadId: string) => ServiceInfo;
 	/** The first one is shown at the beginning */
 	readonly folders: readonly Folder[];
 	/** What can be changed only for this service */

@@ -1,5 +1,5 @@
 import {useCallback, useRef, useState} from 'react';
-import type {Connector} from '../../chat/connector.js';
+import type {Hub} from '../../chat/hub.js';
 import type {History} from '../../chat/history.js';
 import type {Inbox} from '../../chat/inbox.js';
 import type {Thread} from '../../chat/types.js';
@@ -7,11 +7,11 @@ import {getErrorText, isConnectionProblem} from '../../utils/error-text.js';
 import {useRetry} from './use-retry.js';
 
 type OpenChatOptions = {
-	readonly connector: Pick<Connector, 'openPerson' | 'runInBackground'>;
+	readonly hub: Pick<Hub, 'openPerson' | 'runInBackground'>;
 	readonly inbox: Inbox;
 	readonly history: History;
-	/** The state of the live connection: a change may mean that it is back */
-	readonly connection: string;
+	/** The state of the live connection for a chat: a change may mean that it is back */
+	readonly getConnection: (threadId: string) => string;
 	/** Called after every change of the messages, or of the chat */
 	readonly onChange: () => void;
 	/** Called when the chat with someone found by searching is known */
@@ -24,10 +24,10 @@ export type ChatStatus = 'loading' | 'ready' | 'failed' | 'lost';
 
 /** The chat on screen: which one, and whether its messages are here. */
 export function useOpenChat({
-	connector,
+	hub,
 	inbox,
 	history,
-	connection,
+	getConnection,
 	onChange,
 	onFound,
 	onError,
@@ -62,7 +62,7 @@ export function useOpenChat({
 		let thread = selected;
 		// People found by searching don't have a chat yet, or it is not known
 		if (selected.personId) {
-			thread = inbox.open(await connector.openPerson(selected.personId));
+			thread = inbox.open(await hub.openPerson(selected.personId));
 			if (!isCurrent()) return;
 			onFound(selected, thread);
 			history.open(thread.id);
@@ -121,10 +121,10 @@ export function useOpenChat({
 		opened !== undefined && status === 'lost',
 		async () => {
 			const {current: thread} = openedRef;
-			if (thread) await connector.runInBackground(async () => load(thread));
+			if (thread) await hub.runInBackground(async () => load(thread));
 		},
 		{
-			startAgain: connection,
+			startAgain: opened && getConnection(opened.id),
 			scope: String(visitRef.current),
 			onGiveUp(error) {
 				changeStatus('failed');

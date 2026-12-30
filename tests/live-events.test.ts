@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import {mock} from 'node:test';
 import test from 'ava';
 import {IgResponseError} from 'instagram-private-api';
 import type {Message} from '../source/chat/types.js';
@@ -376,4 +377,25 @@ test('the logs say what something looks like, not what it says', t => {
 	t.is(describeAddress('alice://secret'), '…://…');
 	t.is(describeAddress('alice'), 'not an address');
 	t.is(describeAddress(undefined), 'no address');
+});
+
+test.serial('with a slow network the app opens all the same', async t => {
+	const {client, account} = makeEmptyClient();
+	const statuses: string[] = [];
+	client.on('status', status => statuses.push(status));
+	account.imitateOpening = async () => true;
+	Object.assign(client, {
+		async openLive() {
+			(client as any).setStatus('connecting');
+			await new Promise(() => {});
+		},
+	});
+	mock.timers.enable({apis: ['setTimeout']});
+	t.teardown(() => {
+		mock.timers.reset();
+	});
+	const opening = client.open();
+	mock.timers.tick(8000);
+	await opening;
+	t.deepEqual(statuses, ['connecting', 'disconnected']);
 });

@@ -1,43 +1,50 @@
 import {useEffect, useRef} from 'react';
-import type {ConnectionStatus, Connector} from '../../chat/connector.js';
+import type {Hub} from '../../chat/hub.js';
+import type {Connection} from './use-connections.js';
 import {useRetry} from './use-retry.js';
 
 // While the live connection is down the open chat is checked every now and
 // then: less and less often as long as nothing new arrives
 const FIRST_CHECK_MS = 60_000;
 const MAX_CHECK_MS = 10 * 60_000;
-// Requests made on their own after a reconnection are at least this far apart
+// Requests made to a service on their own after a reconnection are at least
+// this far apart
 const INTERVAL_MS = 60_000;
 
 type CatchUpOptions = {
-	readonly connector: Pick<Connector, 'runInBackground'>;
-	readonly status: ConnectionStatus;
-	/** Goes up every time the connection is back */
-	readonly reconnections: number;
+	readonly hub: Pick<Hub, 'runInBackground'>;
+	readonly connections: readonly Connection[];
 	readonly openThreadId: string | undefined;
+	/** The one of the service of the open chat */
+	readonly openConnection: Connection | undefined;
 	/** Whether something is still missing in the open chat */
 	readonly isBehind: boolean;
 	/** Changes every time a chat is opened */
 	readonly visit: number;
 	/** Looks for new messages in the open chat, and says if there were any */
 	readonly refreshMessages: () => Promise<boolean>;
-	readonly refreshThreads: () => Promise<void>;
+	readonly refreshThreads: (serviceId: string) => Promise<void>;
 };
 
-/** Asks for what the live connection did not bring, because it was down. */
+/** Asks for what the live connections did not bring, because they were down. */
 export function useCatchUp({
-	connector,
-	status,
-	reconnections,
+	hub,
+	connections,
 	openThreadId,
+	openConnection,
 	isBehind,
 	visit,
 	refreshMessages,
 	refreshThreads,
 }: CatchUpOptions): void {
-	const lastTimeRef = useRef(0);
-	const doneRef = useRef(0);
+	/** When each service was last asked for something, and after which time */
+	const lastTimesRef = useRef(new Map<string, number>());
+	const doneRef = useRef(new Map<string, number>());
+	const openServiceId = openConnection?.service.id;
+	const openServiceIdRef = useRef(openServiceId);
+	openServiceIdRef.current = openServiceId;
 
+	const status = openConnection?.status;
 	const isOffline = status === 'disconnected' || status === 'error';
 	useEffect(() => {
 		if (!openThreadId || !isOffline) return;
@@ -49,7 +56,7 @@ export function useCatchUp({
 		const check = async () => {
 			let hasNews = false;
 			try {
-				hasNews = await connector.runInBackground(refreshMessages);
+				hasNews = await hub.runInBackground(refreshMessages);
 			} catch {
 				// Already logged by the connector: the next check comes later
 			}
@@ -65,42 +72,55 @@ export function useCatchUp({
 			isCurrent = false;
 			clearTimeout(timer);
 		};
-	}, [connector, openThreadId, isOffline, refreshMessages]);
+	}, [hub, openThreadId, isOffline, refreshMessages]);
 
-	// Once the live connection is back, load what arrived in the meantime
+	// Once a live connection is back, load what arrived in the meantime
 	useEffect(() => {
-		if (status !== 'connected' || doneRef.current === reconnections) return;
-
-		const catchUp = async () => {
-			doneRef.current = reconnections;
-			lastTimeRef.current = Date.now();
+		const catchUp = async ({service: {id}, reconnections}: Connection) => {
+			doneRef.current.set(id, reconnections);
+			lastTimesRef.current.set(id, Date.now());
 			try {
-				await connector.runInBackground(async () => {
-					await refreshThreads();
+				await hub.runInBackground(async () => {
+					await refreshThreads(id);
 					// The list can take a while: the wait starts from the last request
-					lastTimeRef.current = Date.now();
-					await refreshMessages();
+					lastTimesRef.current.set(id, Date.now());
+					if (openServiceIdRef.current === id) await refreshMessages();
 				});
 			} catch {
 				// Already logged by the connector; new messages arrive live again
 			}
 		};
 
-		const elapsed = Date.now() - lastTimeRef.current;
-		const timer = setTimeout(catchUp, Math.max(0, INTERVAL_MS - elapsed));
+		const timers = connections
+			.filter(
+				({service, status, reconnections}) =>
+					status === 'connected' &&
+					(doneRef.current.get(service.id) ?? 0) !== reconnections,
+			)
+			.map(connection => {
+				const lastTime = lastTimesRef.current.get(connection.service.id) ?? 0;
+				const elapsed = Date.now() - lastTime;
+				return setTimeout(
+					catchUp,
+					Math.max(0, INTERVAL_MS - elapsed),
+					connection,
+				);
+			});
 		return () => {
-			clearTimeout(timer);
+			for (const timer of timers) clearTimeout(timer);
 		};
-	}, [connector, status, reconnections, refreshThreads, refreshMessages]);
+	}, [hub, connections, refreshThreads, refreshMessages]);
 
 	// If that did not work, the open chat was still loading, or the list tells of
 	// more, something is missing: until it is there, nothing new is marked as seen
 	useRetry(
 		status === 'connected' && isBehind,
 		async () => {
-			if (Date.now() - lastTimeRef.current < INTERVAL_MS) return;
-			lastTimeRef.current = Date.now();
-			await connector.runInBackground(refreshMessages);
+			const {current: lastTimes} = lastTimesRef;
+			const lastTime = lastTimes.get(openServiceId!) ?? 0;
+			if (Date.now() - lastTime < INTERVAL_MS) return;
+			lastTimes.set(openServiceId!, Date.now());
+			await hub.runInBackground(refreshMessages);
 		},
 		{scope: String(visit)},
 	);
