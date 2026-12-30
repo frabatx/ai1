@@ -37,6 +37,9 @@ jobs:
       - run: npm run build
       - run: npm test
         if: runner.os == 'Linux'
+      - name: Audit production and development dependencies
+        if: runner.os == 'Linux' && matrix.node-version == '24'
+        run: npm audit --audit-level=low
       - name: Start the CLI in PowerShell without an account
         if: runner.os == 'Windows'
         shell: pwsh
@@ -54,3 +57,6 @@ jobs:
       - name: Check recovery and playback on Windows
         if: runner.os == 'Windows'
         run: npx.cmd ava tests/whatsapp-history.test.ts tests/history.test.ts tests/lost-connection.test.tsx tests/video-player.test.ts
+      - name: Check Instagram cookies, redirects and image sizes on Windows
+        if: runner.os == 'Windows'
+        run: npx.cmd ava tests/private-data.test.ts tests/photo.test.ts -m "Instagram keeps cookies*" -m "the Instagram library reads*" -m "the session key does not follow*" -m "no proxy is asked*"

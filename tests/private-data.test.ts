@@ -39,6 +39,25 @@ const listen = async (t: ExecutionContext, answer: http.RequestListener) => {
 	return `http://127.0.0.1:${port}/`;
 };
 
+test('Instagram keeps cookies across requests within one account only', async t => {
+	const cookies: Array<string | undefined> = [];
+	const server = await listen(t, (request, response) => {
+		cookies.push(request.headers.cookie);
+		response.setHeader('Set-Cookie', 'example=one; Path=/; HttpOnly');
+		response.end('{"status":"ok"}');
+	});
+
+	const first = makeAccount().account.ig;
+	const second = makeAccount().account.ig;
+	first.state.generateDevice('first');
+	second.state.generateDevice('second');
+	const options = {baseUrl: server, url: '/x', method: 'GET'};
+	await first.request.send({...options});
+	await first.request.send({...options});
+	await second.request.send({...options});
+	t.deepEqual(cookies, [undefined, 'example=one', undefined]);
+});
+
 test('the session key does not follow a redirect', async t => {
 	const reached: unknown[] = [];
 	const other = await listen(t, (request, response) => {

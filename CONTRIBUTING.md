@@ -10,6 +10,7 @@ Not accepted: bots, mass messages, collecting data, hiding from the others what 
 
 ```bash
 npm ci              # also applies the patches in patches/
+npm audit           # checks the lockfile, including development tools
 npm run demo        # builds and opens the app with made-up chats
 npm run dev         # builds again at every change
 npm start           # runs what was built, with your account
@@ -23,6 +24,12 @@ The pictures of the README are of the app with made-up chats: new ones must be t
 Use the demo for anything about the screen: it costs no requests, and nobody receives your tests. The settings are the real ones.
 
 Before a commit, `npm run lint`, `npm test` and `npm run build` must pass. Commit messages are one line that says what changed, after `[ADD]`, `[MOD]`, `[FIX]` or `[DEL]`. Work goes on in branches from `develop`; `main` has what is released.
+
+### Dependency updates
+
+The Instagram library and its promise wrapper share the Cypress fork of `request`. Keep the override and the `image-size` import in its patch in sync with the lockfile. Test cookies, redirects and photo dimensions with `npx ava tests/private-data.test.ts tests/photo.test.ts`. These tests use local servers and made-up data.
+
+The other security overrides cover notification IDs and the file matching and archive tools used by the test and lint suites. Remove an override when its parent accepts a patched version. Verify with a clean `npm ci`, `npm ls --all` and `npm audit`. CI checks all severities on Linux with Node 24.
 
 ## How it is made
 

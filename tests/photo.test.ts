@@ -27,6 +27,15 @@ const makePicture = async (
 ): Promise<Uint8Array> =>
 	new Jimp({width, height, color}).getBuffer('image/png');
 
+test('the Instagram library reads photo dimensions with the installed image-size', async t => {
+	const ig = new IgApiClient();
+	Object.assign(ig.upload, {photo: () => ({upload_id: '1'})});
+	Object.assign(ig.media, {configure: (options: unknown) => options});
+
+	const file = Buffer.from(await makePicture(23, 17, 0xff_00_00_ff));
+	t.like(await ig.publish.photo({file}), {width: 23, height: 17});
+});
+
 test('full resolution keeps the pixels and strips the original metadata', async t => {
 	const input = await new Jimp({
 		width: 3072,
