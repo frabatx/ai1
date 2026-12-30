@@ -18,6 +18,8 @@ npm run lint        # prettier and xo
 npm run build       # checks the types and makes what is installed
 ```
 
+The pictures of the README are of the app with made-up chats: new ones must be too.
+
 Use the demo for anything about the screen: it costs no requests, and nobody receives your tests. The settings are the real ones.
 
 Before a commit, `npm run lint`, `npm test` and `npm run build` must pass. Commit messages are one line that says what changed, after `[ADD]`, `[MOD]`, `[FIX]` or `[DEL]`. Work goes on in branches from `develop`; `main` has what is released.

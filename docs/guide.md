@@ -1,0 +1,97 @@
+# Guide
+
+[Install](#install) · [Commands of the shell](#commands-of-the-shell) · [Keys](#keys) · [Settings](#settings) · [Where the files are](#where-the-files-are)
+
+## Install
+
+You need:
+
+- **Node.js** 22.19 or later;
+- **[FFmpeg](https://ffmpeg.org)** 4.4 or later, for videos and voice messages (`brew install ffmpeg`);
+- **a terminal with the Kitty graphics protocol**, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/), for videos and sharp photos. In the others photos are drawn as well as they can, and videos don't play.
+
+It is made and tried on macOS. It should work on Linux too, where pasting photos needs `wl-paste` or `xclip`.
+
+```bash
+git clone https://github.com/frabatx/ai1.git
+cd ai1
+npm ci
+npm run build
+npm link                # makes the ai1 command
+
+ai1 login instagram     # asks for username, password and, if needed, the code
+ai1                     # opens your chats
+```
+
+The password is asked for on the screen and never kept. It can't be given on the command line, because it would stay in the history of the shell.
+
+To update: `git pull`, `npm ci` and `npm run build`. To remove it: `ai1 logout instagram`, then `npm unlink -g ai1`, and delete the folders [below](#where-the-files-are).
+
+## Commands of the shell
+
+| Command                    | What it does                                                             |
+| -------------------------- | ------------------------------------------------------------------------ |
+| `ai1`                      | Opens your chats                                                         |
+| `ai1 login instagram`      | Logs in. `--sms` asks for the code with a text message                   |
+| `ai1 logout instagram`     | Removes the session from this computer                                   |
+| `ai1 config [key] [value]` | Shows or changes the settings; `default` as value goes back to the usual |
+
+## Keys
+
+The bottom row always shows the keys that work at that moment.
+
+| Where     | Keys                                                                                                                                                                                                                  |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chat list | `Enter` opens a chat, `/` searches chats, `@` searches people, `Tab` or a number changes folder, `u` marks as read or unread, `s` opens the settings, `r` refreshes, `q` quits                                        |
+| Writing   | `Enter` sends, `Tab` goes to the messages, `Ctrl+V` pastes a photo, `:` starts a command, `Esc` goes back to the list                                                                                                 |
+| Messages  | `j`/`k` or the arrows move, `g`/`G` go to the first and the last one, `Enter` opens or plays, `r` replies, `a` reacts, `d` downloads, `:` writes a command about that message, `i`, `Tab` or `Esc` go back to writing |
+| Listening | Everywhere, also while writing: `Ctrl+P` pauses, `Ctrl+S` changes the speed, `Ctrl+B`/`Ctrl+F` go back and forward by 5 seconds, `Ctrl+X` closes                                                                      |
+| Video     | `space` pauses, the arrows skip 5 seconds, `m` turns the sound on or off, `o` opens it in the browser, `Esc` closes                                                                                                   |
+
+For who is used to vim, `chat.vimKeys` makes `Esc` go from writing to the messages, and `i` back. The mouse works too: click a chat, a message or a point of the text, and scroll.
+
+While writing:
+
+| Command                    | What it does                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------- |
+| `:reply`, `:react [😀]`    | Answers or reacts to the selected message; `:react :heart:` works too            |
+| `:unsend`                  | Takes back the selected message                                                  |
+| `:view [number]`           | Opens a photo, video or reel, or plays a voice message: the number is next to it |
+| `:download [path]`         | Saves the selected media; a file that is already there is left as it is          |
+| `:upload <path>`           | Sends a photo, or an MP4 or MOV video                                            |
+| `:accept`                  | Accepts a request, which can't be answered before                                |
+| `:settings`                | Changes the settings without leaving the app                                     |
+| `#path/to/photo` in a text | Sends that photo, one for each text, and then the text                           |
+
+## Settings
+
+Press `s` in the list, or use `ai1 config <key> <value>`:
+
+| Setting                                                        | Values                                                      | Default      | What it does                                       |
+| -------------------------------------------------------------- | ----------------------------------------------------------- | ------------ | -------------------------------------------------- |
+| `chat.previews`                                                | `off`, `small`, `large`                                     | `small`      | Size of the thumbnails in conversations            |
+| `chat.reels`                                                   | `true`, `false`                                             | `true`       | Show the reels people send you                     |
+| `chat.viewOnce`                                                | `true`, `false`                                             | `true`       | Allow opening view-once media                      |
+| `chat.sound`                                                   | `true`, `false`                                             | `true`       | Play videos with sound                             |
+| `chat.voiceSpeed`                                              | `1`, `1.5`, `2`                                             | `1`          | How fast voice messages play                       |
+| `chat.voiceAutoplay`                                           | `true`, `false`                                             | `true`       | Go on with the voice message sent right after      |
+| `chat.vimKeys`                                                 | `true`, `false`                                             | `false`      | `Esc` goes from writing to the messages            |
+| `notifications.desktop`                                        | `true`, `false`                                             | `false`      | Notify new messages in chats you aren't looking at |
+| `notifications.sound`                                          | `true`, `false`                                             | `false`      | Play a sound with the notifications                |
+| `instagram.gifs`                                               | `true`, `false`                                             | `false`      | Show GIFs, which are kept by Giphy                 |
+| `instagram.backgroundLimit`                                    | a number, `0` for no limit                                  | `20`         | Most requests the app makes on its own in an hour  |
+| `instagram.strictConnection`                                   | `true`, `false`                                             | `true`       | Talk only to the servers of Instagram              |
+| `image.protocol`                                               | `kitty`, `iterm2`, `sixel`, `halfBlock`, `braille`, `ascii` | the best one | How the terminal draws pictures                    |
+| `advanced.dataDir`, `advanced.downloadDir`, `advanced.logsDir` | a folder                                                    | see below    | Where the app keeps its files                      |
+
+## Where the files are
+
+| What                                       | Where                       |
+| ------------------------------------------ | --------------------------- |
+| Settings                                   | `~/.config/ai1/config.yaml` |
+| Encrypted sessions, and downloads          | `~/.local/share/ai1`        |
+| Logs, without messages, kept for two weeks | `~/.local/state/ai1/logs`   |
+
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` are respected.
+
+What is in them, and what is not, is in [privacy.md](privacy.md).

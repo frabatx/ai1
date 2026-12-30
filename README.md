@@ -1,36 +1,119 @@
-# AI1
+<p align="center">
+  <img src="docs/readme/cover.png" alt="AI1: the list of chats and an open conversation, in the terminal" width="100%">
+</p>
 
-**All in one: your chats in the terminal, one screen for every service.**
+<p align="center">
+  <b>Answer your friends without picking up the phone.</b><br>
+  Your chats in a terminal window, with photos, videos and voice messages. Nothing else to look at.
+</p>
 
-AI1 is made to stay open all day in a terminal window: compact, driven by the keyboard, without feeds, stories or anything else to scroll. Today it speaks Instagram; Telegram is next.
+<p align="center">
+  <img alt="Made on macOS" src="https://img.shields.io/badge/made%20on-macOS-black?logo=apple">
+  <img alt="Node.js 22.19 or later" src="https://img.shields.io/badge/Node.js-22.19%2B-5FA04E?logo=nodedotjs&logoColor=white">
+  <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-2ea44f">
+  <img alt="Unofficial" src="https://img.shields.io/badge/unofficial-not%20by%20Meta-orange">
+  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6f42c1">
+</p>
 
-```
-[1 All 3]   2 Requests ?                                                 1-3 of 3   Live
->*  Ada        Look at this view                                                   10:10
- *  Book club  Alan  I like it 📚                                                  10:12
- *  Alan       View once photo                                                     10:13
+<p align="center">
+  <a href="#stay-on-what-you-are-doing"><b>Why</b></a> ·
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#who-can-read-your-messages">Security</a> ·
+  <a href="#try-it-without-an-account">Try it</a> ·
+  <a href="#install">Install</a> ·
+  <a href="docs/guide.md">Guide</a>
+</p>
 
-
-Enter open   Tab folder   / chats   @ people   u mark read   s settings           q quit
-```
+AI1 stands for **all in one**: one screen for the chats of every service. Today it speaks **Instagram**. Telegram is next.
 
 > [!WARNING]
-> This is an independent and unofficial project, not affiliated with, authorized or endorsed by Instagram or Meta. Using it may go against their terms of service, and nothing here guarantees that they will not limit your account. Use it at your own risk.
+> **This is not an official app.** It is an independent project, not affiliated with, authorized or endorsed by Instagram or Meta. Using it may go against their terms of service, and nothing here guarantees that they will not limit your account. Use it at your own risk.
+
+---
+
+## Stay on what you are doing
+
+You are working. The phone lights up, you pick it up to answer one message, and ten minutes later you are still there, looking at something you never asked for.
+
+AI1 keeps the message and leaves out the rest. It is a window next to your work: a row for each chat, you answer, you go back.
+
+| With the phone in your hand                      | With AI1                                                              |
+| ------------------------------------------------ | --------------------------------------------------------------------- |
+| You open it for a message and land on a feed     | It opens on your chats, and there is nothing else                     |
+| Stories, suggestions, one more reel              | Only what your friends send you. Reels too, unless you hide them      |
+| A buzz for everything                            | Notifications are off until you turn them on                          |
+| To listen to a voice message you stop everything | It plays while you write, to the same person or to someone else       |
+| You leave the keyboard                           | You never do: every action has a key, and the last row says which one |
 
 ## What it does
 
-- Reads and writes messages, replies, reactions and emoji, with drafts for each chat
-- Shows photos, videos and reels inside the terminal, and view-once media, telling the sender as the official app does
-- Plays voice messages in the conversation while you write, move around or answer someone else
-- Sends photos pasted from the clipboard: to keep, to view once or to replay
-- Marks chats as read or unread, and as seen only what you are really looking at
-- Keeps the requests to a minimum: none at all while it is open and nothing happens
+<p align="center">
+  <img src="docs/readme/voice.gif" alt="A voice message plays while an answer is written, first in the same chat and then in another one" width="820">
+  <br><sub><b>Listen and write at the same time:</b> the voice goes on, at the speed you like, while you answer someone else</sub>
+</p>
 
-It is a chat for people. Contributions for bots, mass messages or collecting data are not accepted.
+- **Messages.** Read, write, reply, react with an emoji, take back what you sent. What you don't finish stays there as a draft.
+- **Voice messages.** They play inside the conversation, with their wave, at 1x, 1.5x or 2x. When one ends, the next one of the same person starts.
+- **Photos and videos.** You see them in the terminal, small in the chat or on the whole window. Reels as well.
+- **Send a photo.** Paste it from the clipboard and choose how long it stays: in the chat, to view once, or to replay.
+- **Read and unread.** A chat is marked as seen only when you are really looking at it, and you can put it back among those to read.
+
+<table>
+  <tr>
+    <td width="50%" valign="top" align="center">
+      <img src="docs/readme/video.gif" alt="A video of a sailing boat plays inside the terminal">
+      <br><sub><b>Videos</b> play inside the terminal</sub>
+    </td>
+    <td width="50%" valign="top" align="center">
+      <img src="docs/readme/photo.png" alt="A photo of the mountains fills the terminal window">
+      <br><sub><b>Photos</b> on the whole window</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top" align="center">
+      <img src="docs/readme/send-photo.png" alt="A pasted photo above the message, with the choices: keep in chat, view once, allow replay">
+      <br><sub><b>Paste a photo</b> and choose how long it stays</sub>
+    </td>
+    <td width="50%" valign="top" align="center">
+      <img src="docs/readme/view-once.png" alt="Before a view-once photo is opened, the app says that the sender will be told">
+      <br><sub><b>View once:</b> it asks first, and tells the sender as the official app does</sub>
+    </td>
+  </tr>
+</table>
+
+The pictures are of the real app. The people, the chats and the numbers in them are made up.
+
+## Who can read your messages
+
+An unofficial app has to earn your trust before you give it your chats. This is what it does so that nobody new gets to read them.
+
+```mermaid
+flowchart LR
+    A["AI1<br/>on your computer"] --> B{"Is it really<br/>Instagram?"}
+    B -- "Yes: one of its servers,<br/>with a certificate of Meta" --> C["Your messages<br/>go through"]
+    B -- "No: a proxy, an antivirus,<br/>an unknown server" --> D["Closed before<br/>anything is sent"]
+```
+
+- **It checks who answers.** Every connection must reach a server of Instagram, with a certificate that belongs to Meta and comes from a public authority. If something in the middle tries to read the traffic, such as a company proxy, the app stops instead of going through it. Only you can turn this off.
+- **Your messages are not written to the disk.** Messages, photos, videos and voices stay in memory and go away when you close it. Only what you choose to download is saved. Desktop notifications start turned off, because the system can keep them.
+- **What keeps you logged in is encrypted.** On a Mac the key is in the Keychain. The password is never kept.
+- **Nobody else is told.** There is no telemetry and no server of this project. The app talks only to the services you log in to. GIFs are kept by Giphy, so they are not loaded unless you ask for them.
+- **The logs don't know your friends.** No messages and no names in them, and they are deleted after two weeks.
+- **It asks for little.** While nothing happens it makes no requests at all, and those it makes on its own have a limit for each hour.
+
+You don't have to take it on trust: the settings show which servers were reached, who they belong to and how many requests were made.
+
+<p align="center">
+  <img src="docs/readme/settings.png" alt="The settings, with the servers that were checked and the number of requests" width="640">
+</p>
+
+What it can't do is just as important: Instagram still reads what you write, as with its own app, and a program that runs on your computer with your user can see what you see. All the details are in [What stays private, and how](docs/privacy.md).
+
+---
 
 ## Try it without an account
 
-The demo is the whole app with made-up chats. It connects to nothing.
+The demo is the whole app with made-up chats, like the ones in these pictures. It connects to nothing.
 
 ```bash
 git clone https://github.com/frabatx/ai1.git
@@ -41,10 +124,9 @@ npm run demo
 
 ## Install
 
-It needs Node.js 22.19 or later. [FFmpeg](https://ffmpeg.org) 4.4 or later is needed for videos and voice messages, and a terminal with the Kitty graphics protocol, such as Ghostty or Kitty, for videos and sharp photos. It is used every day on macOS; it should work on Linux too, where pasting photos needs `wl-paste` or `xclip`.
+You need [Node.js](https://nodejs.org) 22.19 or later, [FFmpeg](https://ffmpeg.org) for videos and voice messages, and a terminal that can show pictures, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/). From the same folder:
 
 ```bash
-npm ci
 npm run build
 npm link                # makes the ai1 command
 
@@ -52,83 +134,52 @@ ai1 login instagram     # asks for username, password and, if needed, the code
 ai1                     # opens your chats
 ```
 
-| Command                    | What it does                                                             |
-| -------------------------- | ------------------------------------------------------------------------ |
-| `ai1`                      | Opens your chats                                                         |
-| `ai1 login instagram`      | Logs in. `--sms` asks for the code with a text message                   |
-| `ai1 logout instagram`     | Removes the session from this computer                                   |
-| `ai1 config [key] [value]` | Shows or changes the settings; `default` as value goes back to the usual |
+It is made and tried on macOS, and it should work on Linux too. The [guide](docs/guide.md) has all the steps, and how to update or remove it.
 
-The password is asked for on the screen and never kept. It can't be given on the command line, because it would stay in the history of the shell.
+## The keys to start with
 
-## Keys
+The last row of the screen always shows the keys that work at that moment, so there is nothing to learn by heart.
 
-The bottom row always shows the keys that work at that moment.
+| Key           | What it does                                                    |
+| ------------- | --------------------------------------------------------------- |
+| `Enter`       | Opens a chat, sends a message, plays a voice, opens a photo     |
+| `Tab`         | From writing to the messages, and back                          |
+| `j` `k`       | Move among chats and messages, as the arrows do                 |
+| `r` `a`       | Reply to a message, react to it                                 |
+| `Ctrl+V`      | Pastes a photo                                                  |
+| `Ctrl+P`      | Pauses a voice message, wherever you are. `Ctrl+S` is its speed |
+| `u`           | Marks a chat as read or unread                                  |
+| `s` `Esc` `q` | Settings, back, quit                                            |
 
-| Where     | Keys                                                                                                                                                                                                                  |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chat list | `Enter` opens a chat, `/` searches chats, `@` searches people, `Tab` or a number changes folder, `u` marks as read or unread, `s` opens the settings, `r` refreshes, `q` quits                                        |
-| Writing   | `Enter` sends, `Tab` goes to the messages, `Ctrl+V` pastes a photo, `:` starts a command, `Esc` goes back to the list                                                                                                 |
-| Messages  | `j`/`k` or the arrows move, `g`/`G` go to the first and the last one, `Enter` opens or plays, `r` replies, `a` reacts, `d` downloads, `:` writes a command about that message, `i`, `Tab` or `Esc` go back to writing |
-| Listening | Everywhere, also while writing: `Ctrl+P` pauses, `Ctrl+S` changes the speed, `Ctrl+B`/`Ctrl+F` go back and forward by 5 seconds, `Ctrl+X` closes                                                                      |
-| Video     | `space` pauses, the arrows skip 5 seconds, `m` turns the sound on or off, `o` opens it in the browser, `Esc` closes                                                                                                   |
+The mouse works too. All the keys, the commands and the settings are in the [guide](docs/guide.md#keys).
 
-For who is used to vim, `chat.vimKeys` makes `Esc` go from writing to the messages, and `i` back. The mouse works too: click a chat, a message or a point of the text, and scroll.
+## Good to know
 
-While writing:
+- **Chats encrypted end to end** on Instagram are not supported.
+- **Calls, stories and the feed** are left out on purpose.
+- **Videos** need a terminal with the Kitty graphics protocol. Without it you still have the rest.
+- **It is a chat for people.** Contributions for bots, mass messages or collecting data are not accepted.
 
-| Command                    | What it does                                                                     |
-| -------------------------- | -------------------------------------------------------------------------------- |
-| `:reply`, `:react [😀]`    | Answers or reacts to the selected message; `:react :heart:` works too            |
-| `:unsend`                  | Takes back the selected message                                                  |
-| `:view [number]`           | Opens a photo, video or reel, or plays a voice message: the number is next to it |
-| `:download [path]`         | Saves the selected media; a file that is already there is left as it is          |
-| `:upload <path>`           | Sends a photo, or an MP4 or MOV video                                            |
-| `:accept`                  | Accepts a request, which can't be answered before                                |
-| `:settings`                | Changes the settings without leaving the app                                     |
-| `#path/to/photo` in a text | Sends that photo, one for each text, and then the text                           |
+## What's next
 
-## Settings
+No dates: each piece comes out when it has been used for real.
 
-Press `s` in the list, or use `ai1 config <key> <value>`:
+1. **Telegram**, on the same screen and with the same keys.
+2. **One list** with the chats of every service, and one for each.
+3. **WhatsApp**, maybe: only if there is a way that doesn't put the account at risk.
 
-| Setting                                                        | Values                                                      | Default      | What it does                                       |
-| -------------------------------------------------------------- | ----------------------------------------------------------- | ------------ | -------------------------------------------------- |
-| `chat.previews`                                                | `off`, `small`, `large`                                     | `small`      | Size of the thumbnails in conversations            |
-| `chat.reels`                                                   | `true`, `false`                                             | `true`       | Show the reels people send you                     |
-| `chat.viewOnce`                                                | `true`, `false`                                             | `true`       | Allow opening view-once media                      |
-| `chat.sound`                                                   | `true`, `false`                                             | `true`       | Play videos with sound                             |
-| `chat.voiceSpeed`                                              | `1`, `1.5`, `2`                                             | `1`          | How fast voice messages play                       |
-| `chat.voiceAutoplay`                                           | `true`, `false`                                             | `true`       | Go on with the voice message sent right after      |
-| `chat.vimKeys`                                                 | `true`, `false`                                             | `false`      | `Esc` goes from writing to the messages            |
-| `notifications.desktop`                                        | `true`, `false`                                             | `false`      | Notify new messages in chats you aren't looking at |
-| `notifications.sound`                                          | `true`, `false`                                             | `false`      | Play a sound with the notifications                |
-| `instagram.gifs`                                               | `true`, `false`                                             | `false`      | Show GIFs, which are kept by Giphy                 |
-| `instagram.backgroundLimit`                                    | a number, `0` for no limit                                  | `20`         | Most requests the app makes on its own in an hour  |
-| `instagram.strictConnection`                                   | `true`, `false`                                             | `true`       | Talk only to the servers of Instagram              |
-| `image.protocol`                                               | `kitty`, `iterm2`, `sixel`, `halfBlock`, `braille`, `ascii` | the best one | How the terminal draws pictures                    |
-| `advanced.dataDir`, `advanced.downloadDir`, `advanced.logsDir` | a folder                                                    | see below    | Where the app keeps its files                      |
+---
 
-## Privacy
+## AI full disclosure
 
-What the app does with your messages is in [docs/privacy.md](docs/privacy.md). In short:
+AI1 is written with strong help from AI coding agents (Claude Code and Codex), with a person deciding what to build, using it and finding what breaks. Before the code is published, a second model goes through it looking for security problems and for anything that is not needed. If you don't want AI-written code, AI1 isn't for you.
 
-- Messages, photos, videos and voice messages stay in memory and are never written to the disk, unless you download them.
-- What keeps you logged in is encrypted, and its key is in the Keychain of macOS.
-- Every connection must reach a server of the service whose certificate really belongs to it: a proxy that reads the traffic is refused before anything of yours is sent.
-- There is no telemetry, and no server of this project: the app talks only to the services you log in to.
+## Under the hood
 
-| What                                       | Where                       |
-| ------------------------------------------ | --------------------------- |
-| Settings                                   | `~/.config/ai1/config.yaml` |
-| Encrypted sessions, and downloads          | `~/.local/share/ai1`        |
-| Logs, without messages, kept for two weeks | `~/.local/state/ai1/logs`   |
-
-`XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` are respected.
-
-## Contributing
-
-[CONTRIBUTING.md](CONTRIBUTING.md) says how the project is made and how to work on it; [docs/connectors.md](docs/connectors.md) how to add a service.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how the project is made and how to work on it.
+- [docs/connectors.md](docs/connectors.md): how to add a service.
+- [docs/interface.md](docs/interface.md): how the screen behaves, and why.
+- [docs/privacy.md](docs/privacy.md): what stays private, and how.
 
 ## Credits
 

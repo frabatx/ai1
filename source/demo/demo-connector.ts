@@ -12,8 +12,11 @@ import type {Photo, PhotoView} from '../media/photo.js';
 import {makePhoto, makeSound, makeWaveform} from './made-up-media.js';
 
 const ANSWER_MS = 1500;
-const VOICE_SECONDS = 8;
+const MINUTE_MS = 60_000;
+const DAY = 24 * 60;
 const ME = 'me';
+
+const text = (text: string) => ({itemType: 'text', text});
 
 type Chat = {
 	readonly folder: string;
@@ -39,15 +42,13 @@ export class DemoConnector
 	private readonly chats = new Map<string, Chat>();
 	private readonly files = new Map<string, () => Promise<Uint8Array>>();
 	private readonly timers = new Set<NodeJS.Timeout>();
+	private readonly openedAt = Date.now();
 	private lastId = 0;
-	/** When those already there were written, one after the other */
-	private clock = Date.now() - 60 * 60_000;
 
 	constructor() {
 		super();
 		this.files.set('landscape', async () => makePhoto(1200, 800));
 		this.files.set('portrait', async () => makePhoto(800, 1200));
-		this.files.set('voice', async () => makeSound(VOICE_SECONDS));
 		this.addChats();
 	}
 
@@ -90,7 +91,8 @@ export class DemoConnector
 	public async getThreads(folder: string): Promise<ThreadPage> {
 		const threads = [...this.chats.values()]
 			.filter(chat => chat.folder === folder)
-			.map(chat => this.getThread(chat));
+			.map(chat => this.getThread(chat))
+			.sort((a, b) => b.lastActivity.getTime() - a.lastActivity.getTime());
 		return {threads, hasMore: false};
 	}
 
@@ -195,12 +197,11 @@ export class DemoConnector
 	): Promise<string> {
 		const ref = `photo-${this.lastId}`;
 		this.files.set(ref, async () => data);
-		const media = this.makeMedia(ref, width, height);
 		const message = this.add(
 			threadId,
 			ME,
 			view === 'keep'
-				? {itemType: 'media', media}
+				? this.makePhoto(ref, width, height)
 				: {
 						itemType: 'view_once',
 						viewMode: view,
@@ -236,60 +237,79 @@ export class DemoConnector
 		if (index !== -1) messages.splice(index, 1);
 	}
 
+	/** How many minutes ago each thing was written comes before it */
 	private addChats(): void {
-		this.addChat('Ada', 'all');
-		this.addOld('Ada', 'Ada', {itemType: 'text', text: 'Look at this view'});
-		this.addOld('Ada', 'Ada', {
-			itemType: 'media',
-			media: this.makeMedia('landscape', 1200, 800),
+		this.addChat('Ada', {unread: true, seenAt: this.getTime(26)});
+		this.addOld('Ada', 'Ada', 34, text('Look at this view'));
+		this.addOld('Ada', 'Ada', 33, this.makePhoto('landscape', 1200, 800));
+		this.addOld('Ada', ME, 27, {
+			...text('Wonderful! Where is it?'),
+			reactions: [{emoji: '😍', senderId: 'Ada'}],
 		});
-		this.addOld('Ada', ME, {itemType: 'text', text: 'Wonderful! Where is it?'});
-		this.addOld('Ada', 'Ada', {
-			itemType: 'voice',
-			file: {ref: 'voice'},
-			durationMs: VOICE_SECONDS * 1000,
-			waveform: makeWaveform(80),
-		});
+		this.addOld('Ada', 'Ada', 9, text('Two hours from home, above the lake'));
+		this.addOld('Ada', 'Ada', 8, this.makeVoice(8));
+		this.addOld('Ada', 'Ada', 7, this.makeVoice(5));
 
-		this.addChat('Book club', 'all', {isGroup: true});
-		this.addOld('Book club', 'Grace', {
+		this.addChat('Book club', {unread: true}, ['Grace', 'Alan']);
+		this.addOld('Book club', 'Grace', 41, {
 			itemType: 'link',
 			link: {url: 'https://example.com', text: 'The next one: example.com'},
 		});
-		this.addOld('Book club', 'Alan', {itemType: 'text', text: 'I like it 📚'});
+		this.addOld('Book club', 'Alan', 12, text('I like it 📚'));
 
-		this.addChat('Alan', 'all');
-		this.addOld('Alan', 'Alan', {
+		this.addChat('Alan', {unread: true});
+		this.addOld('Alan', 'Alan', 15, {
+			...this.makePhoto('portrait', 800, 1200),
 			itemType: 'view_once',
 			viewMode: 'once',
 			mediaKind: 'photo',
-			media: this.makeMedia('portrait', 800, 1200),
 			openCount: 0,
 		});
 
-		this.addChat('Someone new', 'requests', {isRequest: true});
-		this.addOld('Someone new', 'Someone new', {
-			itemType: 'text',
-			text: 'Hi! Can I write to you?',
-		});
+		this.addChat('Grace');
+		this.addOld('Grace', 'Grace', 55, text('Dinner at eight?'));
+		this.addOld('Grace', ME, 52, text("Perfect, I'll bring dessert"));
+
+		this.addChat('Climbing', {}, ['Barbara', 'Edsger']);
+		this.addOld('Climbing', 'Barbara', DAY, text('Saturday, if it is sunny'));
+		this.addOld('Climbing', 'Edsger', DAY - 2, text('I have the rope'));
+
+		this.addChat('Margaret');
+		this.addOld(
+			'Margaret',
+			'Margaret',
+			2 * DAY,
+			text('We got the tickets! 🎉'),
+		);
+
+		this.addChat('Neighbours', {muted: true}, ['Dennis', 'Radia']);
+		this.addOld('Neighbours', 'Radia', 3 * DAY, text('The lift works again'));
+
+		this.addChat('Katherine');
+		this.addOld('Katherine', ME, 9 * DAY, text('Happy birthday! 🎂'));
+		this.addOld('Katherine', 'Katherine', 9 * DAY - 5, text('Thank you!'));
+
+		this.addChat('Someone new', {unread: true, isRequest: true});
+		this.addOld('Someone new', 'Someone new', 90, text('Can I write to you?'));
 	}
 
 	private addChat(
 		name: string,
-		folder: string,
 		changes: Partial<Thread> = {},
+		members: string[] = [],
 	): void {
-		const names = changes.isGroup ? ['Grace', 'Alan'] : [name];
+		const names = members.length > 0 ? members : [name];
 		this.chats.set(name, {
-			folder,
+			folder: changes.isRequest ? 'requests' : 'all',
 			messages: [],
 			thread: {
 				id: name,
 				title: name,
 				users: names.map(id => ({id, username: id, fullName: id})),
-				lastActivity: new Date(this.clock),
-				unread: true,
+				lastActivity: this.getTime(0),
+				unread: false,
 				muted: false,
+				isGroup: members.length > 0,
 				...changes,
 			},
 		});
@@ -298,10 +318,10 @@ export class DemoConnector
 	private addOld(
 		threadId: string,
 		username: string,
+		minutesAgo: number,
 		content: Record<string, unknown>,
 	): void {
-		this.clock += 60_000;
-		this.add(threadId, username, content, new Date(this.clock));
+		this.add(threadId, username, content, this.getTime(minutesAgo));
 	}
 
 	private add(
@@ -366,8 +386,26 @@ export class DemoConnector
 		this.chats.set(threadId, {...chat, thread: {...chat.thread, unread}});
 	}
 
-	private makeMedia(ref: string, width: number, height: number) {
+	private getTime(minutesAgo: number): Date {
+		return new Date(this.openedAt - minutesAgo * MINUTE_MS);
+	}
+
+	private makePhoto(ref: string, width: number, height: number) {
 		const photos = [{ref, width, height}];
-		return {id: ref, kind: 'photo' as const, photos, videos: []};
+		return {
+			itemType: 'media',
+			media: {id: ref, kind: 'photo', photos, videos: []},
+		};
+	}
+
+	private makeVoice(seconds: number) {
+		const ref = `voice-${seconds}`;
+		this.files.set(ref, async () => makeSound(seconds));
+		return {
+			itemType: 'voice',
+			file: {ref},
+			durationMs: seconds * 1000,
+			waveform: makeWaveform(seconds * 10),
+		};
 	}
 }
