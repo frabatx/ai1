@@ -248,3 +248,22 @@ test('an attempt for another chat has nothing to do with this one', async t => {
 	await delay(5000);
 	await waitFor('hello from bob');
 });
+
+test('a connection that is made again without saying so counts as dropped', async t => {
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor(/^alice /);
+	await connector.waitForCall('seen');
+	const {messageRequests, listRequests} = connector;
+
+	connector.setStatus('connecting');
+	connector.messages['alice']!.push(makeMessage('alice', 'missed'));
+	connector.setStatus('connected');
+	await waitFor('missed');
+	t.is(connector.messageRequests, messageRequests + 1);
+	t.is(connector.listRequests, listRequests + 1);
+	// Nobody was told of a problem, so nobody is told that it is over
+	t.false(getFrame().includes('Connected again'));
+});

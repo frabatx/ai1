@@ -177,5 +177,3 @@ export function useOpenChat({
 		loadOlder,
 	};
 }
-
-export type OpenChat = ReturnType<typeof useOpenChat>;

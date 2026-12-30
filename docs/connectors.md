@@ -26,6 +26,7 @@ Two services can call different things with the same id. The `Hub` puts the name
 - `open` says who is logged in, and does not wait for a network that does not answer: the live connection goes on opening on its own. The first screen waits for every service.
 - Every request ends, with an answer or an error, within half a minute or so.
 - `getThreads` and `getMessages` say how many to get (`limit`): that many come, if there are, and all together. If the service gives fewer at a time, the connector asks again before answering, so that the list does not grow under the eyes of the user.
+- `sendText` gets a `sendingId`, which is the same only when the same text is tried again: a service that can tell uses it to take the text once, without comparing what it says.
 - `sendMedia` sends up to `maxMediaTogether` photos and videos, and the screen makes more messages of the others. More than 1 only if they all arrive or none does: whoever tries again must not send some of them twice. For that they also keep the same `sendingId`.
 - An error has a message for people, in plain words: the screen shows it as it is. `utils/error-text.ts` says whether the network is the reason, and then the screen tries again on its own.
 - If something may have been sent without anyone saying so, throw `UncertainSendError` (`chat/send-problem.ts`): the screen says to check the chat before trying again.

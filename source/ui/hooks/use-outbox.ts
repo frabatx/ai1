@@ -22,6 +22,7 @@ import {
 } from '../../media/to-send.js';
 import {makeSendingId} from '../../media/photo.js';
 import {expandEmojis} from '../../utils/emoji.js';
+import {remember} from '../../utils/remember.js';
 import {
 	cannotDisappearMessage,
 	getCommonViews,
@@ -29,11 +30,19 @@ import {
 } from './use-attachments.js';
 import {keepPhoto} from './use-photo-file.js';
 
+/** The latest that should disappear, to check that they do */
+const MAX_CHECKED = 200;
+
 /** All that leaves with one Enter: photos and videos first, then the text */
 export type Letter = {
 	readonly thread: Thread;
 	readonly text: string;
 	readonly attachments?: Attachments;
+	/**
+	 * Gets others, that stay in the chat. If it fails there is nothing to send,
+	 * and whoever sends the letter is told
+	 */
+	readonly readMore?: () => Promise<readonly MediaToSend[]>;
 	/** The message that the text answers */
 	readonly replyTo?: Message;
 	/**
@@ -111,7 +120,7 @@ export function useOutbox({
 }: OutboxOptions) {
 	const countRef = useRef(0);
 	/** What each chat is still sending */
-	const queuesRef = useRef(new Map<string, Promise<void>>());
+	const queuesRef = useRef(new Map<string, Promise<unknown>>());
 	const [sentViews, setSentViews] = useState<ReadonlyMap<string, MediaView>>(
 		new Map(),
 	);
@@ -149,13 +158,19 @@ export function useOutbox({
 
 	const deliver = async (
 		letter: Letter,
-		previous: Promise<void> | undefined,
+		previous: Promise<unknown> | undefined,
 	): Promise<void> => {
 		const {thread, attachments, replyTo, sendingId = makeSendingId()} = letter;
 		const {id: threadId, title} = thread;
 		const view = attachments?.view ?? 'keep';
 		const media = [...(attachments?.media ?? [])];
 		let {text, isPlain = false} = letter;
+		if (letter.readMore) {
+			onMessage('Preparing...');
+			media.push(...(await letter.readMore()));
+			onMessage('');
+		}
+
 		let sentCount = 0;
 		/** The ids of what is on screen and still has to leave */
 		const waiting: string[] = [];
@@ -167,9 +182,10 @@ export function useOutbox({
 		};
 
 		try {
+			const named: MediaToSend[] = [];
+			let remaining = text;
 			if (!isPlain) {
 				const {paths, rest} = await findMedia(text);
-				const named: MediaToSend[] = [];
 				for (const filePath of paths) {
 					onMessage('Preparing...');
 					// eslint-disable-next-line no-await-in-loop -- each takes a lot of memory
@@ -177,16 +193,24 @@ export function useOutbox({
 				}
 
 				if (named.length > 0) {
-					const all = [...media, ...named];
-					if (!getCommonViews(hub, threadId, all).includes(view)) {
-						throw new Error(cannotDisappearMessage);
-					}
-
 					onMessage('');
-					media.push(...named);
-					text = rest;
-					isPlain = true;
+					remaining = rest;
 				}
+			}
+
+			// Whatever the screen says: what stays cannot be taken for what does not
+			const all = [...media, ...named];
+			if (
+				all.length > 0 &&
+				!getCommonViews(hub, threadId, all).includes(view)
+			) {
+				throw new Error(cannotDisappearMessage);
+			}
+
+			if (named.length > 0) {
+				media.push(...named);
+				text = remaining;
+				isPlain = true;
 			}
 
 			for (const item of media) {
@@ -215,7 +239,11 @@ export function useOutbox({
 						waiting.shift(),
 					);
 					if (view === 'keep') continue;
-					setSentViews(known => new Map(known).set(id, view));
+					setSentViews(known => {
+						const views = new Map(known);
+						remember(views, id, view, MAX_CHECKED);
+						return views;
+					});
 				}
 			}
 
@@ -239,7 +267,8 @@ export function useOutbox({
 			onChange();
 			const left = media.slice(sentCount);
 			onReturned({
-				...letter,
+				thread,
+				replyTo,
 				text,
 				isPlain,
 				sendingId,
@@ -260,14 +289,23 @@ export function useOutbox({
 		}
 	};
 
+	const forgetAfter = async (threadId: string, turn: Promise<unknown>) => {
+		await turn;
+		const {current: queues} = queuesRef;
+		if (queues.get(threadId) === turn) queues.delete(threadId);
+	};
+
 	/** Sends a letter after those of the same chat that are still leaving. */
 	const send = async (letter: Letter): Promise<void> => {
 		const {current: queues} = queuesRef;
 		const {id} = letter.thread;
-		const delivery = deliver(letter, queues.get(id));
-		queues.set(id, delivery);
+		const previous = queues.get(id);
+		const delivery = deliver(letter, previous);
+		// One that fails before its turn does not let the next one go first
+		const turn = Promise.allSettled([previous, delivery]);
+		queues.set(id, turn);
+		void forgetAfter(id, turn);
 		await delivery;
-		if (queues.get(id) === delivery) queues.delete(id);
 	};
 
 	return {

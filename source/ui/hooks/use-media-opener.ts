@@ -8,7 +8,7 @@ import type {
 import {acceptFirstMessage} from '../../chat/chat-commands.js';
 import {getChatSettings} from '../../utils/chat-settings.js';
 import {getErrorText} from '../../utils/error-text.js';
-import {alreadyOpenedMessage} from '../../chat/view-once.js';
+import {alreadyOpenedMessage, takenBackMessage} from '../../chat/view-once.js';
 import {
 	canStillOpen,
 	isViewable,
@@ -23,6 +23,8 @@ type MediaOpenerOptions = {
 	readonly isRequest: boolean;
 	/** Changes when the chat is left */
 	readonly getVisit: () => number;
+	/** A message as it is now, unless it was taken back */
+	readonly getCurrent: (message: Message) => Message | undefined;
 	/** Voice messages play without covering the chat */
 	readonly onVoice: (message: VoiceMessage) => void;
 	/** Called with a message that is no longer as it was */
@@ -52,12 +54,15 @@ export function useMediaOpener({
 	hub,
 	isRequest,
 	getVisit,
+	getCurrent,
 	onVoice,
 	onUpdated,
 	onError,
 }: MediaOpenerOptions): MediaOpener {
 	const [shown, setShown] = useState<Shown | undefined>(undefined);
 	const [viewOnce, setViewOnce] = useState<MediaOpener['viewOnce']>(undefined);
+	const getCurrentRef = useRef(getCurrent);
+	getCurrentRef.current = getCurrent;
 	const isBusyRef = useRef(false);
 	const preparationRef = useRef<AbortController | undefined>(undefined);
 	const stopPreparing = useCallback(() => {
@@ -81,6 +86,7 @@ export function useMediaOpener({
 			const result = await resolveViewable(message, hub, {
 				signal,
 				canShowVideos,
+				getCurrent: () => getCurrentRef.current(message),
 			});
 			if ('updated' in result && result.updated) onUpdated(result.updated);
 			if ('error' in result) return signal.aborted ? undefined : result.error;
@@ -124,6 +130,21 @@ export function useMediaOpener({
 		setShown(undefined);
 	}, []);
 
+	// A yes to something that is over, or gone, would have no meaning
+	const asked = viewOnce?.isOpening === false ? viewOnce.message : undefined;
+	const latest = asked && getCurrent(asked);
+	const problem =
+		asked && !latest
+			? takenBackMessage
+			: latest && !canStillOpen(latest)
+				? alreadyOpenedMessage
+				: undefined;
+	useEffect(() => {
+		if (!problem) return;
+		cancelViewOnce();
+		onError(problem);
+	}, [problem, cancelViewOnce, onError]);
+
 	return {
 		shown,
 		viewOnce,
@@ -133,13 +154,13 @@ export function useMediaOpener({
 			if (problem) onError(problem);
 		},
 		async confirmViewOnce(canShowVideos) {
-			if (!viewOnce) return;
+			if (!viewOnce || problem) return;
 			const opening = {...viewOnce, isOpening: true};
 			setViewOnce(opening);
-			const problem = await show(viewOnce.message, canShowVideos);
+			const refusal = await show(viewOnce.message, canShowVideos);
 			// Another one may have been asked for since
 			setViewOnce(current => (current === opening ? undefined : current));
-			if (problem) onError(problem);
+			if (refusal) onError(refusal);
 		},
 		cancelViewOnce,
 		close,

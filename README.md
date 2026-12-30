@@ -55,8 +55,8 @@ AI1 keeps the message and leaves out the rest. It is a window next to your work:
 - **All together.** The chats of every service in one list, the latest first, with two letters that say where each comes from. A number shows one service at a time, with its folders. If one is offline, the others go on.
 - **Messages.** Read, write, reply, react with an emoji, take back what you sent. What you don't finish stays there as a draft. Chats you have already opened are there at once.
 - **Voice messages.** They play inside the conversation, with their wave, at 1x, 1.5x or 2x. When one ends, the next one of the same person starts.
-- **Photos and videos.** You see them in the terminal, framed in the chat or on the whole window. The posts, reels and stories people send you as well.
-- **Send photos and videos.** Paste or drop as many as you want, go on writing while they leave, and choose how long they stay: in the chat, to view once, or to replay.
+- **Photos and videos.** You see them in the terminal, framed in the chat or on the whole window. On Instagram also the posts, reels and stories people send you.
+- **Send photos and videos.** Paste or drop as many as you want, go on writing while they leave, and choose how long they stay: in the chat, to view once or, for the photos on Instagram, to replay. `Tab` shows what the service of that chat allows.
 - **Read and unread.** A chat is marked as seen when its last messages are on screen and the window is in front, if the terminal can tell, as Ghostty does. You can also put it back among those to read.
 
 <table>
@@ -164,7 +164,7 @@ The mouse works too. All the keys, the commands and the settings are in the [gui
 - **Chats encrypted end to end** on Instagram, and the secret ones on Telegram, are not supported.
 - **The old messages of WhatsApp** are only on your phone: it has to be on and connected to show them. WhatsApp also works in one window of AI1 at a time.
 - **Stickers** are shown only when they come with a normal picture: the others are told in words.
-- **Calls, the feed and browsing stories** are left out on purpose. A story that someone sends you in a chat is there.
+- **Calls, the feed and browsing stories** are left out on purpose. A story that someone sends you in a chat is there on Instagram; Telegram only says that there is one.
 - **Videos** need a terminal with the Kitty graphics protocol. Without it you still have the rest.
 - **It is a chat for people.** Contributions for bots, mass messages or collecting data are not accepted.
 

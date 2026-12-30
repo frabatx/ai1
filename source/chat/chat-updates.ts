@@ -1,7 +1,11 @@
 import {PREVIEW_WIDTH} from '../media/photo.js';
 import type {MediaToSend, MediaView} from '../media/to-send.js';
 import type {Message, ReactionEvent} from './types.js';
-import {getMessagePreviewText, mergeMessages} from './thread-utils.js';
+import {
+	getMessagePreviewText,
+	getUpdated,
+	mergeMessages,
+} from './thread-utils.js';
 
 /** Whether a view-once message came without what the other one has. */
 const isPartOf = (message: Message, other: Message): boolean =>
@@ -38,7 +42,9 @@ export const replaceMessage = (
 	messages: Message[],
 	changed: Message,
 ): Message[] =>
-	messages.map(message => (message.id === changed.id ? changed : message));
+	messages.map(message =>
+		message.id === changed.id ? getUpdated(message, changed) : message,
+	);
 
 export function addReaction(
 	messages: Message[],

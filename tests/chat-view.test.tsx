@@ -3,6 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'ava';
+import {UncertainSendError} from '../source/chat/send-problem.js';
 import type {Message} from '../source/chat/types.js';
 import {
 	DOWN,
@@ -448,7 +449,7 @@ test('older messages come in without moving what is being read', async t => {
 
 	const pageUp = '\u001B[5~';
 	await press(pageUp, pageUp);
-	await waitFor('new-0');
+	await waitFor(/ old-39 [^]* new-0 /);
 	await delay(500);
 	// Loaded once; the latest message was not on screen long enough to be read
 	t.deepEqual(connector.names(), ['older alice']);
@@ -515,4 +516,163 @@ test('accepting someone found by searching leaves the list there', async t => {
 	t.false(getFrame().includes('No chats here'));
 	answer();
 	await waitFor('hello from bob');
+});
+
+test('a text tried again is still the same one, with what it answers', async t => {
+	const connector = makeConnector();
+	const {gate, open: refuse} = makeGate();
+	const {sendText} = connector;
+	connector.sendText = async (...message) => {
+		connector.sendingIds.push(message[2].sendingId);
+		await gate;
+		throw new UncertainSendError('The message');
+	};
+
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	await press(TAB, 'r');
+	await waitFor('↪ alice: hello from alice');
+	await press('indeed', ENTER);
+	await waitFor(/Sending\n +indeed/);
+	// It fails while another chat is open
+	await press(ESCAPE, DOWN, ENTER);
+	await waitFor(/^bob /);
+	refuse();
+	await waitFor('The message may have been sent');
+	t.false(getFrame().includes('↪'));
+	await press(ESCAPE, UP, ENTER);
+	await waitFor(/↪ alice: hello from alice[^]*> indeed/);
+
+	connector.sendText = sendText;
+	await press(ENTER);
+	await connector.waitForCall('reply alice indeed alice:hello from alice');
+	const [first, second] = connector.sendingIds;
+	t.is(first, second);
+
+	// The same words written once more are another message
+	await press('indeed', ENTER);
+	await connector.waitForCall('send alice indeed');
+	t.is(connector.sendingIds.length, 3);
+	t.not(connector.sendingIds[2], second);
+});
+
+test('an answer without a text is forgotten with its chat', async t => {
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	await press(TAB, 'r');
+	await waitFor('↪ alice');
+	await press(ESCAPE);
+	await waitFor(/^(?![^]*↪)/);
+
+	await press(TAB, 'r', 'not yet');
+	await waitFor('> not yet');
+	// Leaving for the list takes one Esc for the answer, one for the chat
+	await press(ESCAPE, ESCAPE);
+	await waitFor('hello from bob');
+	await press(ENTER);
+	await waitFor('> not yet');
+	t.false(getFrame().includes('↪'));
+});
+
+test('a question about something that is over goes away', async t => {
+	const connector = makeConnector();
+	connector.messages['alice'] = [viewOnce];
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('View once photo, opening tells alice');
+	await connector.waitForCall('seen');
+	connector.calls = [];
+	const opened: Message = {...viewOnce, openCount: 1, isOver: true};
+
+	// Opened on the phone while the question is there
+	await press(TAB, ENTER);
+	await waitFor('alice will be told');
+	connector.emit('change', opened);
+	await waitFor('Already opened.');
+	t.false(getFrame().includes('alice will be told'));
+	// An old piece of news does not make it new again
+	connector.emit('change', viewOnce);
+	await delay(100);
+	await press(ENTER);
+	await delay(100);
+	t.false(getFrame().includes('alice will be told'));
+	t.deepEqual(connector.names(), []);
+});
+
+test('nobody is told of something opened elsewhere while it gets ready', async t => {
+	for (const isTakenBack of [false, true]) {
+		const connector = makeConnector();
+		connector.messages['alice'] = [expiredViewOnce];
+		const {gate, open: answer} = makeGate();
+		connector.messageDelay = gate;
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		const {waitFor, press} = await open(t, connector);
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await waitFor('hello from alice');
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await press(ENTER);
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await waitFor('View once photo, opening tells alice');
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await press(TAB, ENTER, 'o');
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await waitFor('Opening... Esc to leave it.');
+		if (isTakenBack) {
+			const {id} = viewOnce;
+			connector.emit('removal', {threadId: 'alice', messageIds: [id]});
+		} else {
+			connector.emit('change', {...viewOnce, openCount: 1, isOver: true});
+		}
+
+		connector.messages['alice'] = [viewOnce];
+		answer();
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await waitFor(isTakenBack ? 'It was taken back.' : 'Already opened.');
+		t.false(connector.names().some(name => name.startsWith('opened')));
+	}
+});
+
+test('a message taken back while a reaction is chosen leaves the keys working', async t => {
+	const connector = makeConnector();
+	connector.messages['alice'] = ['one', 'two'].map(text =>
+		makeMessage('alice', text),
+	);
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('two');
+	await press(TAB, 'a');
+	await waitFor('❤️');
+	connector.emit('removal', {threadId: 'alice', messageIds: ['alice:two']});
+	await waitFor(/^(?![^]*two)/);
+	// The picker does not come back for the next one
+	await press('k');
+	t.false(getFrame().includes('❤️'));
+	await press('i', 'still here');
+	await waitFor('> still here');
+});
+
+test('of two messages of the same moment only the one that was read is seen', async t => {
+	const connector = makeConnector();
+	const timestamp = new Date();
+	const [first, second] = ['ten', 'eleven'].map(text => ({
+		...makeMessage('alice', text, true),
+		timestamp,
+	}));
+	connector.messages['alice'] = [first!, second!];
+	connector.threads['primary'] = [
+		makeThread('alice', {seenAt: timestamp, seenId: first!.id, unread: false}),
+	];
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('alice');
+	await press(ENTER);
+	await waitFor(/ten +Seen[^]*eleven/);
+	connector.emit('seen', {threadId: 'alice', messageId: second!.id});
+	await waitFor(/eleven +Seen/);
 });

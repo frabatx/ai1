@@ -4,11 +4,12 @@ import test from 'ava';
 import type {MessagePage, TextMessage} from '../source/chat/types.js';
 // eslint-disable-next-line import-x/no-unassigned-import -- it changes the environment
 import './_temporary-home.js';
+import {makeGate, makeThread} from './_fake-chat.js';
 
 const {ConfigManager} = await import('../source/config.js');
 const {History} = await import('../source/chat/history.js');
 const {Inbox} = await import('../source/chat/inbox.js');
-const {receiveMessage} = await import('../source/chat/chat-updates.js');
+const {replaceMessage} = await import('../source/chat/chat-updates.js');
 
 const AT_ONCE = 10;
 test.before(async () => {
@@ -34,6 +35,7 @@ const range = (first: number, last: number) =>
 const makeHistory = (length: number) => {
 	const messages = range(1, length).map(number => makeMessage(number));
 	const requests: string[] = [];
+	const delays: Array<Promise<void>> = [];
 	const connector = {
 		folders: [],
 		async getMessages(
@@ -43,22 +45,32 @@ const makeHistory = (length: number) => {
 			requests.push(cursor ? `${threadId} before ${cursor}` : threadId);
 			const end = cursor ? Number(cursor) : messages.length;
 			const start = Math.max(0, end - limit);
-			return {
+			// As it is when it is asked for, however long the answer takes
+			const page = {
 				messages: messages.slice(start, end),
 				cursor: start > 0 ? String(start) : undefined,
 			};
+			await delays.shift();
+			return page;
 		},
 	};
-	const history = new History(
-		connector,
-		new Inbox({...connector, getService: () => ({id: 'service'})} as never),
-	);
+	const getService = () => ({id: 'service'});
+	const inbox = new Inbox({...connector, getService} as never);
+	const history = new History(connector, inbox);
 	const getShown = () => history.getShown('alice').map(({id}) => Number(id));
-	return {history, messages, requests, getShown};
+	/** It is written now, and told by the live connection */
+	const receive = (number: number) => {
+		const message = makeMessage(number);
+		messages.push(message);
+		inbox.receive(message);
+		history.receive(message);
+	};
+
+	return {history, inbox, messages, requests, delays, getShown, receive};
 };
 
 test('a chat opened again shows what it had without asking', async t => {
-	const {history, requests, getShown} = makeHistory(35);
+	const {history, requests, getShown, receive} = makeHistory(35);
 	history.open('alice');
 	t.false(history.isLoaded('alice'));
 	t.true(await history.load('alice'));
@@ -66,9 +78,7 @@ test('a chat opened again shows what it had without asking', async t => {
 
 	// What arrives while another one is open is there too
 	history.open('bob');
-	history.change('alice', messages =>
-		receiveMessage(messages, makeMessage(36)),
-	);
+	receive(36);
 	history.open('alice');
 	t.true(history.isLoaded('alice'));
 	t.false(history.isBehind('alice'));
@@ -121,10 +131,10 @@ test('what is added or taken away leaves the others where they are', async t => 
 });
 
 test('what may be missing is asked for when the chat is opened', async t => {
-	const {history, messages, requests, getShown} = makeHistory(15);
+	const {history, inbox, messages, requests, getShown} = makeHistory(15);
 	history.open('alice');
 	await history.load('alice');
-	history.expire('alice');
+	inbox.readState.noteIncomplete('alice');
 	messages.push(makeMessage(16));
 	history.open('alice');
 	t.true(history.isBehind('alice'));
@@ -191,5 +201,118 @@ test('the chats opened longest ago are let go', async t => {
 	for (let index = 0; index < 49; index++) history.open(`other ${index}`);
 	t.true(history.isLoaded('alice'));
 	history.open('one more');
+	t.false(history.isLoaded('alice'));
+});
+
+test('what comes after an interruption does not hide what was missed', async t => {
+	const {history, inbox, messages, getShown, receive} = makeHistory(10);
+	history.open('alice');
+	await history.load('alice');
+	inbox.readState.interrupt('service');
+	messages.push(...range(11, 39).map(number => makeMessage(number)));
+	inbox.readState.resume('service');
+
+	// The first one after it comes before anyone asks for the others
+	receive(40);
+	t.deepEqual(getShown(), [...range(1, 10), 40]);
+	t.true(history.isBehind('alice'));
+	await history.load('alice');
+	t.false(history.isBehind('alice'));
+	t.deepEqual(getShown(), range(31, 40));
+	await history.loadOlder('alice');
+	t.deepEqual(getShown(), range(21, 40));
+
+	// With only a few missed, what was here stays
+	inbox.readState.interrupt('service');
+	messages.push(makeMessage(41));
+	inbox.readState.resume('service');
+	receive(42);
+	await history.load('alice');
+	t.deepEqual(getShown(), range(21, 42));
+});
+
+test('a chat that was empty can be asked for what came before', async t => {
+	const {history, inbox, messages, getShown} = makeHistory(0);
+	history.open('alice');
+	await history.load('alice');
+	inbox.readState.noteIncomplete('alice');
+	messages.push(...range(1, 25).map(number => makeMessage(number)));
+	await history.load('alice');
+	t.deepEqual(getShown(), range(16, 25));
+	await history.loadOlder('alice');
+	t.deepEqual(getShown(), range(6, 25));
+});
+
+test('a late answer does not undo what changed since it was asked for', async t => {
+	const {history, inbox, delays, getShown} = makeHistory(12);
+	const edited = {...makeMessage(8), text: 'corrected', isEdited: true};
+	const editAll = () => {
+		inbox.changeMessage(edited);
+		history.edit('alice', messages => replaceMessage(messages, edited));
+		inbox.removeMessages('alice', ['9']);
+		history.edit('alice', messages => messages.filter(({id}) => id !== '9'));
+	};
+
+	history.open('alice');
+	await history.load('alice');
+	for (const isOlder of [false, true]) {
+		const {gate, open: answer} = makeGate();
+		delays.push(gate);
+		const loading = isOlder
+			? history.loadOlder('alice')
+			: history.load('alice');
+		editAll();
+		answer();
+		// eslint-disable-next-line no-await-in-loop -- one after the other
+		await loading;
+		t.deepEqual(getShown(), [...range(isOlder ? 1 : 3, 8), ...range(10, 12)]);
+		t.like(history.getMessage('alice', '8'), {text: 'corrected'});
+	}
+});
+
+test('something written from the phone is asked for', async t => {
+	const {history, inbox, messages, getShown} = makeHistory(10);
+	const load = (last: TextMessage, askedAt = inbox.now()) => {
+		const thread = makeThread('alice', {
+			unread: false,
+			lastMessage: last,
+			lastActivity: last.timestamp,
+		});
+		inbox.addFirstPage('all', {threads: [thread], hasMore: false, askedAt});
+	};
+
+	const before = inbox.now();
+	history.open('alice');
+	await history.load('alice');
+	load(messages.at(-1)!);
+	t.false(history.isBehind('alice'));
+
+	const mine = {...makeMessage(11), isOutgoing: true};
+	messages.push(mine);
+	// An answer from before the messages says nothing
+	load(mine, before);
+	t.false(history.isBehind('alice'));
+	load(mine);
+	t.true(history.isBehind('alice'));
+	history.open('alice');
+	await history.load('alice');
+	t.false(history.isBehind('alice'));
+	t.deepEqual(getShown(), range(1, 11));
+});
+
+test('a chat does not grow forever while the app is open', async t => {
+	const {history, getShown, receive} = makeHistory(10);
+	history.open('alice');
+	await history.load('alice');
+	for (const number of range(11, 520)) receive(number);
+	// It is on screen: it starts again when it is opened
+	t.is(getShown().length, 520);
+	history.open('alice');
+	t.true(history.isBehind('alice'));
+	await history.load('alice');
+	t.deepEqual(getShown(), range(511, 520));
+
+	history.open('bob');
+	for (const number of range(521, 1020)) receive(number);
 	t.false(history.isLoaded('alice'));
 });

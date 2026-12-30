@@ -40,6 +40,8 @@ type Chat = {
 	latest?: Item;
 	/** When the list was asked for what is known of it */
 	listedAt: number;
+	/** The last thing in the list, if that was asked for after the page */
+	listed?: Item;
 	/** The newest page of messages: when it was asked for, and its last time */
 	page?: {readonly askedAt: number; readonly end: number};
 };
@@ -92,6 +94,8 @@ export class ReadState {
 	private moment = 0;
 	/** Up to when a service may have missed something: always, while dropped */
 	private readonly interruptedAt = new Map<string, number>();
+	/** The same for a single chat, by its id */
+	private readonly incompleteAt = new Map<string, number>();
 
 	constructor(send: Send, getServiceId: (threadId: string) => string) {
 		this.send = send;
@@ -124,15 +128,29 @@ export class ReadState {
 		this.interruptedAt.set(serviceId, this.now());
 	}
 
-	/** Whether only a new page can tell what the user has not seen yet. */
-	public isBehind(threadId: string): boolean {
+	/** Something of a chat did not come: only a page asked for now can have it. */
+	public noteIncomplete(threadId: string): void {
+		this.incompleteAt.set(threadId, this.now());
+	}
+
+	/**
+	 * Whether only a new page can tell what the user has not seen yet.
+	 *
+	 * @param isHere whether the messages that are here have the one with that id
+	 */
+	public isBehind(
+		threadId: string,
+		isHere: (messageId: string) => boolean,
+	): boolean {
 		const chat = this.chats.get(threadId);
 		if (!chat?.page) return false;
 
-		const {page, unread} = chat;
+		const {page, unread, listed} = chat;
 		return (
 			page.askedAt < this.getInterruptedAt(threadId) ||
-			[...unread.values()].some(news => isAfterPage(news, page))
+			[...unread.values()].some(news => isAfterPage(news, page)) ||
+			// Such as something written from the phone
+			(listed !== undefined && listed.time > page.end && !isHere(listed.id))
 		);
 	}
 
@@ -202,6 +220,7 @@ export class ReadState {
 
 		if (!chat.page || chat.page.askedAt < askedAt) {
 			chat.page = {askedAt, end: pageEnd};
+			if (chat.listedAt < askedAt) chat.listed = undefined;
 		}
 	}
 
@@ -221,6 +240,7 @@ export class ReadState {
 		const chat = this.getChat(threadId);
 		for (const id of itemIds) chat.unread.delete(id);
 		if (itemIds.includes(chat.latest?.id ?? '')) chat.latest = undefined;
+		if (itemIds.includes(chat.listed?.id ?? '')) chat.listed = undefined;
 	}
 
 	public markUnread(threadId: string): void {
@@ -367,6 +387,8 @@ export class ReadState {
 		if (last) {
 			remember(this.told, last.id, true);
 			chat.latest = getLatest(chat.latest, last);
+			const isInPage = chat.page !== undefined && askedAt < chat.page.askedAt;
+			chat.listed = isInPage || last.isHidden ? undefined : last;
 		}
 	}
 
@@ -390,7 +412,10 @@ export class ReadState {
 	}
 
 	private getInterruptedAt(threadId: string): number {
-		return this.interruptedAt.get(this.getServiceId(threadId)) ?? 0;
+		return Math.max(
+			this.interruptedAt.get(this.getServiceId(threadId)) ?? 0,
+			this.incompleteAt.get(threadId) ?? 0,
+		);
 	}
 
 	private getChat(threadId: string): Chat {

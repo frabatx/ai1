@@ -73,7 +73,7 @@ While writing:
 
 ## Settings
 
-Press `s` in the list, or use `ai1 config <key> <value>`:
+Press `s` in the list for those about the chats, the notifications and each service. `ai1 config <key> <value>` changes the same ones, and is the only way for `image.protocol` and the folders in `advanced`:
 
 | Setting                                                        | Values                                                      | Default      | What it does                                                       |
 | -------------------------------------------------------------- | ----------------------------------------------------------- | ------------ | ------------------------------------------------------------------ |
