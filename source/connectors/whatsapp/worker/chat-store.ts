@@ -228,6 +228,8 @@ export class ChatStore {
 	private readonly emit: Emit;
 	private readonly onDirty: (isUrgent: boolean) => void;
 	private readonly chats = new Map<string, Chat>();
+	/** The screen can still have a draft or a search result without a chat. */
+	private readonly reserved = new Set<string>();
 	/** What was said of each chat the last time, to say only what changes */
 	private readonly told = new Map<string, string>();
 	private unarchives = false;
@@ -272,6 +274,7 @@ export class ChatStore {
 			const [count, after] = unread ?? [0, 0];
 			if (!isGroupJid(id)) {
 				this.people.restore({id, formerIds, jids, formerPhone});
+				if (!rest.last) this.reserved.add(id);
 			}
 
 			const chat: Chat = {
@@ -298,10 +301,16 @@ export class ChatStore {
 		if (!this.isDirty) return undefined;
 		this.isDirty = false;
 		const saved: SavedChat[] = [];
-		for (const chat of this.chats.values()) {
+		const chats = [...this.chats.values()];
+		for (const id of this.reserved) {
+			// A chat deleted on the phone keeps only who it was with
+			if (!this.chats.has(id)) chats.push(this.makeChat(id));
+		}
+
+		for (const chat of chats) {
 			const {id, address, last, timer} = chat;
 			// Of those never written to, only the ones the screen can have
-			if (!last && chat.usedAt === 0) continue;
+			if (!last && chat.usedAt === 0 && !this.reserved.has(id)) continue;
 			const [missed, before] = splitMissed([
 				...chat.missed.values(),
 				...getMissed(chat.messages),
@@ -443,6 +452,11 @@ export class ChatStore {
 	}
 
 	public toThread(chat: Chat): Thread {
+		if (!chat.last && !chat.isGroup && !this.reserved.has(chat.id)) {
+			this.reserved.add(chat.id);
+			this.markDirty(true);
+		}
+
 		const thread = this.describe(chat);
 		this.told.set(chat.id, this.getSignature(thread));
 		return thread;
@@ -637,6 +651,7 @@ export class ChatStore {
 		for (const stored of chat.messages) this.noteRemoved(chat, stored);
 		if (chat.last) this.noteRemoved(chat, chat.last);
 		this.chats.delete(chat.id);
+		if (!chat.isGroup) this.reserved.add(chat.id);
 		this.markDirty();
 		if (this.told.delete(chat.id)) {
 			this.emit({type: 'live', name: 'incomplete', value: chat.id});
@@ -718,11 +733,14 @@ export class ChatStore {
 
 	/** How to reach someone changed: it is kept with their chat. */
 	public noteReach(personId: string): void {
-		if (this.chats.has(personId)) this.markDirty(true);
+		if (this.chats.has(personId) || this.reserved.has(personId)) {
+			this.markDirty(true);
+		}
 	}
 
 	/** Two chats turned out to be with the same person. */
 	public merge({kept, dropped}: Merge): void {
+		if (this.reserved.delete(dropped)) this.reserved.add(kept);
 		const other = this.chats.get(dropped);
 		if (!other) return;
 
@@ -1275,16 +1293,17 @@ export class ChatStore {
 	private getId(
 		jid: Maybe<string>,
 		other?: Maybe<string>,
-		origin: Origin = 'live',
+		origin?: Origin,
 	): string {
 		const first = normalizeJid(jid);
 		if (isGroupJid(first)) return first;
 		const jids = [first, normalizeJid(other)];
 		const hidden = jids.find(value => isHiddenJid(value));
 		const isPast = origin === 'history';
-		if (!isPast) {
+		// An update, receipt or group can be about a former owner.
+		if (origin === 'live' || origin === 'queue') {
 			const phone = jids.find(value => isPhoneJid(value));
-			this.people.link(hidden, phone, true);
+			this.people.link(hidden, phone, origin === 'live');
 		}
 
 		// The number can pass to someone else, the other id cannot
@@ -1335,7 +1354,10 @@ export class ChatStore {
 		const {key} = raw;
 		const id = key.id ?? '';
 		const isPast = origin === 'history';
-		const isHere = hint && (!isPast || this.canBeOf(hint, key.remoteJid));
+		// A number can have belonged to both. The hidden id settles it.
+		const other = normalizeJid(key.remoteJidAlt);
+		const author = isHiddenJid(other) ? other : key.remoteJid;
+		const isHere = hint && (!isPast || this.canBeOf(hint, author));
 		const chatId = isHere ? hint.id : this.getChatId(key, origin);
 		if (!isChatJid(chatId) || !isShortId(id) || !isShortId(chatId)) {
 			return undefined;

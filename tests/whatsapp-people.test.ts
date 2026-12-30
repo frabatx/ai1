@@ -490,3 +490,91 @@ test('who writes can still correct and take back once two chats are one', async 
 	t.is(await engine.getMessage(annaHidden, inChat(annaHidden, 'A')), undefined);
 	t.truthy(await engine.getMessage(annaHidden, inChat(annaHidden, 'B')));
 });
+
+test('a late update cannot give a number back to its former owner', async t => {
+	const opened = await openEngine();
+	const {engine, receive, getSocket, getLive} = opened;
+	const key = {
+		id: 'A',
+		remoteJid: anna,
+		remoteJidAlt: annaHidden,
+		fromMe: false,
+	};
+	receive(makeMessage(key, 'Before', 1), fromBruno('B', 5));
+	getSocket().emit('messages.update', [{key, update: {status: 4}}]);
+	receive(makeMessage({id: 'NEW'}, 'From Bruno', 6));
+	const {threadId} = getLive('message').at(-1)!;
+	await engine.sendText(threadId, 'For Bruno', options);
+	t.deepEqual(getTo(opened), [brunoHidden]);
+});
+
+test('an old message with its own hidden id goes to that person even in an answer for another', async t => {
+	const {engine, receive, getSocket} = await openEngine();
+	receive(
+		makeMessage({id: 'A', remoteJidAlt: annaHidden}, 'Before', 1),
+		fromBruno('B', 5),
+	);
+	getSocket().onOlderAsked = id => {
+		getSocket().emit('messaging-history.set', {
+			chats: [
+				{
+					id: anna,
+					endOfHistoryTransferType:
+						proto.Conversation.EndOfHistoryTransferType
+							.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+				},
+			],
+			contacts: [],
+			messages: [
+				makeMessage({id: 'OLD', remoteJidAlt: annaHidden}, 'From Anna', -1),
+			],
+			syncType: proto.HistorySync.HistorySyncType.ON_DEMAND,
+			peerDataRequestSessionId: id,
+		});
+	};
+
+	const {messages} = await engine.getMessages(brunoHidden, {limit: 5});
+	t.deepEqual(
+		messages.map(({id}) => id),
+		[inChat(brunoHidden, 'B')],
+	);
+	t.truthy(await engine.getMessage(annaHidden, inChat(annaHidden, 'OLD')));
+});
+
+for (const deleted of [false, true]) {
+	test(`who a draft is for survives a second restart (deleted: ${deleted})`, async t => {
+		const first = await openEngine();
+		first.getSocket().emit('contacts.upsert', [{id: anna, name: 'Anna'}]);
+		await first.engine.getMessages(anna, {limit: 10});
+		first.getSocket().emit('lid-mapping.update', {lid: annaHidden, pn: anna});
+		if (deleted) {
+			first.receive(makeMessage({id: 'A'}, 'Hi'));
+			first.getSocket().emit('chats.delete', [anna]);
+		}
+
+		const second = await openEngine({chats: await close(first)});
+		second.receive(
+			makeMessage({id: 'X', remoteJid: group, participant: bruno}, 'Hi'),
+		);
+		const third = await openEngine({chats: await close(second)});
+		third.receive(makeMessage({id: 'NEW'}, 'From Bruno', 5));
+		third.getSocket().emit('lid-mapping.update', {lid: brunoHidden, pn: anna});
+		await third.engine.sendText(anna, 'Draft for Anna', options);
+		t.deepEqual(getTo(third), [annaHidden]);
+		await third.engine.finish();
+	});
+}
+
+test('who the screen found stays the same even before the chat is opened', async t => {
+	const first = await openEngine();
+	const socket = first.getSocket();
+	socket.emit('contacts.upsert', [{id: anna, name: 'Anna'}]);
+	socket.emit('lid-mapping.update', {lid: annaHidden, pn: anna});
+	const [found] = await first.engine.searchPeople('Anna');
+	await settle();
+	const second = await openEngine({chats: getKept(first)});
+	second.receive(makeMessage({id: 'NEW'}, 'From Bruno', 5));
+	second.getSocket().emit('lid-mapping.update', {lid: brunoHidden, pn: anna});
+	await second.engine.sendText(found!.id, 'For Anna', options);
+	t.deepEqual(getTo(second), [annaHidden]);
+});
