@@ -228,7 +228,7 @@ export class Engine implements WorkerMethods {
 		const page = left.slice(0, limit);
 		for (const {id} of await this.history.loadLast(page)) {
 			const chat = this.deleted.delete(id) && this.store.lookUp(id);
-			if (chat) this.store.removeChat(chat);
+			if (chat) this.removeChat(chat);
 		}
 
 		const threads = page
@@ -834,7 +834,7 @@ export class Engine implements WorkerMethods {
 			for (const id of ids) {
 				const chat = this.store.findByJid(id);
 				if (this.isCatchingUp) this.deleted.add(this.people.getId(id));
-				else if (chat) this.store.removeChat(chat);
+				else if (chat) this.removeChat(chat);
 			}
 		});
 		events.on('contacts.upsert', contacts => {
@@ -855,6 +855,11 @@ export class Engine implements WorkerMethods {
 		events.on('group-participants.update', ({id, participants, action}) => {
 			this.store.updateMembers(id, participants, action);
 		});
+	}
+
+	private removeChat(chat: Chat): void {
+		this.history.cancel(chat);
+		this.store.removeChat(chat);
 	}
 
 	/** The user emptied a chat on the phone. */

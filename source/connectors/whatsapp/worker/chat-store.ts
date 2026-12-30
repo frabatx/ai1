@@ -620,6 +620,10 @@ export class ChatStore {
 
 	/** The user emptied a chat on the phone. */
 	public empty(chat: Chat): void {
+		for (const {id} of chat.missed.values()) {
+			this.noteRemoved(chat, {id, fromMe: false});
+		}
+
 		chat.missed.clear();
 		chat.unread = nothingUnread;
 		this.remove(chat, chat.messages);
@@ -1283,7 +1287,9 @@ export class ChatStore {
 	}
 
 	private findChatOf(key: WAMessageKey): Chat | undefined {
-		return this.chats.get(this.getChatId(key));
+		// A removal or a receipt can come before the first message of the chat.
+		const id = this.getChatId(key);
+		return isChatJid(id) && isShortId(id) ? this.getChatOf(id) : undefined;
 	}
 
 	/**

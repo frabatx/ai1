@@ -269,3 +269,37 @@ test('what was corrected before it came is as it was corrected', async t => {
 		[true, undefined],
 	);
 });
+
+test('a removal before the first message still counts', async t => {
+	const opened = await openEngine();
+	takeBack(opened, 'OLD');
+	opened.receive(old, makeMessage({id: 'NEW'}, 'Still there', 5));
+	t.deepEqual(await getTexts(opened), ['Still there']);
+});
+
+test('deleting a chat cancels old answers also if someone writes again at once', async t => {
+	const opened = await openEngine();
+	opened.receive(makeMessage({id: 'LAST'}, 'Gone', 5));
+	answerAfter(opened, [old], () => {
+		opened.getSocket().onOlderAsked = id => {
+			give(opened, [], id);
+		};
+
+		opened.getSocket().emit('chats.delete', [anna]);
+		opened.receive(makeMessage({id: 'NEW'}, 'After', 8));
+	});
+	t.deepEqual(await getTexts(opened), ['After']);
+});
+
+test('emptying a chat forgets what was still to read outside memory', async t => {
+	const first = await openEngine();
+	first.receive(old, makeMessage({id: 'LAST'}, 'Gone', 5));
+	await first.engine.finish();
+	const last = first.saved.findLast(change => change.chats);
+	const chats = JSON.parse(String(last?.chats)) as unknown[];
+	const opened = await openEngine({chats});
+	opened.getSocket().emit('messages.delete', {jid: anna, all: true});
+	give(opened, [old]);
+	opened.receive(makeMessage({id: 'NEW'}, 'After', 8));
+	t.deepEqual(await getTexts(opened), ['After']);
+});
