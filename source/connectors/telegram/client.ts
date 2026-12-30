@@ -8,6 +8,7 @@ import type {
 	Folder,
 	PageOptions,
 	ServiceReport,
+	TextOptions,
 } from '../../chat/connector.js';
 import type {
 	Media,
@@ -361,7 +362,7 @@ export class TelegramClient
 	public async sendText(
 		threadId: string,
 		text: string,
-		replyTo?: Message,
+		{replyTo}: Partial<TextOptions> = {},
 	): Promise<string> {
 		return this.attempt('send a message', async () =>
 			this.sender.sendText(threadId, text, replyTo),

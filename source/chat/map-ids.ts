@@ -61,5 +61,6 @@ export const mapThread = (thread: Thread, change: Change): Thread => ({
 	...thread,
 	id: change(thread.id),
 	lastMessage: thread.lastMessage && mapMessage(thread.lastMessage, change),
+	seenId: thread.seenId === undefined ? undefined : change(thread.seenId),
 	personId: thread.personId === undefined ? undefined : change(thread.personId),
 });

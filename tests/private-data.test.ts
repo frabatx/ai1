@@ -176,7 +176,7 @@ test('nothing goes to who has only asked to write', async t => {
 	const photo = {kind: 'photo', ...size} as const;
 	const video = {kind: 'video', durationMs: 1, ...size} as const;
 	for (const send of [
-		async () => client.sendText(id, 'hi'),
+		async () => client.sendText(id, 'hi', {sendingId: '1'}),
 		async () => client.sendMedia(id, [photo], 'keep'),
 		async () => client.sendMedia(id, [video], 'keep'),
 		async () => client.sendReaction(id, '1', '❤️'),
@@ -206,7 +206,9 @@ test('a request is one whichever list it comes from', async t => {
 	};
 
 	t.true(await isRequest());
-	await t.throwsAsync(client.sendText('9', 'hi'), {message: /:accept/});
+	await t.throwsAsync(client.sendText('9', 'hi', {sendingId: '1'}), {
+		message: /:accept/,
+	});
 
 	// An answer that does not say it changes nothing
 	isPending = undefined;
@@ -288,7 +290,7 @@ test('what Instagram says of a text that was sent', async t => {
 	const original: Message = makeMessage('7', 'where?');
 	const send = async (body: unknown, text = 'here') => {
 		answer = body;
-		return client.sendText('7', text, original);
+		return client.sendText('7', text, {sendingId: '1', replyTo: original});
 	};
 
 	t.is(await send({payload: {item_id: '1'}}), '1');
@@ -488,7 +490,7 @@ test.serial('nothing private ends in the files of the logs', async t => {
 	};
 
 	await Promise.allSettled([
-		client.sendText('zelda', 'zelda'),
+		client.sendText('zelda', 'zelda', {sendingId: '1'}),
 		client.getThreads('primary', page),
 		client.searchPeople('zelda'),
 		client.getMessages('zelda', page),

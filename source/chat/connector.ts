@@ -94,6 +94,16 @@ export type PageOptions = {
 	readonly limit: number;
 };
 
+export type TextOptions = {
+	/**
+	 * The same every time the same text is tried again, and another one for any
+	 * other: a service that can tell takes it only once
+	 */
+	readonly sendingId: string;
+	/** The message that it answers */
+	readonly replyTo?: Message;
+};
+
 /**
  * What the screen can ask of a messaging service. Each service has its own, and
  * whatever is particular to it stays behind this: the screen never looks inside
@@ -169,7 +179,7 @@ export type Connector = {
 	readonly sendText: (
 		threadId: string,
 		text: string,
-		replyTo?: Message,
+		options: TextOptions,
 	) => Promise<string>;
 	/**
 	 * How many photos and videos can go together: the screen splits the others in

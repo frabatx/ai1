@@ -4,6 +4,7 @@ import type {
 	ConnectorEvents,
 	Folder,
 	PageOptions,
+	TextOptions,
 } from '../chat/connector.js';
 import type {
 	MediaFile,
@@ -186,7 +187,7 @@ export class DemoConnector
 	public async sendText(
 		threadId: string,
 		text: string,
-		replyTo?: Message,
+		{replyTo}: TextOptions,
 	): Promise<string> {
 		const {id} = this.add(threadId, ME, {
 			itemType: 'text',

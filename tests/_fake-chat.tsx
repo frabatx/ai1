@@ -13,6 +13,7 @@ import type {
 	ConnectorEvents,
 	Folder,
 	ServiceInfo,
+	TextOptions,
 } from '../source/chat/connector.js';
 import type {
 	MediaFile,
@@ -156,6 +157,8 @@ export class FakeConnector
 	readonly settings = [];
 	maxMediaTogether = 1;
 	calls: Call[] = [];
+	/** Of each text, in the order they came */
+	sendingIds: string[] = [];
 	threads: Record<string, Thread[]> = {primary: [], general: [], requests: []};
 	messages: Record<string, Message[]> = {};
 	/** Chats whose messages come only when this is resolved */
@@ -312,7 +315,9 @@ export class FakeConnector
 		await this.unreadDelay;
 	}
 
-	async sendText(threadId: string, text: string, replyTo?: Message) {
+	async sendText(threadId: string, text: string, options: TextOptions) {
+		const {replyTo, sendingId} = options;
+		this.sendingIds.push(sendingId);
 		this.calls.push(
 			replyTo
 				? ['reply', threadId, text, replyTo.id]
