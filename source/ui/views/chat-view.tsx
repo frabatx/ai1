@@ -14,6 +14,7 @@ import type {
 	ChatState,
 	Message,
 	ReactionEvent,
+	RemovalEvent,
 	SeenEvent,
 } from '../../chat/types.js';
 import MessageList from '../components/message-list.js';
@@ -33,6 +34,7 @@ import ScrollView, {
 import {useConnector} from '../context/connector-context.js';
 import {
 	acceptFirstMessage,
+	getRefusal,
 	isChatCommand,
 	parseAndDispatchChatCommand,
 } from '../../chat/chat-commands.js';
@@ -70,6 +72,7 @@ import {
 	addReaction,
 	makeOwnMessage,
 	receiveMessage,
+	replaceMessage,
 	type OwnMessage,
 } from '../../chat/chat-updates.js';
 import {
@@ -85,7 +88,12 @@ import {Inbox} from '../../chat/inbox.js';
 import {getSettledIds} from '../../chat/read-state.js';
 import {getKeyHints, getSelectionStep} from '../../utils/key-hints.js';
 import type {startPlayback} from '../../media/video-player.js';
-import {addViewNumbers, canStillOpen, isViewable} from '../../chat/viewable.js';
+import {
+	addViewNumbers,
+	canDownload,
+	canStillOpen,
+	isViewable,
+} from '../../chat/viewable.js';
 
 // A folder opened again after this long is loaded from scratch
 const FOLDER_CACHE_MS = 5 * 60_000;
@@ -369,7 +377,9 @@ export default function ChatView({
 		}
 
 		const askedAt = inbox.now();
-		const page = await connector.getMessages(thread.id);
+		const page = await connector.getMessages(thread.id, {
+			limit: getChatSettings().messagesAtOnce,
+		});
 		// An earlier attempt can answer after the one that worked
 		if (!isCurrent() || chatStatusRef.current === 'ready') return;
 
@@ -465,7 +475,9 @@ export default function ChatView({
 			try {
 				setChatState(previous => ({...previous, loading: true}));
 				const askedAt = inbox.now();
-				const page = await connector.getThreads(folder);
+				const page = await connector.getThreads(folder, {
+					limit: getChatSettings().chatsAtOnce,
+				});
 				inbox.addFirstPage(folder, {...page, askedAt});
 				showInbox();
 				if (!isCurrent) return;
@@ -500,7 +512,9 @@ export default function ChatView({
 		const refreshed = folderRef.current;
 		const askedAt = inbox.now();
 		try {
-			const page = await connector.getThreads(refreshed);
+			const page = await connector.getThreads(refreshed, {
+				limit: getChatSettings().chatsAtOnce,
+			});
 			inbox.addFirstPage(refreshed, {...page, askedAt});
 			showInbox();
 			if (folderRef.current !== refreshed) return;
@@ -541,7 +555,9 @@ export default function ChatView({
 		const visit = visitRef.current;
 		const askedAt = inbox.now();
 		const before = getSettledIds(messagesRef.current);
-		const page = await connector.getMessages(thread.id);
+		const page = await connector.getMessages(thread.id, {
+			limit: getChatSettings().messagesAtOnce,
+		});
 		if (visitRef.current !== visit) return false;
 
 		const {messages: latest, cursor} = page;
@@ -646,24 +662,58 @@ export default function ChatView({
 			showInbox();
 		};
 
-		const handleReaction = (event: ReactionEvent) => {
+		const changeMessages = (
+			threadId: string,
+			change: (messages: Message[]) => Message[],
+		) => {
 			setChatState(previous =>
-				previous.currentThread?.id === event.threadId
-					? {...previous, messages: addReaction(previous.messages, event)}
+				previous.currentThread?.id === threadId
+					? {...previous, messages: change(previous.messages)}
 					: previous,
 			);
+		};
+
+		const handleReaction = (event: ReactionEvent) => {
+			changeMessages(event.threadId, messages => addReaction(messages, event));
+		};
+
+		const handleChange = (message: Message) => {
+			inbox.changeMessage(message);
+			changeMessages(message.threadId, messages =>
+				replaceMessage(messages, message),
+			);
+			showInbox();
+		};
+
+		const handleRemoval = ({threadId, messageIds}: RemovalEvent) => {
+			inbox.removeMessages(threadId, messageIds);
+			changeMessages(threadId, messages =>
+				messages.filter(({id}) => !messageIds.includes(id)),
+			);
+			showInbox();
+		};
+
+		const handleThread = (thread: Thread) => {
+			inbox.changeThread(thread);
+			showInbox();
 		};
 
 		connector.on('message', handleMessage);
 		connector.on('activity', handleActivity);
 		connector.on('seen', handleSeen);
 		connector.on('reaction', handleReaction);
+		connector.on('change', handleChange);
+		connector.on('removal', handleRemoval);
+		connector.on('thread', handleThread);
 
 		return () => {
 			connector.off('message', handleMessage);
 			connector.off('activity', handleActivity);
 			connector.off('seen', handleSeen);
 			connector.off('reaction', handleReaction);
+			connector.off('change', handleChange);
+			connector.off('removal', handleRemoval);
+			connector.off('thread', handleThread);
 		};
 	}, [connector, inbox, refreshThreads, showInbox]);
 
@@ -734,15 +784,15 @@ export default function ChatView({
 	};
 
 	const photo = usePhotoDraft({
-		serviceName: connector.name,
+		connector,
 		thread: currentThread,
 		messages,
 		isReady: chatStatus === 'ready',
 		readClipboard,
 		async send(threadId, photoToSend, view) {
-			const id = await connector.sendPhoto(threadId, photoToSend, view);
+			const [id] = await connector.sendMedia(threadId, [photoToSend], view);
 			// The service can tell of these in its own way, and perhaps late
-			if (view !== 'keep') {
+			if (id && view !== 'keep') {
 				showOwnMessage({id, threadId, view, delivery: 'sent'});
 				scrollToOwn(threadId);
 			}
@@ -796,7 +846,7 @@ export default function ChatView({
 			if (found) {
 				// It would stay in the chat, whatever was chosen for the other one
 				if (photo.getDraft()) throw new Error(onePhotoMessage);
-				await connector.sendPhoto(threadId, found, 'keep');
+				await connector.sendMedia(threadId, [found], 'keep');
 				// Trying again must not send the same photo twice
 				isPhotoSent = true;
 				unsent = rest;
@@ -962,7 +1012,10 @@ export default function ChatView({
 		const visit = visitRef.current;
 		setIsLoadingOlder(true);
 		try {
-			const page = await connector.getMessages(currentThread.id, cursor);
+			const page = await connector.getMessages(currentThread.id, {
+				cursor,
+				limit: getChatSettings().messagesAtOnce,
+			});
 			if (visitRef.current !== visit) return;
 
 			setChatState(previous => {
@@ -1004,7 +1057,7 @@ export default function ChatView({
 
 	// The keys that need a message that has been sent
 	const handleMessageAction = (input: string, message: Message) => {
-		const canAnswer = !currentThread?.isRequest;
+		const refusal = currentThread && getRefusal(currentThread);
 		switch (input) {
 			case 'v': {
 				// If not, it is chosen for a command such as :react
@@ -1018,24 +1071,24 @@ export default function ChatView({
 			}
 
 			case 'd': {
-				if (message.itemType === 'media') void handleSend(':download');
+				if (canDownload(message)) void handleSend(':download');
 				break;
 			}
 
 			case 'r': {
-				if (canAnswer) {
+				if (refusal) {
+					showError(refusal);
+				} else {
 					setReplyTo(message);
 					leaveMessages();
-				} else {
-					showError(acceptFirstMessage);
 				}
 
 				break;
 			}
 
 			case 'a': {
-				if (canAnswer) setIsReacting(true);
-				else showError(acceptFirstMessage);
+				if (currentThread?.isRequest) showError(acceptFirstMessage);
+				else setIsReacting(true);
 				break;
 			}
 
@@ -1193,7 +1246,11 @@ export default function ChatView({
 		setChatState(previous => ({...previous, loadingMoreThreads: true}));
 		try {
 			const askedAt = inbox.now();
-			const load = async () => connector.getThreads(folder, {isNextPage: true});
+			const load = async () =>
+				connector.getThreads(folder, {
+					isNextPage: true,
+					limit: getChatSettings().chatsAtOnce,
+				});
 			const page = isAutomatic
 				? await connector.runInBackground(load)
 				: await load();
@@ -1313,6 +1370,7 @@ export default function ChatView({
 
 	const getPlaceholder = (thread: Thread) => {
 		if (thread.isRequest) return ':accept to reply';
+		if (thread.isReadOnly) return 'You can only read here';
 		if (replyTo) return 'Reply';
 		return 'Message';
 	};
@@ -1358,6 +1416,7 @@ export default function ChatView({
 				{photo.draft && (
 					<PhotoDraftView
 						draft={photo.draft}
+						views={connector.getMediaViews(thread.id, 'photo')}
 						hasPreview={settings.previews !== 'off'}
 					/>
 				)}
@@ -1520,7 +1579,8 @@ export default function ChatView({
 					? 'pause'
 					: 'play'
 				: undefined,
-		canDownloadSelected: selectedMessage?.itemType === 'media',
+		canDownloadSelected:
+			selectedMessage !== undefined && canDownload(selectedMessage),
 	});
 	const statusMessage = getStatusMessage();
 

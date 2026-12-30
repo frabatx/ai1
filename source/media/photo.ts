@@ -1,18 +1,9 @@
 import {Buffer} from 'node:buffer';
-import fs from 'node:fs/promises';
 import {Jimp} from 'jimp';
-
-/** How long the other person can see a photo */
-export type PhotoView = 'keep' | 'once' | 'replayable';
-
-export const PHOTO_VIEWS: ReadonlyArray<{view: PhotoView; label: string}> = [
-	{view: 'keep', label: 'Keep in chat'},
-	{view: 'once', label: 'View once'},
-	{view: 'replayable', label: 'Allow replay'},
-];
 
 /** A photo ready to be sent, always a JPEG */
 export type Photo = {
+	readonly kind: 'photo';
 	readonly data: Uint8Array;
 	readonly width: number;
 	readonly height: number;
@@ -57,13 +48,10 @@ export async function preparePhoto(file: Uint8Array): Promise<Photo> {
 	const page = new Jimp({width, height, color: WHITE});
 	page.composite(image, 0, 0);
 	return {
+		kind: 'photo',
 		data: await page.getBuffer('image/jpeg', {quality: 90}),
 		width,
 		height,
 		sendingId: makeSendingId(),
 	};
 }
-
-/** Prepares the photo inside a file. */
-export const readPhoto = async (filePath: string): Promise<Photo> =>
-	preparePhoto(await fs.readFile(filePath));

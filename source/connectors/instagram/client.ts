@@ -13,6 +13,7 @@ import type {
 	ConnectionStatus,
 	Connector,
 	ConnectorEvents,
+	PageOptions,
 	ServiceReport,
 } from '../../chat/connector.js';
 import {SETTLE_MS} from '../../chat/read-state.js';
@@ -28,7 +29,8 @@ import type {
 } from '../../chat/types.js';
 import {withOpenCount} from '../../chat/view-once.js';
 import {startDownload, type MediaDownload} from '../../media/media-download.js';
-import type {Photo, PhotoView} from '../../media/photo.js';
+import type {Photo} from '../../media/photo.js';
+import type {MediaToSend, MediaView, Video} from '../../media/to-send.js';
 import {getErrorText, isConnectionProblem} from '../../utils/error-text.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import {remember} from '../../utils/remember.js';
@@ -55,13 +57,20 @@ import {
 	explainUntrustedServer,
 	isConnectionStrict,
 } from './secure-connections.js';
-import {instagramSettings} from './settings.js';
+import {instagram, instagramSettings} from './settings.js';
 import {describeShape} from './shape.js';
+import {readThread} from './thread-page.js';
 import {trustPost} from './trusted-media.js';
 
 // The chats a search looks into are asked for again after this long
 const SEARCH_CACHE_MS = 5 * 60_000;
 const MAX_SEARCH_RESULTS = 10;
+/** How many chats a search looks into */
+const SEARCHED = 20;
+/** The most requests for a page of chats, however few come with each */
+const MAX_TURNS = 5;
+/** Where a message still being talked about is */
+const RECENT = 30;
 // 0 finds only the same words, 1 finds everything
 const SEARCH_THRESHOLD = 0.3;
 
@@ -144,8 +153,13 @@ export class InstagramClient
 		};
 	}
 
-	public get name() {
-		return 'Instagram';
+	/** Each photo or video is a message of its own */
+	public get maxMediaTogether() {
+		return 1;
+	}
+
+	public getService() {
+		return instagram;
 	}
 
 	public getUsername(): string | undefined {
@@ -223,7 +237,7 @@ export class InstagramClient
 
 	public async getThreads(
 		folder: string,
-		{isNextPage = false} = {},
+		{limit, isNextPage = false}: PageOptions & {readonly isNextPage?: boolean},
 	): Promise<ThreadPage> {
 		return this.attempt('load the chats', async () => {
 			let pager = this.inboxPagers.get(folder);
@@ -233,7 +247,7 @@ export class InstagramClient
 			}
 
 			return {
-				threads: await this.loadPage(pager, folder === 'requests'),
+				threads: await this.loadPage(pager, limit, folder === 'requests'),
 				hasMore: pager.hasMore,
 			};
 		});
@@ -289,18 +303,14 @@ export class InstagramClient
 
 	public async getMessages(
 		threadId: string,
-		cursor?: string,
+		options: PageOptions & {readonly cursor?: string},
 	): Promise<MessagePage> {
 		const askedAt = this.getMoment();
 		return this.attempt('load the messages', async () => {
-			const feed = this.ig.feed.directThread({
-				thread_id: threadId,
-				oldest_cursor: cursor ?? '',
-			});
-			const {thread} = await feed.request();
+			const page = await readThread(this.ig, threadId, options);
+			const {items, cursor, pending} = page;
 			// The list does not always say it
-			this.noteRequest(threadId, thread.pending, askedAt);
-			const {items} = thread;
+			this.noteRequest(threadId, pending, askedAt);
 			const parse = (item: (typeof items)[number], isPreview = false) =>
 				this.parseItem(item, threadId, isPreview);
 			const messages = items
@@ -313,7 +323,7 @@ export class InstagramClient
 
 			return {
 				messages: messages.reverse(),
-				cursor: feed.cursor,
+				cursor,
 				activity,
 				isRequest: this.isRequest(threadId),
 			};
@@ -324,7 +334,7 @@ export class InstagramClient
 		threadId: string,
 		messageId: string,
 	): Promise<Message | undefined> {
-		const {messages} = await this.getMessages(threadId);
+		const {messages} = await this.getMessages(threadId, {limit: RECENT});
 		return messages.find(({id}) => id === messageId);
 	}
 
@@ -439,48 +449,30 @@ export class InstagramClient
 		});
 	}
 
-	public async sendPhoto(
-		threadId: string,
-		photo: Photo,
-		view: PhotoView,
-	): Promise<string> {
-		this.assertAccepted(threadId);
-		return this.attempt('send a photo', async () => {
-			const content = createHash('sha256').update(photo.data).digest('hex');
-			const key = `${threadId}:${view}:${content}`;
-			// The same number tells Instagram that it is not another photo
-			const sendingId = this.unconfirmedPhotos.get(key) ?? photo.sendingId;
-			const ready = {...photo, sendingId};
-			const attachmentId = await this.account.guard.run(async () =>
-				explainUntrustedServer(async () => uploadPhoto(this.ig, ready, view)),
-			);
-			const itemId = await sendUploadedPhoto(
-				this.ig,
-				threadId,
-				attachmentId,
-				ready,
-				view,
-			).catch((error: unknown) => {
-				const problem = explainLostAnswer('The photo', error);
-				if (isUncertain(problem)) this.unconfirmedPhotos.set(key, sendingId);
-				throw problem;
-			});
-			this.unconfirmedPhotos.delete(key);
-			return itemId;
-		});
+	/** Of what is sent from here, only photos can disappear */
+	public getMediaViews(
+		_threadId: string,
+		kind: MediaToSend['kind'],
+	): readonly MediaView[] {
+		return kind === 'photo' ? ['keep', 'once', 'replayable'] : ['keep'];
 	}
 
-	public async sendVideo(threadId: string, video: Uint8Array): Promise<string> {
+	public async sendMedia(
+		threadId: string,
+		media: readonly MediaToSend[],
+		view: MediaView,
+	): Promise<string[]> {
 		this.assertAccepted(threadId);
-		const data = Buffer.from(video);
-		// Its length is written there, and Instagram wants to know it
-		if (!data.includes('mvhd')) {
-			throw new Error('Instagram takes only MP4 and MOV videos');
+		const ids: string[] = [];
+		for (const item of media) {
+			// eslint-disable-next-line no-await-in-loop -- they arrive in this order
+			const id = await (item.kind === 'photo'
+				? this.sendPhoto(threadId, item, view)
+				: this.sendVideo(threadId, item));
+			ids.push(id);
 		}
 
-		return this.broadcast('The video', async () =>
-			this.ig.entity.directThread(threadId).broadcastVideo({video: data}),
-		);
+		return ids;
 	}
 
 	public async sendReaction(
@@ -508,6 +500,44 @@ export class InstagramClient
 		this.assertAccepted(threadId);
 		await this.attempt('take back a message', async () =>
 			this.ig.entity.directThread(threadId).deleteItem(messageId),
+		);
+	}
+
+	private async sendPhoto(
+		threadId: string,
+		photo: Photo,
+		view: MediaView,
+	): Promise<string> {
+		return this.attempt('send a photo', async () => {
+			const content = createHash('sha256').update(photo.data).digest('hex');
+			const key = `${threadId}:${view}:${content}`;
+			// The same number tells Instagram that it is not another photo
+			const sendingId = this.unconfirmedPhotos.get(key) ?? photo.sendingId;
+			const ready = {...photo, sendingId};
+			const attachmentId = await this.account.guard.run(async () =>
+				explainUntrustedServer(async () => uploadPhoto(this.ig, ready, view)),
+			);
+			const itemId = await sendUploadedPhoto(
+				this.ig,
+				threadId,
+				attachmentId,
+				ready,
+				view,
+			).catch((error: unknown) => {
+				const problem = explainLostAnswer('The photo', error);
+				if (isUncertain(problem)) this.unconfirmedPhotos.set(key, sendingId);
+				throw problem;
+			});
+			this.unconfirmedPhotos.delete(key);
+			return itemId;
+		});
+	}
+
+	private async sendVideo(threadId: string, {data}: Video): Promise<string> {
+		return this.broadcast('The video', async () =>
+			this.ig.entity
+				.directThread(threadId)
+				.broadcastVideo({video: Buffer.from(data)}),
 		);
 	}
 
@@ -545,12 +575,21 @@ export class InstagramClient
 		return {_csrftoken: cookieCsrfToken, _uuid: uuid};
 	}
 
+	/** At least `limit` chats, if there are as many */
 	private async loadPage(
 		pager: InboxPager,
+		limit: number,
 		isRequests: boolean,
 	): Promise<Thread[]> {
 		const askedAt = this.getMoment();
-		const inbox = await pager.next();
+		const inbox = await pager.next(limit);
+		// It can give fewer, or some of another folder
+		for (let turn = 1; turn < MAX_TURNS && pager.hasMore; turn++) {
+			if (inbox.length >= limit) break;
+			// eslint-disable-next-line no-await-in-loop -- each says where the next starts
+			inbox.push(...(await pager.next(limit - inbox.length)));
+		}
+
 		for (const user of inbox.flatMap(({users}) => users ?? [])) {
 			this.usernames.set(String(user.pk), getName(user));
 		}
@@ -571,7 +610,7 @@ export class InstagramClient
 		}
 
 		const pager = new InboxPager(this.ig);
-		const threads = await this.loadPage(pager, false);
+		const threads = await this.loadPage(pager, SEARCHED, false);
 		this.searchable = {threads, loadedAt: Date.now()};
 		return threads;
 	}

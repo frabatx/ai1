@@ -24,7 +24,10 @@ export class InboxPager {
 		this.folder = folder;
 	}
 
-	public async next(): Promise<DirectInboxFeedResponseThreadsItem[]> {
+	/** @param limit - how many to ask for: Instagram can give fewer */
+	public async next(
+		limit: number,
+	): Promise<DirectInboxFeedResponseThreadsItem[]> {
 		const folderId =
 			this.folder && this.folder !== 'requests'
 				? FOLDER_IDS[this.folder]
@@ -41,7 +44,7 @@ export class InboxPager {
 				seq_id: this.seqId,
 				thread_message_limit: 10,
 				persistentBadging: true,
-				limit: 20,
+				limit,
 				folder: folderId,
 			},
 		});

@@ -561,3 +561,53 @@ test('a chat still loading when the connection is back is read as far as it goes
 	await delay(700);
 	t.is(connector.names().length, 1);
 });
+
+test('what changes on another device changes here too', async t => {
+	const connector = makeConnector();
+	connector.messages['alice'] = [
+		makeMessage('alice', 'at ate'),
+		makeMessage('alice', 'oops'),
+	];
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	const [alice, bob] = connector.threads['primary']!;
+
+	// Read there, and muted
+	connector.emit('thread', {...bob!, unread: false, muted: true});
+	await waitFor(/ {2}m +bob/);
+	// Taken back: there is nothing left to read
+	connector.emit('removal', {
+		threadId: 'alice',
+		messageIds: [alice!.lastMessage!.id],
+	});
+	await waitFor(/> {3}alice +\d/);
+
+	await press(ENTER);
+	await waitFor('oops');
+	connector.emit('removal', {threadId: 'alice', messageIds: ['alice:oops']});
+	const [first] = connector.messages['alice'];
+	connector.emit('change', {
+		...first!,
+		itemType: 'text',
+		text: 'at eight',
+		isEdited: true,
+	});
+	await waitFor(/at eight +edited +\d/);
+	t.false(getFrame().includes('oops'));
+	t.false(getFrame().includes('at ate'));
+});
+
+test('where one can only read nothing is sent', async t => {
+	const connector = makeConnector();
+	connector.threads['primary'] = [makeThread('news', {isReadOnly: true})];
+	connector.messages['news'] = [makeMessage('news', 'it is out')];
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from news');
+	await press(ENTER);
+	await waitFor('You can only read here');
+	await press('hi', ENTER);
+	await waitFor('Here you can only read');
+	await press('\u0015', TAB, 'r');
+	await waitFor('Here you can only read');
+	t.false(connector.names().some(name => /^(send|reply)/.test(name)));
+});

@@ -5,6 +5,7 @@ import {
 	catchUpMessages,
 	mergeMessages,
 	refreshThreadList,
+	replaceThread,
 	updateThreadByMessage,
 } from '../source/chat/thread-utils.js';
 import {getSettledIds} from '../source/chat/read-state.js';
@@ -20,6 +21,32 @@ test('a chat with a new message goes to the top, as it was', t => {
 	t.is(first!.lastMessage, message);
 	// It is not in this list
 	t.is(updateThreadByMessage(threads, makeMessage('c', 'news')), threads);
+});
+
+test('chats kept above the others stay there', t => {
+	const old = {isPinned: true, lastActivity: new Date(2020, 0, 1)};
+	const threads = [
+		makeThread('pinned', old),
+		makeThread('second', old),
+		makeThread('a'),
+		makeThread('b'),
+	];
+	const names = (list: Thread[]) => list.map(({id}) => id).join(' ');
+	const receive = (id: string) =>
+		names(updateThreadByMessage(threads, makeMessage(id, 'news')));
+	t.is(receive('b'), 'pinned second b a');
+	t.is(receive('second'), 'pinned second a b');
+
+	// How old they are says nothing of the others
+	const older = makeThread('older', {lastActivity: new Date(2025, 0, 1)});
+	const refreshed = refreshThreadList([...threads, older], threads, true);
+	t.is(names(refreshed), 'pinned second a b older');
+
+	const change = (thread: Thread) => names(replaceThread(refreshed, thread));
+	t.is(change({...older, isPinned: true}), 'older pinned second a b');
+	t.is(change({...threads[0]!, isPinned: false}), 'second a b older pinned');
+	t.is(change({...threads[2]!, muted: true}), 'pinned second a b older');
+	t.is(change(makeThread('elsewhere')), 'pinned second a b older');
 });
 
 const at = (id: string, minute: number): Message => ({

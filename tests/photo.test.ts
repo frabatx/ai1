@@ -5,7 +5,8 @@ import {Buffer} from 'node:buffer';
 import test from 'ava';
 import {IgApiClient} from 'instagram-private-api';
 import {Jimp} from 'jimp';
-import {preparePhoto, type PhotoView} from '../source/media/photo.js';
+import {preparePhoto} from '../source/media/photo.js';
+import {prepareMedia, type MediaView} from '../source/media/to-send.js';
 import {RequestLimitError} from '../source/connectors/instagram/request-guard.js';
 import {
 	explainLostAnswer,
@@ -13,6 +14,7 @@ import {
 	uploadPhoto,
 } from '../source/connectors/instagram/photo-sender.js';
 import {isUncertain} from '../source/chat/send-problem.js';
+import {makeVideo} from './_made-up-video.js';
 
 const makePicture = async (
 	width: number,
@@ -38,6 +40,26 @@ test('a picture becomes a JPEG that Instagram accepts', async t => {
 	t.true(bitmap.data[0]! > 250);
 
 	await t.throwsAsync(preparePhoto(Buffer.from('not a picture')), {
+		message: /cannot be read/,
+	});
+});
+
+test('what can be sent is known from what is inside, not from its name', async t => {
+	const photo = await prepareMedia(await makePicture(10, 20, 0));
+	t.like(photo, {kind: 'photo', width: 10, height: 20});
+	const video = makeVideo({seconds: 7});
+	t.like(await prepareMedia(video), {
+		kind: 'video',
+		data: video,
+		width: 640,
+		height: 360,
+		durationMs: 7000,
+	});
+
+	await t.throwsAsync(prepareMedia(Buffer.from('some text')), {
+		message: /^Only photos and MP4/,
+	});
+	await t.throwsAsync(prepareMedia(video.subarray(0, 60)), {
 		message: /cannot be read/,
 	});
 });
@@ -75,12 +97,13 @@ function makeInstagram({
 }
 
 const photo = {
+	kind: 'photo' as const,
 	data: Buffer.from('jpeg'),
 	width: 40,
 	height: 30,
 	sendingId: '789',
 };
-const send = async (view: PhotoView) => {
+const send = async (view: MediaView) => {
 	const {ig, requests} = makeInstagram();
 	const id = await uploadPhoto(ig, photo, view);
 	const itemId = await sendUploadedPhoto(ig, '777', id, photo, view);

@@ -9,6 +9,7 @@ import type {ChatCommandContext} from '../source/chat/chat-commands.js';
 import type {ChatState} from '../source/chat/types.js';
 import {notLoadedMessage} from '../source/utils/error-text.js';
 import {FakeConnector, makeMessage, makeThread} from './_fake-chat.js';
+import {makeVideo} from './_made-up-video.js';
 import {dataDir} from './_temporary-home.js';
 
 const {chatCommands, parseAndDispatchChatCommand} =
@@ -45,7 +46,7 @@ test.before(async () => {
 		color: 0xff_00_00_ff,
 	}).getBuffer('image/png');
 	await fs.writeFile(path.join(directory, 'my photo.png'), photo);
-	await fs.writeFile(path.join(directory, 'clip.mp4'), Buffer.from('video'));
+	await fs.writeFile(path.join(directory, 'clip.mp4'), makeVideo());
 });
 
 // ── :upload and :download ─────────────────────────────────────────────────────
@@ -57,7 +58,7 @@ test(':upload sends a photo however its path is written', async t => {
 		const {connector, context} = makeContext();
 		// eslint-disable-next-line no-await-in-loop
 		const result = await chatCommands['upload']!.handler(typed, context);
-		t.is(result, `Image uploaded: ${photo}`);
+		t.is(result, `Photo uploaded: ${photo}`);
 		t.deepEqual(connector.names(), ['photo alice 40x30 keep']);
 	}
 });
@@ -68,12 +69,12 @@ test(':upload sends a video, and nothing else', async t => {
 		chatCommands['upload']!.handler(typed, context);
 	const video = path.join(directory, 'clip.mp4');
 	t.is(await upload(video), `Video uploaded: ${video}`);
-	t.deepEqual(await upload('document.pdf'), {
-		notDone: 'Only photos and MP4 or MOV videos can be sent',
-	});
+	const text = path.join(directory, 'clip.txt');
+	await fs.writeFile(text, 'not a video');
+	await t.throwsAsync(upload(text), {message: /^Only photos and MP4/});
 	t.is(await upload(), 'Usage: :upload <path-to-file>');
 	await t.throwsAsync(upload(path.join(directory, 'missing.mp4')));
-	t.deepEqual(connector.names(), ['video alice 5']);
+	t.deepEqual(connector.names(), ['video alice 640x360 keep']);
 });
 
 test(':download never writes over a file', async t => {

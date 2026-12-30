@@ -19,7 +19,7 @@ import type {
 } from '../source/chat/types.js';
 import type {ClipboardContent} from '../source/media/clipboard.js';
 import {startDownload} from '../source/media/media-download.js';
-import type {Photo, PhotoView} from '../source/media/photo.js';
+import type {MediaToSend, MediaView} from '../source/media/to-send.js';
 import type {startPlayback} from '../source/media/video-player.js';
 // eslint-disable-next-line import-x/no-unassigned-import -- it changes the environment
 import './_temporary-home.js';
@@ -137,6 +137,7 @@ export class FakeConnector
 	];
 
 	readonly settings = [];
+	maxMediaTogether = 1;
 	calls: Call[] = [];
 	threads: Record<string, Thread[]> = {primary: [], general: [], requests: []};
 	messages: Record<string, Message[]> = {};
@@ -216,8 +217,17 @@ export class FakeConnector
 		this.emit('status', status, reason);
 	}
 
-	get name() {
-		return 'the service';
+	getService() {
+		return {
+			id: 'service',
+			name: 'the service',
+			shortName: 'TS',
+			colors: ['#ff0000', '#0000ff'],
+		} as const;
+	}
+
+	getMediaViews(): readonly MediaView[] {
+		return ['keep', 'once', 'replayable'];
 	}
 
 	getUsername() {
@@ -244,7 +254,7 @@ export class FakeConnector
 		return {threads, hasMore: false};
 	}
 
-	async getMessages(threadId: string, cursor?: string) {
+	async getMessages(threadId: string, {cursor}: {cursor?: string}) {
 		if (cursor) {
 			this.calls.push(['older', threadId]);
 			return {messages: this.older, cursor: undefined};
@@ -302,17 +312,17 @@ export class FakeConnector
 		this.calls.push(['react', threadId, messageId, emoji]);
 	}
 
-	async sendPhoto(threadId: string, photo: Photo, view: PhotoView) {
-		const name = `${photo.width}x${photo.height}`;
-		this.calls.push(['photo', threadId, name, view]);
+	async sendMedia(
+		threadId: string,
+		media: readonly MediaToSend[],
+		view: MediaView,
+	) {
+		const names = media.map(({width, height}) => `${width}x${height}`);
+		// More than one together are told in the same call
+		this.calls.push([media[0]!.kind, threadId, names.join('+'), view]);
 		await delay(this.photoTime);
 		if (this.sendProblem) throw this.sendProblem;
-		return `sent:${name}`;
-	}
-
-	async sendVideo(threadId: string, video: Uint8Array) {
-		this.calls.push(['video', threadId, String(video.length)]);
-		return 'sent:video';
+		return names.map(name => `sent:${name}`);
 	}
 
 	async unsend(threadId: string, messageId: string) {

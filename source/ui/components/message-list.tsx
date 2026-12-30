@@ -11,7 +11,11 @@ import {
 	getThumbnail,
 } from '../../chat/message-display.js';
 import {formatDay, formatTime, isSameDay} from '../../utils/dates.js';
-import {getColumnWidth, truncateText} from '../../utils/text-utils.js';
+import {
+	formatSize,
+	getColumnWidth,
+	truncateText,
+} from '../../utils/text-utils.js';
 import MediaPreview from './media-preview.js';
 import VoiceNote from './voice-note.js';
 
@@ -82,6 +86,20 @@ export default function MessageList({
 						message={message}
 						viewNumber={viewNumbers?.get(message.id)}
 					/>
+				);
+			}
+
+			case 'file': {
+				return (
+					<Text>
+						{message.name}
+						<Text dimColor>
+							{'  '}
+							{message.size !== undefined && `${formatSize(message.size)}, `}
+							press d to save it
+						</Text>
+						{message.caption && `\n${message.caption}`}
+					</Text>
 				);
 			}
 
@@ -170,6 +188,7 @@ export default function MessageList({
 							)}
 							<Box flexShrink={0} marginLeft={2} marginRight={1}>
 								<Text dimColor>
+									{message.isEdited && 'edited  '}
 									{message.delivery === 'sending'
 										? 'Sending'
 										: `${message.id === seenMessageId ? 'Seen  ' : ''}${formatTime(message.timestamp)}`}

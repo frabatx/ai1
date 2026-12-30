@@ -43,7 +43,12 @@ const makeConnector = (
 	calls: string[],
 	{fails = false, latest}: Changes = {},
 ) => ({
-	name: 'The service',
+	getService: () => ({
+		id: 'service',
+		name: 'The service',
+		shortName: 'TS',
+		colors: ['#ff0000'] as const,
+	}),
 	async getMessage() {
 		calls.push('asked again');
 		if (latest instanceof Error) throw latest;

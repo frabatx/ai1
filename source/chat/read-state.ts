@@ -214,6 +214,13 @@ export class ReadState {
 		return !isRepeated && chat.unread.has(id);
 	}
 
+	/** Takes note of what was taken back: there is nothing to read anymore. */
+	public remove(threadId: string, itemIds: readonly string[]): void {
+		const chat = this.getChat(threadId);
+		for (const id of itemIds) chat.unread.delete(id);
+		if (itemIds.includes(chat.latest?.id ?? '')) chat.latest = undefined;
+	}
+
 	public markUnread(threadId: string): void {
 		this.getChat(threadId).marked = {at: this.now(), clock: Date.now()};
 	}

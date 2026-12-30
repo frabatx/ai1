@@ -1,10 +1,9 @@
-import type {Connector} from '../../chat/connector.js';
+import type {Service} from '../services.js';
 import {InstagramAccount} from './account.js';
 import {InstagramClient} from './client.js';
-import {getSavedUsername} from './settings.js';
+import {getSavedUsername, instagram, instagramSettings} from './settings.js';
 
-/** Opens the chats of who has logged in on this computer. */
-export async function openInstagram(): Promise<Connector> {
+async function open(): Promise<InstagramClient> {
 	const account = new InstagramAccount(getSavedUsername());
 	const {error} = await account.resume();
 	if (error) {
@@ -15,3 +14,10 @@ export async function openInstagram(): Promise<Connector> {
 	await client.open();
 	return client;
 }
+
+export const instagramService: Service = {
+	info: instagram,
+	settings: instagramSettings,
+	isLoggedIn: () => getSavedUsername() !== undefined,
+	open,
+};

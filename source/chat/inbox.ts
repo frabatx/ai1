@@ -6,6 +6,7 @@ import {
 	keepChanges,
 	receiveInList,
 	refreshThreadList,
+	replaceThread,
 	updateThreadByMessage,
 } from './thread-utils.js';
 
@@ -164,6 +165,27 @@ export class Inbox {
 		);
 	}
 
+	/** Something told before is no longer as it was. */
+	public changeMessage(message: Message): void {
+		this.changeLast(message.threadId, last =>
+			last.id === message.id ? message : last,
+		);
+	}
+
+	/** What was taken back is no longer to read, nor the last thing of a chat. */
+	public removeMessages(threadId: string, messageIds: readonly string[]): void {
+		this.readState.remove(threadId, messageIds);
+		this.changeLast(threadId, last =>
+			messageIds.includes(last.id) ? undefined : last,
+		);
+	}
+
+	/** A chat as the service says it is now. */
+	public changeThread(thread: Thread): void {
+		this.readState.addThreads([thread], this.now());
+		this.change(thread.id, threads => replaceThread(threads, thread));
+	}
+
 	public setSeenByOthers(threadId: string, seenAt: Date): void {
 		this.change(threadId, threads =>
 			threads.map(thread =>
@@ -222,6 +244,19 @@ export class Inbox {
 		}
 
 		return undefined;
+	}
+
+	private changeLast(
+		threadId: string,
+		update: (last: Message) => Message | undefined,
+	): void {
+		this.change(threadId, threads =>
+			threads.map(thread =>
+				thread.id === threadId && thread.lastMessage
+					? {...thread, lastMessage: update(thread.lastMessage)}
+					: thread,
+			),
+		);
 	}
 
 	private hasChanged(threadId: string, askedAt: number): boolean {

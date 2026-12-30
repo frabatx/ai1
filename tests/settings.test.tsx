@@ -74,7 +74,7 @@ test.serial('settings change with the arrows, and at once', async t => {
 	await press(RIGHT);
 	t.true(getFrame().includes('‹ off ›'));
 
-	await press('j', ' ');
+	await press('j', 'j', 'j', ' ');
 	t.regex(getFrame(), /❯ Reels +‹ off ›/);
 	t.true(await isSaved('reels: false'));
 

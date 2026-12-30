@@ -1,6 +1,6 @@
 import {fileTypeFromFile} from 'file-type';
 import {normalizeDroppedPath, resolveUserPath} from '../utils/path-utils.js';
-import {readPhoto, type Photo} from '../media/photo.js';
+import {readMedia, type MediaToSend} from '../media/to-send.js';
 
 export const onePhotoMessage =
 	'One photo at a time: take the path of the other one out of the text';
@@ -46,7 +46,7 @@ async function findFiles(text: string): Promise<NamedFile[]> {
  */
 export async function prepareText(
 	text: string,
-): Promise<{photo?: Photo; rest: string}> {
+): Promise<{photo?: MediaToSend; rest: string}> {
 	// A text that is only the path of a file is that file, dropped here
 	const written = await normalizeDroppedPath(text);
 	const [file, ...others] = await findFiles(written);
@@ -57,7 +57,7 @@ export async function prepareText(
 
 	if (others.length > 0) throw new Error(onePhotoMessage);
 
-	const photo = await readPhoto(file.filePath);
+	const photo = await readMedia(file.filePath);
 	// Not with two spaces where it was
 	const end = written.slice(file.end).replace(/^ /, '');
 	return {photo, rest: `${written.slice(0, file.start)}${end}`.trim()};

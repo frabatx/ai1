@@ -149,6 +149,63 @@ function moveIndex(data: Uint8Array): Uint8Array {
 	]);
 }
 
+export type VideoInfo = {
+	/** As it is seen, also when it is kept on its side */
+	readonly width: number;
+	readonly height: number;
+	readonly durationMs: number;
+};
+
+/** The size and the length of a video, or nothing if it does not say them. */
+export function getVideoInfo(data: Uint8Array): VideoInfo | undefined {
+	try {
+		return readInfo(data);
+	} catch (error) {
+		if (error instanceof RangeError) return undefined;
+		throw error;
+	}
+}
+
+function readInfo(data: Uint8Array): VideoInfo | undefined {
+	const numbers = view(data);
+	const find = (boxes: Box[], name: string) =>
+		boxes.filter(box => box.name === name);
+	const open = ({contentStart, end}: Box) => readBoxes(data, contentStart, end);
+
+	const [index] = find(readBoxes(data, 0, data.length), 'moov');
+	if (!index) return undefined;
+	const [header] = find(open(index), 'mvhd');
+	if (!header) return undefined;
+
+	// Version and flags, two dates, how many units are in a second, and how many
+	// the video lasts. In the newer version the dates and the last one are longer
+	const isLong = numbers.getUint8(header.contentStart) === 1;
+	const scaleStart = header.contentStart + (isLong ? 20 : 12);
+	const scale = numbers.getUint32(scaleStart);
+	const length = isLong
+		? Number(numbers.getBigUint64(scaleStart + 4))
+		: numbers.getUint32(scaleStart + 4);
+
+	for (const track of find(open(index), 'trak')) {
+		const [size] = find(open(track), 'tkhd');
+		if (!size) continue;
+		const {end} = size;
+		// It ends with how the picture is turned, in 9 numbers, and its size
+		const width = Math.round(numbers.getUint32(end - 8) / 65_536);
+		const height = Math.round(numbers.getUint32(end - 4) / 65_536);
+		// The sound has a track too, with no size
+		if (!width || !height || !scale) continue;
+		const isOnSide = numbers.getInt32(end - 44) === 0;
+		return {
+			width: isOnSide ? height : width,
+			height: isOnSide ? width : height,
+			durationMs: Math.round((length / scale) * 1000),
+		};
+	}
+
+	return undefined;
+}
+
 /**
  * Gives a video to a player that cannot go back in what it reads. It starts at
  * once when the index is at the beginning, as almost always; if not, once it is

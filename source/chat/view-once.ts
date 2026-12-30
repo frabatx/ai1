@@ -93,7 +93,7 @@ export async function openViewOnce(
 	message: ViewOnceMessage,
 	connector: Pick<
 		Connector,
-		'name' | 'getMessage' | 'markAsOpened' | 'download'
+		'getService' | 'getMessage' | 'markAsOpened' | 'download'
 	>,
 	{
 		signal,
@@ -102,8 +102,8 @@ export async function openViewOnce(
 		prepare = prepareMedia,
 	}: ViewOnceOptions,
 ): Promise<OpenResult> {
-	const {name} = connector;
 	const {mediaKind, viewMode, username, threadId, id} = message;
+	const {name} = connector.getService(threadId);
 	const getItem = async (current: ViewOnceMessage) => {
 		if (!current.media) {
 			throw new ViewOnceProblem(`${name} did not send it here`);

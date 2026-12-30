@@ -2,13 +2,14 @@
 
 import {Buffer} from 'node:buffer';
 import test from 'ava';
-import {readForPlayer} from '../source/media/mp4-index.js';
+import {getVideoInfo, readForPlayer} from '../source/media/mp4-index.js';
 import {
 	encodeFrame,
 	getFfmpegArguments,
 	getVideoLayout,
 	makeProgressReader,
 } from '../source/media/video-player.js';
+import {makeBox, makeVideo} from './_made-up-video.js';
 
 const area = {
 	row: 2,
@@ -66,13 +67,6 @@ test('ffmpeg reads only what the app gives it', t => {
 	t.true(result.includes('0:a:0'));
 	t.false(getFfmpegArguments({size, hasSound: false}).includes('0:a:0'));
 });
-
-/** A box of an MP4: how long it is, its name and what is inside */
-const makeBox = (name: string, ...content: Uint8Array[]) => {
-	const size = Buffer.alloc(4);
-	size.writeUInt32BE(8 + Buffer.concat(content).length);
-	return Buffer.concat([size, Buffer.from(name), ...content]);
-};
 
 /** The list of where the pieces are, with numbers of 32 or 64 bits */
 const makePositions = (name: 'stco' | 'co64', positions: number[]) => {
@@ -209,4 +203,23 @@ test('the position is read whichever way it comes', t => {
 	t.deepEqual(positions, [0.2, 0.4]);
 	write('out_time_us=600000\nprogress=continue\nout_time_us=800000\n');
 	t.deepEqual(positions, [0.2, 0.4, 0.8]);
+});
+
+test('the size and the length of a video are known without playing it', t => {
+	t.deepEqual(getVideoInfo(makeVideo()), {
+		width: 640,
+		height: 360,
+		durationMs: 5000,
+	});
+	// Filmed with the phone on its side
+	t.like(getVideoInfo(makeVideo({isOnSide: true})), {width: 360, height: 640});
+
+	t.is(getVideoInfo(Buffer.from('not a video')), undefined);
+	t.is(getVideoInfo(makeVideo().subarray(0, 100)), undefined);
+	t.is(getVideoInfo(makeBox('moov')), undefined);
+	t.is(getVideoInfo(makeBox('moov', makeBox('mvhd'))), undefined);
+	const header = makeBox('mvhd', Buffer.alloc(100));
+	t.is(getVideoInfo(makeBox('moov', header, makeBox('trak'))), undefined);
+	const track = makeBox('trak', makeBox('tkhd'));
+	t.is(getVideoInfo(makeBox('moov', header, track)), undefined);
 });

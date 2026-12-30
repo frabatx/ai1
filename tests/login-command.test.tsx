@@ -21,7 +21,8 @@ const {SessionStore} =
 const {default: LogoutInstagram} =
 	await import('../source/commands/logout/instagram.js');
 const {ConfigManager} = await import('../source/config.js');
-const {openInstagram} = await import('../source/connectors/instagram/open.js');
+const {instagramService} =
+	await import('../source/connectors/instagram/service.js');
 const {createContextualLogger} = await import('../source/utils/logger.js');
 
 type Fakes = Partial<
@@ -273,7 +274,7 @@ test.serial('logging out leaves nothing of the session', async t => {
 	t.regex(await logOut(), /Nobody is logged in/);
 	t.is(process.exitCode, 1);
 	process.exitCode = undefined;
-	await t.throwsAsync(openInstagram(), {
+	await t.throwsAsync(instagramService.open(), {
 		message: 'You are not logged in. Log in with: ai1 login instagram',
 	});
 });

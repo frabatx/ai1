@@ -2,13 +2,15 @@ import {Buffer} from 'node:buffer';
 import React, {useMemo} from 'react';
 import {Box, Text} from 'ink';
 import Image, {useTerminalInfo} from 'ink-picture';
-import {PHOTO_VIEWS} from '../../media/photo.js';
+import {mediaViewLabels, type MediaView} from '../../media/to-send.js';
 import {fitInArea} from '../../media/video-player.js';
 import {getImageProtocol} from '../image-protocol.js';
 import type {PhotoDraft} from '../hooks/use-photo-draft.js';
 
 type PhotoDraftViewProperties = {
 	readonly draft: PhotoDraft;
+	/** For how long it could be seen */
+	readonly views: readonly MediaView[];
 	readonly hasPreview: boolean;
 };
 
@@ -17,6 +19,7 @@ const MAX_CELLS = {columns: 12, rows: 3};
 /** The photo about to be sent, and for how long the other person can see it. */
 export default function PhotoDraftView({
 	draft: {photo, view, isSending, isUncertain},
+	views,
 	hasPreview,
 }: PhotoDraftViewProperties) {
 	const imageProtocol = getImageProtocol();
@@ -51,17 +54,17 @@ export default function PhotoDraftView({
 					)}
 				</Text>
 				<Box columnGap={2}>
-					{PHOTO_VIEWS.map(option => {
-						const isChosen = option.view === view;
+					{views.map(option => {
+						const isChosen = option === view;
 						return (
 							<Text
-								key={option.view}
+								key={option}
 								bold={isChosen}
 								color={isChosen ? 'magenta' : undefined}
 								dimColor={!isChosen}
 								wrap="truncate"
 							>
-								{isChosen ? '●' : '○'} {option.label}
+								{isChosen ? '●' : '○'} {mediaViewLabels[option]}
 							</Text>
 						);
 					})}

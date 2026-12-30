@@ -2,7 +2,8 @@ import {Buffer} from 'node:buffer';
 import type {IgApiClient} from 'instagram-private-api';
 import {isUncertain, UncertainSendError} from '../../chat/send-problem.js';
 import {isOffline} from '../../utils/error-text.js';
-import {makeSendingId, type Photo, type PhotoView} from '../../media/photo.js';
+import {makeSendingId, type Photo} from '../../media/photo.js';
+import type {MediaView} from '../../media/to-send.js';
 import {RequestLimitError} from './request-guard.js';
 import {
 	isUntrustedServerError,
@@ -35,7 +36,7 @@ const getAnswer = (body: unknown): Answer =>
 export async function uploadPhoto(
 	ig: IgApiClient,
 	{data, sendingId}: Photo,
-	view: PhotoView,
+	view: MediaView,
 ): Promise<string> {
 	const {state, request} = ig;
 	// The number of the message, for a photo that disappears; the end is always new
@@ -101,7 +102,7 @@ export async function sendUploadedPhoto(
 	threadId: string,
 	attachmentId: string,
 	{width, height, sendingId}: Photo,
-	view: PhotoView,
+	view: MediaView,
 ): Promise<string> {
 	const {state, request} = ig;
 	const common = {

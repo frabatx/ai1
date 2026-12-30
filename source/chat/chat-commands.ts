@@ -7,7 +7,7 @@ import {getErrorText, notLoadedMessage} from '../utils/error-text.js';
 import {getChatSettings} from '../utils/chat-settings.js';
 import {resolveUserPath} from '../utils/path-utils.js';
 import {readAll} from '../media/media-download.js';
-import {readPhoto} from '../media/photo.js';
+import {readMedia} from '../media/to-send.js';
 import type {Connector} from './connector.js';
 import type {ChatState, Message, Thread} from './types.js';
 import {isViewable, pickFile} from './viewable.js';
@@ -52,13 +52,23 @@ export type ChatCommand = {
 const selectFirstMessage = 'Select a message first';
 export const acceptFirstMessage = 'Accept the request first with :accept';
 
+/** Why nothing can ever be written in a chat as it is, if so */
+export const getRefusal = ({
+	isRequest,
+	isReadOnly,
+}: Thread): string | undefined => {
+	if (isRequest) return acceptFirstMessage;
+	return isReadOnly ? 'Here you can only read' : undefined;
+};
+
 /** Why nothing can be sent in a chat now, if so */
 const getSendProblem = ({
 	chatState,
 	isReady,
 }: ChatCommandContext): string | undefined => {
-	if (chatState.currentThread?.isRequest) return acceptFirstMessage;
-	return isReady ? undefined : notLoadedMessage;
+	const refusal =
+		chatState.currentThread && getRefusal(chatState.currentThread);
+	return refusal ?? (isReady ? undefined : notLoadedMessage);
 };
 
 /** The selected message, unless it is still on its way. */
@@ -69,6 +79,31 @@ const getSelected = ({
 	messages.find(
 		({id, delivery}) => id === selectedMessageId && delivery !== 'sending',
 	);
+
+/** What a message has to save, and how to call it if the user does not say it */
+function getFile(message: Message) {
+	const id = message.id.replaceAll(/[^\w-]/g, '_');
+	if (message.itemType === 'file') {
+		// Who sent it chose the name: it must not choose the folder too
+		const extension = path
+			.extname(message.name)
+			.replaceAll(/[^\w.]/g, '')
+			.slice(0, 12);
+		const base = path
+			.basename(message.name, path.extname(message.name))
+			.replaceAll(/[^\p{L}\p{N} _-]/gu, '_')
+			.slice(0, 80);
+		return {file: message.file, name: `${base || 'file'}_${id}`, extension};
+	}
+
+	if (message.itemType !== 'media') return undefined;
+	const {photos, videos} = message.media;
+	return {
+		file: pickFile(videos, Infinity) ?? pickFile(photos, Infinity),
+		name: `media_${id}`,
+		extension: videos.length > 0 ? '.mp4' : '.jpg',
+	};
+}
 
 export const chatCommands: Record<string, ChatCommand> = {
 	reply: {
@@ -141,25 +176,9 @@ export const chatCommands: Record<string, ChatCommand> = {
 				return;
 			}
 
-			const lowerPath = filePath.toLowerCase();
-			const isImage = /\.(jpg|jpeg|png|gif)$/.test(lowerPath);
-			const isVideo = /\.(mp4|mov)$/.test(lowerPath);
-
-			if (isImage) {
-				const photo = await readPhoto(filePath);
-				await connector.sendPhoto(chatState.currentThread.id, photo, 'keep');
-				return `Image uploaded: ${filePath}`;
-			}
-
-			if (isVideo) {
-				const video = await fs.readFile(filePath);
-				await connector.sendVideo(chatState.currentThread.id, video);
-				return `Video uploaded: ${filePath}`;
-			}
-
-			return {
-				notDone: 'Only photos and MP4 or MOV videos can be sent',
-			};
+			const media = await readMedia(filePath);
+			await connector.sendMedia(chatState.currentThread.id, [media], 'keep');
+			return `${media.kind === 'photo' ? 'Photo' : 'Video'} uploaded: ${filePath}`;
 		},
 	},
 	unsend: {
@@ -260,28 +279,22 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	download: {
 		description:
-			'Save the selected photo or video. Usage: :download [path]. A file that is already there is left as it is',
+			'Save the selected photo, video or file. Usage: :download [path]. A file that is already there is left as it is',
 		isQuiet: true,
 		async handler(typed, {connector, chatState, setChatState}) {
 			const message = getSelected(chatState);
 			if (!message) return selectFirstMessage;
-			if (message.itemType !== 'media') {
-				return 'Only photos and videos can be saved.';
-			}
-
-			const {photos, videos} = message.media;
-			const file = pickFile(videos, Infinity) ?? pickFile(photos, Infinity);
+			const found = getFile(message);
+			if (!found) return 'Only photos, videos and files can be saved.';
+			const {file, name, extension} = found;
 			if (!file) return 'This media is no longer available.';
 
 			const filePath = typed
 				? resolveUserPath(typed)
-				: path.join(
-						ConfigManager.getInstance().getDownloadDir(),
-						`media_${message.id.replaceAll(/[^\w-]/g, '_')}`,
-					);
+				: path.join(ConfigManager.getInstance().getDownloadDir(), name);
 			const target = path.extname(filePath)
 				? filePath
-				: `${filePath}${videos.length > 0 ? '.mp4' : '.jpg'}`;
+				: `${filePath}${extension}`;
 			const data = await readAll(connector.download(file));
 			await fs.mkdir(path.dirname(target), {recursive: true});
 			try {

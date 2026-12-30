@@ -37,12 +37,15 @@ const makeClient = () => {
 	};
 	let items: unknown[] = [];
 	let pending: boolean | undefined;
-	ig['feed'] = {
-		directThread: () => ({request: async () => ({thread: {items, pending}})}),
-	};
+	ig['feed'] = {};
 	ig['request'] = {
 		async send(options: Record<string, unknown>) {
+			if (options['url'] === '/api/v1/direct_v2/threads/7/') {
+				return {body: {thread: {items, pending}}};
+			}
+
 			requests.push(options);
+			return undefined;
 		},
 		sign: (form: unknown) => form,
 	};
@@ -66,14 +69,14 @@ const makeClient = () => {
 test('a request is told as such by its messages, whatever the list says', async t => {
 	const {client, requests, setPending} = makeClient();
 	setPending(true);
-	const {isRequest} = await client.getMessages('7');
+	const {isRequest} = await client.getMessages('7', {limit: 30});
 	t.true(isRequest);
 	await t.throwsAsync(client.markAsSeen('7', '1', false), {message: /:accept/});
 	t.deepEqual(requests, []);
 
 	// Accepted from the phone
 	setPending(false);
-	const page = await client.getMessages('7');
+	const page = await client.getMessages('7', {limit: 30});
 	t.false(page.isRequest);
 	await t.notThrowsAsync(client.markAsUnread('7'));
 });
@@ -86,7 +89,7 @@ test('a like comes with the messages, but not among them', async t => {
 		makeLike('older'),
 		makeItem('text'),
 	]);
-	const {messages, activity} = await client.getMessages('7');
+	const {messages, activity} = await client.getMessages('7', {limit: 30});
 	t.deepEqual(
 		messages.map(({id}) => id),
 		['text'],
@@ -94,7 +97,7 @@ test('a like comes with the messages, but not among them', async t => {
 	t.like(activity, {id: 'newer', text: 'Liked a message', isOutgoing: false});
 
 	setItems([makeItem('text')]);
-	const page = await client.getMessages('7');
+	const page = await client.getMessages('7', {limit: 30});
 	t.is(page.activity, undefined);
 });
 
@@ -203,7 +206,7 @@ test('what was opened here stays so, whatever Instagram says for now', async t =
 	});
 	setItems([makeViewOnce('b', 'replayable'), makeViewOnce('a', 'once')]);
 	const read = async () => {
-		const {messages} = await client.getMessages('7');
+		const {messages} = await client.getMessages('7', {limit: 30});
 		return messages.map(message =>
 			message.itemType === 'view_once'
 				? [message.id, message.openCount, message.isOver]

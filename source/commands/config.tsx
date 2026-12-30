@@ -4,7 +4,7 @@ import {Alert} from '@inkjs/ui';
 import {argument} from 'pastel';
 import zod from 'zod';
 import {ConfigManager} from '../config.js';
-import {instagramSettings} from '../connectors/instagram/settings.js';
+import {services} from '../connectors/services.js';
 import {useTask} from '../ui/hooks/use-task.js';
 import {imageProtocolSetting} from '../ui/image-protocol.js';
 import {
@@ -40,7 +40,11 @@ type Properties = {
 	readonly args: zod.infer<typeof args>;
 };
 
-const settings = [...appSettings, ...instagramSettings, imageProtocolSetting];
+const settings = [
+	...appSettings,
+	...services.flatMap(service => service.settings),
+	imageProtocolSetting,
+];
 // Not worth a place inside the app
 const otherKeys = [
 	'advanced.dataDir',

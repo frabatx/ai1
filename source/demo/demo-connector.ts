@@ -1,5 +1,10 @@
 import {EventEmitter} from 'node:events';
-import type {Connector, ConnectorEvents} from '../chat/connector.js';
+import type {
+	Connector,
+	ConnectorEvents,
+	PageOptions,
+	ServiceInfo,
+} from '../chat/connector.js';
 import type {
 	MediaFile,
 	Message,
@@ -8,13 +13,20 @@ import type {
 	ThreadPage,
 } from '../chat/types.js';
 import {startDownload, type MediaDownload} from '../media/media-download.js';
-import type {Photo, PhotoView} from '../media/photo.js';
+import type {MediaToSend, MediaView} from '../media/to-send.js';
 import {makePhoto, makeSound, makeWaveform} from './made-up-media.js';
 
 const ANSWER_MS = 1500;
 const MINUTE_MS = 60_000;
 const DAY = 24 * 60;
 const ME = 'me';
+
+const demo: ServiceInfo = {
+	id: 'demo',
+	name: 'the demo',
+	shortName: 'DM',
+	colors: ['#feda75', '#fa7e1e', '#d62976', '#962fbf', '#4f5bd5'],
+};
 
 const text = (text: string) => ({itemType: 'text', text});
 
@@ -52,8 +64,16 @@ export class DemoConnector
 		this.addChats();
 	}
 
-	public get name() {
-		return 'the demo';
+	public get maxMediaTogether() {
+		return 1;
+	}
+
+	public getService() {
+		return demo;
+	}
+
+	public getMediaViews(): readonly MediaView[] {
+		return ['keep', 'once', 'replayable'];
 	}
 
 	public getUsername(): string {
@@ -88,12 +108,16 @@ export class DemoConnector
 		return [{text: 'Everything here is made up'}];
 	}
 
-	public async getThreads(folder: string): Promise<ThreadPage> {
+	public async getThreads(
+		folder: string,
+		{limit, isNextPage = false}: PageOptions & {readonly isNextPage?: boolean},
+	): Promise<ThreadPage> {
 		const threads = [...this.chats.values()]
 			.filter(chat => chat.folder === folder)
 			.map(chat => this.getThread(chat))
 			.sort((a, b) => b.lastActivity.getTime() - a.lastActivity.getTime());
-		return {threads, hasMore: false};
+		// The first page has them all: there are only a few
+		return {threads: isNextPage ? [] : threads.slice(0, limit), hasMore: false};
 	}
 
 	public async searchThreads(query: string): Promise<Thread[]> {
@@ -190,33 +214,43 @@ export class DemoConnector
 		return id;
 	}
 
-	public async sendPhoto(
+	public async sendMedia(
 		threadId: string,
-		{data, width, height}: Photo,
-		view: PhotoView,
-	): Promise<string> {
-		const ref = `photo-${this.lastId}`;
-		if (view === 'keep') this.files.set(ref, async () => data);
-		const message = this.add(
-			threadId,
-			ME,
-			view === 'keep'
-				? this.makePhoto(ref, width, height)
-				: {
-						itemType: 'view_once',
-						viewMode: view,
-						mediaKind: 'photo',
-						openCount: 0,
-					},
-		);
+		media: readonly MediaToSend[],
+		view: MediaView,
+	): Promise<string[]> {
+		const messages = media.map(({kind, data, width, height}) => {
+			const ref = `sent-${this.lastId}`;
+			if (view === 'keep') this.files.set(ref, async () => data);
+			const files = [{ref, width, height}];
+			return this.add(
+				threadId,
+				ME,
+				view === 'keep'
+					? {
+							itemType: 'media',
+							media: {
+								id: ref,
+								kind,
+								photos: kind === 'photo' ? files : [],
+								videos: kind === 'video' ? files : [],
+							},
+						}
+					: {
+							itemType: 'view_once',
+							viewMode: view,
+							mediaKind: kind,
+							openCount: 0,
+						},
+			);
+		});
 		// As a service does; what disappears is shown by the app on its own
-		if (view === 'keep') this.emit('message', message);
-		this.answer(threadId, 'What a nice photo!');
-		return message.id;
-	}
+		if (view === 'keep') {
+			for (const message of messages) this.emit('message', message);
+		}
 
-	public async sendVideo(): Promise<string> {
-		throw new Error('Videos cannot be sent in the demo');
+		this.answer(threadId, 'How nice!');
+		return messages.map(({id}) => id);
 	}
 
 	public async sendReaction(

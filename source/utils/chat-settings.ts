@@ -4,6 +4,9 @@ export type ChatSettings = {
 	/** Esc goes from the text to the messages, as from inserting in vim */
 	readonly vimKeys: boolean;
 	readonly previews: 'off' | 'small' | 'large';
+	/** How many chats and messages load together */
+	readonly chatsAtOnce: number;
+	readonly messagesAtOnce: number;
 	readonly reels: boolean;
 	readonly viewOnce: boolean;
 	readonly sound: boolean;
@@ -17,6 +20,9 @@ export type ChatSettings = {
 export const getChatSettings = (): ChatSettings => ({
 	vimKeys: getAppSetting('chat.vimKeys'),
 	previews: getAppSetting('chat.previews'),
+	// Written by hand it can be a number with a comma
+	chatsAtOnce: Math.round(getAppSetting('chat.chatsAtOnce')),
+	messagesAtOnce: Math.round(getAppSetting('chat.messagesAtOnce')),
 	reels: getAppSetting('chat.reels'),
 	viewOnce: getAppSetting('chat.viewOnce'),
 	sound: getAppSetting('chat.sound'),

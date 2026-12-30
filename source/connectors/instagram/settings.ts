@@ -1,9 +1,17 @@
+import type {ServiceInfo} from '../../chat/connector.js';
 import {ConfigManager} from '../../config.js';
 import {
 	getSettingValue,
 	onOff,
 	type AppSetting,
 } from '../../utils/app-settings.js';
+
+export const instagram: ServiceInfo = {
+	id: 'instagram',
+	name: 'Instagram',
+	shortName: 'IG',
+	colors: ['#feda75', '#fa7e1e', '#d62976', '#962fbf', '#4f5bd5'],
+};
 
 const gifs: AppSetting = {
 	key: 'instagram.gifs',

@@ -74,3 +74,15 @@ export function splitCharacters(
 ): Array<{segment: string; index: number}> {
 	return [...segmenter.segment(text)];
 }
+
+/** `820 KB`, `3.4 MB`: how big a file is, as the Finder says it */
+export function formatSize(bytes: number): string {
+	const units = ['bytes', 'KB', 'MB', 'GB'];
+	const power = Math.min(
+		units.length - 1,
+		Math.floor(Math.log10(Math.max(1, bytes)) / 3),
+	);
+	const value = bytes / 1000 ** power;
+	const digits = power > 1 && value < 100 ? 1 : 0;
+	return `${value.toFixed(digits)} ${units[power]!}`;
+}

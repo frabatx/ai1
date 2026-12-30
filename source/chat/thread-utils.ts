@@ -14,7 +14,12 @@ export function getMessagePreviewText(message: Message): string {
 		}
 
 		case 'media': {
-			return message.media.kind === 'video' ? 'Video' : 'Photo';
+			const name = message.media.kind === 'video' ? 'Video' : 'Photo';
+			return message.caption ? `${name}: ${message.caption}` : name;
+		}
+
+		case 'file': {
+			return message.name;
 		}
 
 		case 'share': {
@@ -42,6 +47,20 @@ export function getMessagePreviewText(message: Message): string {
 	}
 }
 
+/** The chats the user keeps above the others stay there, as they are. */
+const keepPinnedFirst = (threads: Thread[]): Thread[] => [
+	...threads.filter(({isPinned}) => isPinned),
+	...threads.filter(({isPinned}) => !isPinned),
+];
+
+/** When the oldest one was active; those above the others can be older */
+const getOldestTime = (threads: Thread[]): number =>
+	Math.min(
+		...threads
+			.filter(({isPinned}) => !isPinned)
+			.map(({lastActivity}) => lastActivity.getTime()),
+	);
+
 /** Moves the chat of a message to the top, if it is in the list. */
 export function updateThreadByMessage(
 	threads: Thread[],
@@ -49,10 +68,32 @@ export function updateThreadByMessage(
 ): Thread[] {
 	const thread = threads.find(({id}) => id === message.threadId);
 	if (!thread) return threads;
-	return [
-		{...thread, lastActivity: message.timestamp, lastMessage: message},
-		...threads.filter(other => other !== thread),
-	];
+	const updated = {
+		...thread,
+		lastActivity: message.timestamp,
+		lastMessage: message,
+	};
+	return thread.isPinned
+		? threads.map(other => (other === thread ? updated : other))
+		: keepPinnedFirst([updated, ...threads.filter(other => other !== thread)]);
+}
+
+/** Puts a chat as it is now in the place of what it was, or where it goes. */
+export function replaceThread(threads: Thread[], thread: Thread): Thread[] {
+	const known = threads.find(({id}) => id === thread.id);
+	if (!known) return threads;
+	if (Boolean(known.isPinned) === Boolean(thread.isPinned)) {
+		return threads.map(other => (other === known ? thread : other));
+	}
+
+	const others = threads.filter(other => other !== known);
+	if (thread.isPinned) return [thread, ...others];
+	const isAfter = (other: Thread) =>
+		!other.isPinned && other.lastActivity <= thread.lastActivity;
+	const index = others.findIndex(other => isAfter(other));
+	return index === -1
+		? [...others, thread]
+		: [...others.slice(0, index), thread, ...others.slice(index)];
 }
 
 /** Every chat once, keeping the first of two with the same id. */
@@ -89,9 +130,7 @@ export function keepChanges(
 	current: Thread[],
 	hasChanged: (threadId: string) => boolean,
 ): Thread[] {
-	const oldest = Math.min(
-		...page.map(({lastActivity}) => lastActivity.getTime()),
-	);
+	const oldest = getOldestTime(page);
 	const newer: Thread[] = [];
 	for (const thread of current) {
 		if (!hasChanged(thread.id)) continue;
@@ -106,7 +145,7 @@ export function keepChanges(
 		}
 	}
 
-	return appendThreads(newer, page);
+	return keepPinnedFirst(appendThreads(newer, page));
 }
 
 /**
@@ -120,9 +159,7 @@ export function refreshThreadList(
 ): Thread[] {
 	if (!hasMore) return firstPage;
 
-	const oldest = Math.min(
-		...firstPage.map(({lastActivity}) => lastActivity.getTime()),
-	);
+	const oldest = getOldestTime(firstPage);
 	return appendThreads(
 		firstPage,
 		current.filter(({lastActivity}) => lastActivity.getTime() <= oldest),

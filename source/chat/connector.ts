@@ -1,12 +1,14 @@
 import type {MediaDownload} from '../media/media-download.js';
-import type {Photo, PhotoView} from '../media/photo.js';
+import type {MediaToSend, MediaView} from '../media/to-send.js';
 import type {AppSetting} from '../utils/app-settings.js';
 import type {
+	Media,
 	MediaFile,
 	Message,
 	MessagePage,
 	Post,
 	ReactionEvent,
+	RemovalEvent,
 	SeenEvent,
 	Thread,
 	ThreadPage,
@@ -17,6 +19,18 @@ export type ConnectionStatus =
 	| 'connecting'
 	| 'connected'
 	| 'error';
+
+/** What tells a service from the others */
+export type ServiceInfo = {
+	/** For commands, settings and files, such as `instagram` */
+	readonly id: string;
+	/** To use in a sentence */
+	readonly name: string;
+	/** Two letters, for the rows of a list */
+	readonly shortName: string;
+	/** Its colours, that fade into each other around what people share */
+	readonly colors: readonly [string, ...string[]];
+};
 
 /** A part of the list of chats */
 export type Folder = {
@@ -37,6 +51,12 @@ export type ConnectorEvents = {
 	reaction: [event: ReactionEvent];
 	/** Someone else has read a chat */
 	seen: [event: SeenEvent];
+	/** Something already told is no longer as it was, such as a text corrected */
+	change: [message: Message];
+	/** Messages that whoever wrote them took back */
+	removal: [event: RemovalEvent];
+	/** A chat is no longer as it was: read, muted or renamed on another device */
+	thread: [thread: Thread];
 	/** A chat has something that did not come whole: it has to be asked for */
 	incomplete: [threadId: string];
 };
@@ -63,6 +83,14 @@ export type ServiceReport = {
 	readonly isWarning?: boolean;
 };
 
+export type PageOptions = {
+	/**
+	 * How many to get. If there are as many, that many come and all together: if
+	 * the service gives fewer at a time, the connector asks more than once
+	 */
+	readonly limit: number;
+};
+
 /**
  * What the screen can ask of a messaging service. Each service has its own, and
  * whatever is particular to it stays behind this: the screen never looks inside
@@ -73,8 +101,7 @@ export type ServiceReport = {
 export type Connector = {
 	readonly on: Listen;
 	readonly off: Listen;
-	/** Name of the service, to use in a sentence */
-	readonly name: string;
+	readonly getService: (threadId: string) => ServiceInfo;
 	/** The first one is shown at the beginning */
 	readonly folders: readonly Folder[];
 	/** What can be changed only for this service */
@@ -97,7 +124,7 @@ export type Connector = {
 	// The chats
 	readonly getThreads: (
 		folder: string,
-		options?: {readonly isNextPage?: boolean},
+		options: PageOptions & {readonly isNextPage?: boolean},
 	) => Promise<ThreadPage>;
 	readonly searchThreads: (query: string) => Promise<Thread[]>;
 	readonly searchPeople: (query: string) => Promise<Thread[]>;
@@ -113,9 +140,10 @@ export type Connector = {
 	readonly markAsUnread: (threadId: string) => Promise<void>;
 
 	// What is in a chat
+	/** The latest ones, or those before a `cursor` */
 	readonly getMessages: (
 		threadId: string,
-		cursor?: string,
+		options: PageOptions & {readonly cursor?: string},
 	) => Promise<MessagePage>;
 	/** A recent message as it is now, if it is still there */
 	readonly getMessage: (
@@ -133,18 +161,34 @@ export type Connector = {
 	/** Where a browser can find it, if there is such a place */
 	readonly getWebAddress: (file: MediaFile) => string | undefined;
 
-	// What is sent; the answer is the id of the message
+	// What is sent
+	/** @returns the id of the message */
 	readonly sendText: (
 		threadId: string,
 		text: string,
 		replyTo?: Message,
 	) => Promise<string>;
-	readonly sendPhoto: (
+	/**
+	 * How many photos and videos can go together: the screen splits the others in
+	 * more messages. More than 1 only if they all arrive or none does
+	 */
+	readonly maxMediaTogether: number;
+	/** For how long what is sent there can be seen; the first is the usual one */
+	readonly getMediaViews: (
 		threadId: string,
-		photo: Photo,
-		view: PhotoView,
-	) => Promise<string>;
-	readonly sendVideo: (threadId: string, video: Uint8Array) => Promise<string>;
+		kind: Media['kind'],
+	) => readonly MediaView[];
+	/**
+	 * Sends photos and videos, no more than `maxMediaTogether`. If it is tried
+	 * again they have the same `sendingId`.
+	 *
+	 * @returns the id of each message, in the same order
+	 */
+	readonly sendMedia: (
+		threadId: string,
+		media: readonly MediaToSend[],
+		view: MediaView,
+	) => Promise<string[]>;
 	readonly sendReaction: (
 		threadId: string,
 		messageId: string,

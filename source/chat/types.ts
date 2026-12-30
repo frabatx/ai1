@@ -54,6 +54,8 @@ type BaseMessage = {
 	readonly threadId: string;
 	readonly reactions?: readonly Reaction[];
 	readonly repliedTo?: RepliedToMessage;
+	/** Whether who wrote it corrected it later */
+	readonly isEdited?: boolean;
 	/** Set on what was written here, until the service sends it back */
 	readonly delivery?: 'sending' | 'sent';
 };
@@ -66,6 +68,18 @@ export type TextMessage = BaseMessage & {
 export type MediaMessage = BaseMessage & {
 	readonly itemType: 'media';
 	readonly media: Media;
+	/** What was written with it */
+	readonly caption?: string;
+};
+
+/** Any other file: it can only be saved */
+export type FileMessage = BaseMessage & {
+	readonly itemType: 'file';
+	readonly file: MediaFile;
+	readonly name: string;
+	/** In bytes */
+	readonly size?: number;
+	readonly caption?: string;
 };
 
 export type LinkMessage = BaseMessage & {
@@ -113,6 +127,7 @@ export type VoiceMessage = BaseMessage & {
 export type Message =
 	| TextMessage
 	| MediaMessage
+	| FileMessage
 	| LinkMessage
 	| PlaceholderMessage
 	| ShareMessage
@@ -146,6 +161,10 @@ export type Thread = {
 	/** Put among those to read by hand, on any device */
 	readonly isMarkedUnread?: boolean;
 	readonly muted: boolean;
+	/** Kept above the others by the user */
+	readonly isPinned?: boolean;
+	/** Whether the user can only read, as in a channel */
+	readonly isReadOnly?: boolean;
 	/** Message request that has not been accepted yet */
 	readonly isRequest?: boolean;
 	/** Also when only one other person is left */
@@ -184,4 +203,9 @@ export type ReactionEvent = Reaction & {
 export type SeenEvent = {
 	readonly threadId: string;
 	readonly messageId: string;
+};
+
+export type RemovalEvent = {
+	readonly threadId: string;
+	readonly messageIds: readonly string[];
 };

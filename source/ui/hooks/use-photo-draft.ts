@@ -1,26 +1,23 @@
 import {useEffect, useRef, useState} from 'react';
+import type {Connector} from '../../chat/connector.js';
 import type {Message, Thread} from '../../chat/types.js';
 import type {ClipboardContent} from '../../media/clipboard.js';
-import {acceptFirstMessage} from '../../chat/chat-commands.js';
+import {getRefusal} from '../../chat/chat-commands.js';
 import {getErrorText, notLoadedMessage} from '../../utils/error-text.js';
 import {describeSendProblem, isUncertain} from '../../chat/send-problem.js';
-import {
-	PHOTO_VIEWS,
-	preparePhoto,
-	type Photo,
-	type PhotoView,
-} from '../../media/photo.js';
+import {preparePhoto, type Photo} from '../../media/photo.js';
+import {mediaViewLabels, type MediaView} from '../../media/to-send.js';
 
 export type PhotoDraft = {
 	readonly photo: Photo;
-	readonly view: PhotoView;
+	readonly view: MediaView;
 	readonly isSending: boolean;
 	/** Whether it was sent already without a clear answer */
 	readonly isUncertain?: boolean;
 };
 
 type PhotoDraftOptions = {
-	readonly serviceName: string;
+	readonly connector: Pick<Connector, 'getMediaViews' | 'getService'>;
 	readonly thread: Thread | undefined;
 	readonly messages: Message[];
 	/** Whether the chat is loaded, and something can be sent */
@@ -30,7 +27,7 @@ type PhotoDraftOptions = {
 	readonly send: (
 		threadId: string,
 		photo: Photo,
-		view: PhotoView,
+		view: MediaView,
 	) => Promise<string | undefined>;
 	readonly onMessage: (text: string) => void;
 	readonly onError: (text: string) => void;
@@ -59,14 +56,14 @@ export type PhotoDraftActions = {
 };
 
 /** Whether a photo is shown in another way than the one chosen. */
-export const isSentOtherwise = (message: Message, view: PhotoView): boolean =>
+export const isSentOtherwise = (message: Message, view: MediaView): boolean =>
 	view !== 'keep' &&
 	(message.itemType === 'media' ||
 		(message.itemType === 'view_once' && message.viewMode !== view));
 
 /** A photo from the clipboard, waiting in a chat to be sent. */
 export function usePhotoDraft({
-	serviceName,
+	connector,
 	thread,
 	messages,
 	isReady,
@@ -82,10 +79,10 @@ export function usePhotoDraft({
 	const draftsRef = useRef(drafts);
 	// Who asked for a photo to disappear wants the same for the next one, until
 	// it is sent or taken away
-	const viewsRef = useRef(new Map<string, PhotoView>());
+	const viewsRef = useRef(new Map<string, MediaView>());
 	// The paste under way: when it is no longer the same, its photo is not wanted
 	const pasteRef = useRef<symbol | undefined>(undefined);
-	const [sentViews, setSentViews] = useState<ReadonlyMap<string, PhotoView>>(
+	const [sentViews, setSentViews] = useState<ReadonlyMap<string, MediaView>>(
 		new Map(),
 	);
 
@@ -125,18 +122,21 @@ export function usePhotoDraft({
 		});
 		if (wrong.length === 0) return;
 
+		const {name} = connector.getService(wrong[0]!.threadId);
 		onError(
-			`Careful: ${serviceName} did not make that photo disappear. To take it back: Tab, choose it, : and unsend`,
+			`Careful: ${name} did not make that photo disappear. To take it back: Tab, choose it, : and unsend`,
 		);
 		setSentViews(previous => {
 			const others = new Map(previous);
 			for (const {id} of wrong) others.delete(id);
 			return others;
 		});
-	}, [messages, sentViews, onError, serviceName]);
+	}, [messages, sentViews, onError, connector]);
 
-	const getProblem = ({id, isRequest, personId}: Thread) => {
-		if (isRequest) return acceptFirstMessage;
+	const getProblem = (target: Thread) => {
+		const {id, personId} = target;
+		const refusal = getRefusal(target);
+		if (refusal) return refusal;
 		// The id of a new chat changes once it is loaded
 		if (personId !== undefined) return notLoadedMessage;
 		return draftsRef.current.get(id)?.isSending
@@ -195,8 +195,8 @@ export function usePhotoDraft({
 		changeView() {
 			const draft = getDraft();
 			if (!thread || !draft || draft.isSending) return;
-			const index = PHOTO_VIEWS.findIndex(({view}) => view === draft.view);
-			const {view} = PHOTO_VIEWS[(index + 1) % PHOTO_VIEWS.length]!;
+			const views = connector.getMediaViews(thread.id, 'photo');
+			const view = views[(views.indexOf(draft.view) + 1) % views.length]!;
 			viewsRef.current.set(thread.id, view);
 			change(thread.id, {...draft, view});
 		},
@@ -225,8 +225,7 @@ export function usePhotoDraft({
 				if (id) setSentViews(previous => new Map(previous).set(id, view));
 				viewsRef.current.delete(thread.id);
 				change(thread.id, undefined);
-				const {label} = PHOTO_VIEWS.find(option => option.view === view)!;
-				onMessage(`Photo sent: ${label.toLowerCase()}`);
+				onMessage(`Photo sent: ${mediaViewLabels[view].toLowerCase()}`);
 				return true;
 			} catch (error) {
 				change(thread.id, {

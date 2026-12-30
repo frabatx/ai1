@@ -36,6 +36,13 @@ export function receiveMessage(state: ChatState, message: Message): ChatState {
 	};
 }
 
+/** Puts a message that was changed in the place of what it was. */
+export const replaceMessage = (
+	messages: Message[],
+	changed: Message,
+): Message[] =>
+	messages.map(message => (message.id === changed.id ? changed : message));
+
 export function addReaction(
 	messages: Message[],
 	{messageId, senderId, emoji}: Omit<ReactionEvent, 'threadId'>,

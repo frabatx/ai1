@@ -1,0 +1,16 @@
+import type {Connector, ServiceInfo} from '../chat/connector.js';
+import type {AppSetting} from '../utils/app-settings.js';
+import {instagramService} from './instagram/service.js';
+
+/** What the commands of the shell need of a messaging service */
+export type Service = {
+	readonly info: ServiceInfo;
+	readonly settings: readonly AppSetting[];
+	/** Whether someone has logged in on this computer: nothing is asked for */
+	readonly isLoggedIn: () => boolean | Promise<boolean>;
+	/** Opens the chats of who has logged in, or throws why it cannot */
+	readonly open: () => Promise<Connector>;
+};
+
+/** Every service, in the order they are shown */
+export const services: readonly Service[] = [instagramService];

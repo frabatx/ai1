@@ -118,6 +118,7 @@ Ink knows nothing about the mouse. `MouseProvider` asks the terminal for its eve
 | Component or hook                         | What it does                                                                         |
 | ----------------------------------------- | ------------------------------------------------------------------------------------ |
 | `ChatView`                                | Holds the state, talks to the connector and decides what is on screen                |
+| `QrCode`                                  | A code to log in with the phone                                                      |
 | `VoiceBar`, `VoiceNote`                   | The voice message being listened to, and each of them in a conversation              |
 | `ChatHeader`, `KeyHelp`                   | First and last row                                                                   |
 | `ThreadList`                              | Draws only the visible rows; `onPositionChange` lets `ChatView` restore the position |

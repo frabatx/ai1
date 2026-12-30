@@ -23,6 +23,8 @@ const {startDownload} = await import('../source/media/media-download.js');
 const {createContextualLogger, getLogger} =
 	await import('../source/utils/logger.js');
 
+const page = {limit: 30};
+
 /** Where private things must not go: to other servers, chats and files */
 const listen = async (t: ExecutionContext, answer: http.RequestListener) => {
 	const server = http.createServer(answer);
@@ -170,11 +172,13 @@ test('nothing goes to who has only asked to write', async t => {
 	const {id, isRequest} = await client.openPerson('42');
 	t.is(id, '9');
 	t.true(isRequest);
-	const photo = {data: new Uint8Array(), width: 1, height: 1, sendingId: '1'};
+	const size = {data: new Uint8Array(), width: 1, height: 1, sendingId: '1'};
+	const photo = {kind: 'photo', ...size} as const;
+	const video = {kind: 'video', durationMs: 1, ...size} as const;
 	for (const send of [
 		async () => client.sendText(id, 'hi'),
-		async () => client.sendPhoto(id, photo, 'keep'),
-		async () => client.sendVideo(id, photo.data),
+		async () => client.sendMedia(id, [photo], 'keep'),
+		async () => client.sendMedia(id, [video], 'keep'),
 		async () => client.sendReaction(id, '1', '❤️'),
 		async () => client.markAsSeen(id, '1', false),
 		async () => client.markAsOpened(id, '1', false),
@@ -197,7 +201,7 @@ test('a request is one whichever list it comes from', async t => {
 		},
 	});
 	const isRequest = async () => {
-		const {threads} = await client.getThreads('primary');
+		const {threads} = await client.getThreads('primary', page);
 		return threads[0]!.isRequest;
 	};
 
@@ -213,6 +217,62 @@ test('a request is one whichever list it comes from', async t => {
 	isPending = false;
 	t.false(await isRequest());
 	await t.notThrowsAsync(client.markAsUnread('9'));
+});
+
+test('chats and messages come all together, however few Instagram gives', async t => {
+	const {client, ig} = makeClient();
+	const asked: unknown[] = [];
+	// Two at a time, up to the fifth
+	ig['request']!['send'] = async ({qs, url}: Record<string, any>) => {
+		asked.push(qs.limit);
+		const start = Number(qs.cursor ?? 0);
+		const numbers = [start, start + 1].filter(number => number < 5);
+		const position = {
+			has_older: start + 2 < 5,
+			oldest_cursor: String(start + 2),
+		};
+		if ((url as string).includes('/threads/')) {
+			const items = numbers.map(number => ({
+				item_id: String(number),
+				user_id: 1002,
+				timestamp: String(10_000_000 - number * 1000),
+				item_type: 'text',
+				text: 'hello',
+			}));
+			return {body: {thread: {...position, items}}};
+		}
+
+		const threads = numbers.map(number => ({thread_id: String(number)}));
+		return {body: {inbox: {...position, threads}}};
+	};
+
+	const first = await client.getMessages('7', {limit: 4});
+	t.deepEqual(
+		first.messages.map(({id}) => id),
+		['3', '2', '1', '0'],
+	);
+	t.deepEqual(asked.splice(0), [4, 2]);
+	const {messages, cursor} = await client.getMessages('7', {
+		limit: 4,
+		cursor: first.cursor,
+	});
+	t.is(messages.length, 1);
+	t.is(cursor, undefined);
+	asked.length = 0;
+
+	const {threads, hasMore} = await client.getThreads('primary', {limit: 3});
+	t.is(threads.length, 4);
+	t.true(hasMore);
+	t.deepEqual(asked, [3, 1]);
+	const next = await client.getThreads('primary', {
+		limit: 3,
+		isNextPage: true,
+	});
+	t.deepEqual(
+		next.threads.map(({id}) => id),
+		['4'],
+	);
+	t.false(next.hasMore);
 });
 
 test('what Instagram says of a text that was sent', async t => {
@@ -246,9 +306,6 @@ test('what Instagram says of a text that was sent', async t => {
 
 	const offline = Object.assign(new Error('x'), {code: 'ENOTFOUND'});
 	await t.throwsAsync(send(offline), {is: offline});
-	await t.throwsAsync(client.sendVideo('7', new Uint8Array(9)), {
-		message: /only MP4/,
-	});
 });
 
 test('a request that was accepted stays so, whatever an older answer says', async t => {
@@ -264,7 +321,7 @@ test('a request that was accepted stays so, whatever an older answer says', asyn
 		return {body: {inbox: {threads, has_older: false}}};
 	};
 
-	const loading = client.getThreads('requests');
+	const loading = client.getThreads('requests', page);
 	await client.acceptRequest('9');
 	answer();
 	const {threads: loaded} = await loading;
@@ -290,7 +347,7 @@ test('an answer that comes late does not make a request less of one', async t =>
 
 	// In the same instant, for the clock
 	const early = client.searchThreads('Someone');
-	const late = client.getThreads('general');
+	const late = client.getThreads('general', page);
 	await wait(5);
 	answers[1]!(getAnswer(true));
 	await late;
@@ -299,7 +356,7 @@ test('an answer that comes late does not make a request less of one', async t =>
 	t.true(found!.isRequest);
 
 	// Something else than yes or no says nothing
-	const strange = client.getThreads('general');
+	const strange = client.getThreads('general', page);
 	await wait(5);
 	answers[2]!(getAnswer(null));
 	await strange;
@@ -330,8 +387,12 @@ test('a photo that may have arrived is sent again with the same number', async t
 		color: 0xff_00_00_ff,
 	}).getBuffer('image/png');
 	// Prepared again each time, as when it is pasted once more
-	const send = async () =>
-		client.sendPhoto('7', await preparePhoto(picture), 'keep');
+	const send = async () => {
+		const photo = await preparePhoto(picture);
+		const [id] = await client.sendMedia('7', [photo], 'keep');
+		return id;
+	};
+
 	await t.throwsAsync(send, {message: /may have been sent/});
 	await t.throwsAsync(send, {message: /may have been sent/});
 	isLost = false;
@@ -428,9 +489,9 @@ test.serial('nothing private ends in the files of the logs', async t => {
 
 	await Promise.allSettled([
 		client.sendText('zelda', 'zelda'),
-		client.getThreads('primary'),
+		client.getThreads('primary', page),
 		client.searchPeople('zelda'),
-		client.getMessages('zelda'),
+		client.getMessages('zelda', page),
 		client.markAsUnread('zelda'),
 	]);
 

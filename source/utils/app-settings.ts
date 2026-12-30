@@ -23,6 +23,12 @@ export const onOff = [
 	{value: false, label: 'off'},
 ];
 
+/** How many to ask for at a time: more is a longer wait, and fewer requests */
+const pageSizes = [20, 30, 50, 100].map(value => ({
+	value,
+	label: String(value),
+}));
+
 /** What can be changed from inside the app, whichever the service */
 export const appSettings: readonly AppSetting[] = [
 	{
@@ -36,6 +42,22 @@ export const appSettings: readonly AppSetting[] = [
 			{value: 'small', label: 'small'},
 			{value: 'large', label: 'large'},
 		],
+	},
+	{
+		key: 'chat.chatsAtOnce',
+		label: 'Chats at a time',
+		help: 'How many chats load together, at the beginning and each time you get to the last one.',
+		defaultValue: 30,
+		options: pageSizes,
+		range: [10, 200],
+	},
+	{
+		key: 'chat.messagesAtOnce',
+		label: 'Messages at a time',
+		help: 'How many messages load together, when you open a chat and each time you go back to the oldest one.',
+		defaultValue: 30,
+		options: pageSizes,
+		range: [10, 200],
 	},
 	{
 		key: 'chat.reels',

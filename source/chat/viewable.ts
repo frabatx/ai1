@@ -51,6 +51,10 @@ export function isHiddenReel(
 export const canStillOpen = (message: Message): message is ViewOnceMessage =>
 	message.itemType === 'view_once' && !message.isOutgoing && !message.isOver;
 
+/** Whether `:download` can save what a message has */
+export const canDownload = ({itemType}: Message): boolean =>
+	itemType === 'media' || itemType === 'file';
+
 /** Whether `:view` can open a message */
 export function isViewable(
 	message: Message,
@@ -122,7 +126,7 @@ const shareTitles = {post: 'Post', reel: 'Reel', story: 'Story'};
 /** What opening a message asks of its service */
 export type ViewerConnector = Pick<
 	Connector,
-	'name' | 'getPost' | 'getMessage' | 'markAsOpened' | 'download'
+	'getService' | 'getPost' | 'getMessage' | 'markAsOpened' | 'download'
 >;
 
 /** Turns a message into something the viewer can show. */
