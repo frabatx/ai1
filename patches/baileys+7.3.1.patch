@@ -1,0 +1,14 @@
+diff --git a/node_modules/baileys/lib/Socket/socket.js b/node_modules/baileys/lib/Socket/socket.js
+index f1155e9..dd5e807 100644
+--- a/node_modules/baileys/lib/Socket/socket.js
++++ b/node_modules/baileys/lib/Socket/socket.js
+@@ -1438,7 +1438,8 @@ export const makeSocket = (config) => {
+             logger.debug({ name }, 'updated pushName');
+             sendNode({
+                 tag: 'presence',
+-                attrs: { name }
++                // without a type the server takes it as "available"
++                attrs: { name, type: 'unavailable' }
+             }).catch(err => {
+                 logger.warn({ trace: err.stack }, 'error in sending presence update on name change');
+             });
