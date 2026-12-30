@@ -1,7 +1,21 @@
 import {formatDuration} from '../utils/dates.js';
-import type {Thread, Message} from './types.js';
+import type {Media, Message, ShareMessage, Thread} from './types.js';
 
 const shareLabels = {post: 'Post', reel: 'Reel', story: 'Story'};
+
+/** With what was written next to it, if anything was */
+const withText = (name: string, text: string | undefined) =>
+	text ? `${name}: ${text}` : name;
+
+export const getMediaName = ({kind}: Media): string =>
+	kind === 'video' ? 'Video' : 'Photo';
+
+/** `Reel by @bob` */
+export const getShareName = ({
+	shareKind,
+	post,
+}: Pick<ShareMessage, 'shareKind' | 'post'>): string =>
+	`${shareLabels[shareKind]} by @${post.author}`;
 
 /**
  * Returns a short, human-readable preview of a message's content,
@@ -14,8 +28,7 @@ export function getMessagePreviewText(message: Message): string {
 		}
 
 		case 'media': {
-			const name = message.media.kind === 'video' ? 'Video' : 'Photo';
-			return message.caption ? `${name}: ${message.caption}` : name;
+			return withText(getMediaName(message.media), message.caption);
 		}
 
 		case 'file': {
@@ -23,7 +36,7 @@ export function getMessagePreviewText(message: Message): string {
 		}
 
 		case 'share': {
-			return `${shareLabels[message.shareKind]} by @${message.post.author}`;
+			return withText(getShareName(message), message.text);
 		}
 
 		case 'view_once': {
@@ -172,6 +185,11 @@ export const getMicroseconds = ({microseconds, timestamp}: Message) =>
 const byTime = (a: Message, b: Message) =>
 	getMicroseconds(a) - getMicroseconds(b);
 
+/** What is still on its way has no place yet: it stays after the others. */
+const byPlace = (a: Message, b: Message) =>
+	Number(a.delivery === 'sending') - Number(b.delivery === 'sending') ||
+	byTime(a, b);
+
 /** What the others did without writing, such as a like. */
 export const isHidden = (message: Message): boolean =>
 	message.itemType === 'placeholder' && message.isHidden === true;
@@ -195,7 +213,7 @@ export function mergeMessages(
 		}
 	}
 
-	return [...merged.values()].sort(byTime);
+	return [...merged.values()].sort(byPlace);
 }
 
 /**

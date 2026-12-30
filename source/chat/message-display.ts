@@ -1,5 +1,9 @@
 import type {MediaFile, Message, Thread} from './types.js';
-import {getMessagePreviewText} from './thread-utils.js';
+import {
+	getMediaName,
+	getMessagePreviewText,
+	getShareName,
+} from './thread-utils.js';
 import {canStillOpen, pickFile} from './viewable.js';
 
 const THUMBNAIL_WIDTH = 480;
@@ -41,8 +45,34 @@ export function getThumbnail(message: Message): MediaFile | undefined {
 	return media && pickFile(media.photos, THUMBNAIL_WIDTH);
 }
 
-/** `Photo`, `Reel by @bob`, `View once photo, opening tells bob` */
-export const getMediaLabel = (message: Message): string =>
-	canStillOpen(message)
-		? `View once ${message.mediaKind}, opening tells ${message.username}`
-		: getMessagePreviewText(message);
+type MediaTexts = {
+	/** `Photo`, `Reel by @bob`, `View once photo, opening tells bob` */
+	readonly label: string;
+	/** What was published with a post */
+	readonly caption?: string;
+	/** What was written to who receives it */
+	readonly text?: string;
+};
+
+/** What to write next to a photo, a video or a post. */
+export function getMediaTexts(message: Message): MediaTexts {
+	switch (message.itemType) {
+		case 'media': {
+			const {media, caption} = message;
+			return {label: getMediaName(media), text: caption};
+		}
+
+		case 'share': {
+			const {post, text} = message;
+			return {label: getShareName(message), caption: post.caption, text};
+		}
+
+		default: {
+			return {
+				label: canStillOpen(message)
+					? `View once ${message.mediaKind}, opening tells ${message.username}`
+					: getMessagePreviewText(message),
+			};
+		}
+	}
+}

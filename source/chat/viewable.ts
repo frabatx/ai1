@@ -7,6 +7,7 @@ import type {
 	Post,
 	ViewOnceMessage,
 } from './types.js';
+import {getShareName} from './thread-utils.js';
 import {
 	alreadyOpenedMessage,
 	openViewOnce,
@@ -121,8 +122,6 @@ export function toViewerItem(
 	return file && {kind: video ? 'video' : 'photo', file, title};
 }
 
-const shareTitles = {post: 'Post', reel: 'Reel', story: 'Story'};
-
 /** What opening a message asks of its service */
 export type ViewerConnector = Pick<
 	Connector,
@@ -155,7 +154,7 @@ export async function resolveViewable(
 			// Photos and albums have their own view, with the caption
 			if (message.shareKind === 'post' && !isVideo) return {post};
 
-			const title = `${shareTitles[message.shareKind]} by @${post.author}`;
+			const title = getShareName({...message, post});
 			const item = first && toViewerItem(first, title);
 			return item ? {item} : unavailable;
 		}

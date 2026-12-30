@@ -82,7 +82,8 @@ export type RawRichItem = {
 		message?: string;
 		media?: RawMedia;
 	};
-	reel_share?: {text?: string; type?: string};
+	/** An answer to a story, or a mention in one */
+	reel_share?: {text?: string; type?: string; media?: RawMedia};
 	xma_clip?: RawXmaShare[];
 	xma_media_share?: RawXmaShare[];
 	xma_story_share?: RawXmaShare[];
@@ -100,7 +101,7 @@ type ContentOf<T, K extends keyof T> = Pick<
 
 export type RichContent =
 	| ContentOf<MediaMessage, 'media'>
-	| ContentOf<ShareMessage, 'post' | 'shareKind' | 'fetchId'>
+	| ContentOf<ShareMessage, 'post' | 'shareKind' | 'fetchId' | 'text'>
 	| ContentOf<
 			ViewOnceMessage,
 			'viewMode' | 'mediaKind' | 'media' | 'openCount' | 'isOver'
@@ -248,9 +249,34 @@ type ShareKind = ShareMessage['shareKind'];
 function parseShare(
 	media: RawMedia | undefined,
 	shareKind: ShareKind,
+	text?: string,
 ): RichContent | undefined {
 	const post = toPost(media);
-	return post && {itemType: 'share', post, shareKind};
+	return post && {itemType: 'share', post, shareKind, text};
+}
+
+const storyTexts: Readonly<Record<string, string>> = {
+	mention: '[Mentioned in a story]',
+	reaction: '[Reacted to a story]',
+};
+
+/** A story and what was written about it; only the words once it is over. */
+function parseStoryAnswer({
+	media,
+	type = '',
+	text = '',
+}: NonNullable<RawRichItem['reel_share']>): RichContent {
+	const about = storyTexts[type];
+	const story = toMediaWithFiles(media);
+	const words = [about ?? (story ? '' : '[Replied to a story]'), text]
+		.filter(Boolean)
+		.join(' ');
+	return (
+		(story && parseShare(media, 'story', words)) ?? {
+			itemType: 'placeholder',
+			text: words,
+		}
+	);
 }
 
 function parseXmaLink(
@@ -442,23 +468,17 @@ export function parseRichContent(
 		}
 
 		case 'story_share': {
+			const {media, message} = item.story_share ?? {};
 			return (
-				parseShare(item.story_share?.media, 'story') ?? {
+				parseShare(media, 'story', message) ?? {
 					itemType: 'placeholder',
-					text: `[Story no longer available] ${item.story_share?.message ?? ''}`.trim(),
+					text: `[Story no longer available] ${message ?? ''}`.trim(),
 				}
 			);
 		}
 
 		case 'reel_share': {
-			const action =
-				item.reel_share?.type === 'reaction' ? 'Reacted' : 'Replied';
-			return item.reel_share?.type === 'mention'
-				? {itemType: 'placeholder', text: '[Mentioned in a story]'}
-				: {
-						itemType: 'placeholder',
-						text: `[${action} to a story] ${item.reel_share?.text ?? ''}`.trim(),
-					};
+			return parseStoryAnswer(item.reel_share ?? {});
 		}
 
 		case 'xma_clip': {

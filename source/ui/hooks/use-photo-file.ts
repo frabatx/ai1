@@ -2,6 +2,7 @@ import {Buffer} from 'node:buffer';
 import {useEffect, useState} from 'react';
 import type {Connector} from '../../chat/connector.js';
 import type {MediaFile} from '../../chat/types.js';
+import {isOwnRef} from '../../chat/chat-updates.js';
 import {readAll} from '../../media/media-download.js';
 import {getErrorText} from '../../utils/error-text.js';
 import {remember} from '../../utils/remember.js';
@@ -26,7 +27,12 @@ function getPhotos(connector: Connector): Map<string, PhotoData> {
 }
 
 /** Keeps a photo, forgetting the oldest ones when they take too much memory. */
-function keep(photos: Map<string, PhotoData>, ref: string, data: PhotoData) {
+export function keepPhoto(
+	connector: Connector,
+	ref: string,
+	data: PhotoData,
+): void {
+	const photos = getPhotos(connector);
 	remember(photos, ref, data, MAX_PHOTOS);
 	let size = 0;
 	for (const {length} of photos.values()) size += length;
@@ -51,14 +57,15 @@ export function usePhotoFile(file: MediaFile | undefined): PhotoFile {
 	const [loaded, setLoaded] = useState<PhotoFile & {ref?: string}>({});
 
 	useEffect(() => {
-		if (ref === undefined || photos.has(ref)) return;
+		// What was sent from here is nowhere else
+		if (ref === undefined || photos.has(ref) || isOwnRef(ref)) return;
 
 		let isCurrent = true;
 		const download = connector.download({ref});
 		const load = async () => {
 			try {
 				const data = Buffer.from(await readAll(download));
-				keep(photos, ref, data);
+				keepPhoto(connector, ref, data);
 				if (isCurrent) setLoaded({ref, data});
 			} catch (error) {
 				if (isCurrent) setLoaded({ref, problem: getErrorText(error)});

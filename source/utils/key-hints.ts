@@ -11,7 +11,10 @@ type KeyHintsState = {
 	readonly isSelectedUnread: boolean;
 	readonly isRequest: boolean;
 	readonly isReplying: boolean;
-	readonly hasPhoto: boolean;
+	/** What will leave with the text, such as `3 photos` */
+	readonly attached?: string;
+	/** Whether it can disappear after a while */
+	readonly canChangeView: boolean;
 	readonly isReacting: boolean;
 	readonly isOpeningViewOnce: boolean;
 	readonly isSelecting: boolean;
@@ -98,13 +101,15 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 				};
 	}
 
-	if (state.hasPhoto) {
+	if (state.attached) {
 		return {
 			hints: [
-				['Enter', 'send photo'],
-				['Tab', 'how long it stays'],
+				['Enter', `send ${state.attached}`],
+				...(state.canChangeView ? [['Tab', 'how long it stays'] as const] : []),
+				['^V', 'add'],
+				['⌫', 'remove last'],
 			],
-			back: ['Esc', 'remove photo'],
+			back: ['Esc', 'remove'],
 		};
 	}
 

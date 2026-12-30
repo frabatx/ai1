@@ -1,5 +1,5 @@
 import React, {useState, useEffect, useRef, useCallback} from 'react';
-import {Box, Text, useInput, usePaste, type DOMElement, useApp} from 'ink';
+import {Box, Text, useInput, usePaste, type DOMElement} from 'ink';
 import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
 import {
@@ -11,6 +11,7 @@ import {useMouse} from '../context/mouse-context.js';
 import {measureAbsoluteLayout} from '../hooks/layout.js';
 import {useEscapeLock} from '../hooks/use-escape.js';
 import {usePasteEvents} from '../hooks/use-paste-events.js';
+import {isOnlyPaths} from '../../utils/path-utils.js';
 import {sanitizeText} from '../../utils/safe-content.js';
 import {AutocompleteView} from './autocomplete-view.js';
 import TextInput from './text-input.js';
@@ -102,13 +103,21 @@ type InputBoxProperties = {
 	readonly onTab?: () => void;
 	/** Takes what is in the clipboard, or returns it when it is text */
 	readonly onPaste?: () => Promise<string | undefined>;
+	/** Takes the files that the terminal writes when they are dropped on it */
+	readonly onDrop?: (text: string) => Promise<boolean>;
 	/** Something goes with the text, so it can be sent even without one */
 	readonly hasAttachment?: boolean;
+	/** Called with Ctrl+C when there is nothing to erase */
+	readonly onQuit?: () => void;
+	/** Takes away the last thing that goes with the text */
+	readonly onRemoveAttachment?: () => void;
 	readonly isDisabled?: boolean;
 	readonly placeholder?: string;
 };
 
 const PROMPT_WIDTH = 2;
+// Between two Backspace while the key is held down there is much less
+const NEW_PRESS_MS = 400;
 
 type AutocompleteState = {
 	readonly type: 'command' | 'filePath' | undefined;
@@ -136,11 +145,13 @@ export default function InputBox({
 	isAltEscape = false,
 	onTab,
 	onPaste,
+	onDrop,
 	hasAttachment = false,
+	onRemoveAttachment,
+	onQuit,
 	isDisabled = false,
 	placeholder = 'Message',
 }: InputBoxProperties) {
-	const {exit} = useApp();
 	const [message, setMessage] = useState(initialValue);
 	const [autocomplete, setAutocomplete] = useState<AutocompleteState>(
 		initialAutocompleteState,
@@ -302,6 +313,20 @@ export default function InputBox({
 		{isActive: onPaste !== undefined && !isDisabled},
 	);
 
+	const insertDropped = async (text: string) => {
+		const before = messageRef.current;
+		const isTaken = await onDrop?.(text);
+		if (!isTaken && isMountedRef.current) insertText(text, before);
+	};
+
+	// Who holds the key to delete a text does not want to lose the photos too
+	const erasedAtRef = useRef(0);
+	const handleBackspace = () => {
+		const isNewPress = Date.now() - erasedAtRef.current > NEW_PRESS_MS;
+		erasedAtRef.current = Date.now();
+		if (message === '' && isNewPress) onRemoveAttachment?.();
+	};
+
 	const {isLocked, lock} = useEscapeLock();
 
 	// This single useInput hook handles all key presses, creating a clear priority
@@ -322,7 +347,7 @@ export default function InputBox({
 				setAutocomplete(initialAutocompleteState);
 				setInputKey(previous => previous + 1);
 			} else {
-				exit();
+				onQuit?.();
 			}
 
 			return;
@@ -340,6 +365,8 @@ export default function InputBox({
 			else onEscape?.(key.return || key.tab ? '' : _input);
 			return;
 		}
+
+		if (key.backspace) handleBackspace();
 
 		// Sent now, it would leave without what is being pasted
 		if (key.return && isPastingRef.current) return;
@@ -401,7 +428,9 @@ export default function InputBox({
 	// Bracketed paste mode is enabled automatically — pasted text arrives as a
 	// single string instead of firing individual useInput keypress events.
 	usePaste(pastedText => {
-		if (!isDisabled && !isLocked()) insertText(pastedText);
+		if (isDisabled || isLocked()) return;
+		if (onDrop && isOnlyPaths(pastedText)) void insertDropped(pastedText);
+		else insertText(pastedText);
 	});
 
 	useMouse(

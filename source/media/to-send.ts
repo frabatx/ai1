@@ -1,8 +1,9 @@
-import {Buffer} from 'node:buffer';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import {fileTypeFromBuffer} from 'file-type';
+import {formatSize} from '../utils/text-utils.js';
 import {getVideoInfo} from './mp4-index.js';
-import {makeSendingId, preparePhoto, type Photo} from './photo.js';
+import {makeSendingId, preparePhotoApart, type Photo} from './photo.js';
 
 /** How long the other person can see a photo or a video */
 export type MediaView = 'keep' | 'once' | 'replayable';
@@ -27,6 +28,31 @@ export type Video = {
 
 export type MediaToSend = Photo | Video;
 
+/** `photo`, `3 photos`, `2 photos and 1 video` */
+export function describeMedia(
+	media: ReadonlyArray<Pick<MediaToSend, 'kind'>>,
+): string {
+	if (media.length === 1) return media[0]!.kind;
+	return (['photo', 'video'] as const)
+		.map(kind => {
+			const {length} = media.filter(item => item.kind === kind);
+			return length > 0 ? `${length} ${kind}${length > 1 ? 's' : ''}` : '';
+		})
+		.filter(Boolean)
+		.join(' and ');
+}
+
+/** Whoever asked for less must not be seen for longer */
+const viewsByLength: readonly MediaView[] = ['once', 'replayable', 'keep'];
+
+/** What suits media chosen at different times: the shortest of the two. */
+export const getShorterView = (a: MediaView, b: MediaView): MediaView =>
+	viewsByLength.find(view => view === a || view === b)!;
+
+export const notMediaMessage = 'Only photos and MP4 or MOV videos can be sent';
+
+/** It has to stay in memory until it is sent */
+const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const VIDEO_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/x-m4v']);
 
 /** What a file is, if it can be sent */
@@ -46,7 +72,7 @@ export async function prepareMedia(file: Uint8Array): Promise<MediaToSend> {
 	const {mime} = (await fileTypeFromBuffer(file)) ?? {};
 	switch (getMediaKind(mime)) {
 		case 'photo': {
-			return preparePhoto(file);
+			return preparePhotoApart(file);
 		}
 
 		case 'video': {
@@ -54,10 +80,18 @@ export async function prepareMedia(file: Uint8Array): Promise<MediaToSend> {
 		}
 
 		default: {
-			throw new Error('Only photos and MP4 or MOV videos can be sent');
+			throw new Error(notMediaMessage);
 		}
 	}
 }
 
-export const readMedia = async (filePath: string): Promise<MediaToSend> =>
-	prepareMedia(Buffer.from(await fs.readFile(filePath)));
+export async function readMedia(filePath: string): Promise<MediaToSend> {
+	const {size} = await fs.stat(filePath);
+	if (size > MAX_FILE_BYTES) {
+		throw new Error(
+			`${path.basename(filePath)} is too big: up to ${formatSize(MAX_FILE_BYTES)} can be sent`,
+		);
+	}
+
+	return prepareMedia(await fs.readFile(filePath));
+}
