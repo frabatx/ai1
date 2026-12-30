@@ -37,6 +37,10 @@ export const toMessageId = (threadId: string, number: number): string =>
 export const getNumber = (messageId: string): number =>
 	Number(messageId.slice(messageId.lastIndexOf('/') + 1));
 
+/** The chat that the id of a message says */
+export const toThreadId = (messageId: string): string =>
+	messageId.slice(0, messageId.indexOf('/'));
+
 const placeholder = (text: string): ContentOf<PlaceholderMessage> => ({
 	itemType: 'placeholder',
 	text,

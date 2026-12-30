@@ -23,6 +23,8 @@ import {
 	chats,
 } from './_telegram.js';
 
+const {Memory} = await import('../source/connectors/telegram/memory.js');
+
 const openChats = async (t: Parameters<typeof openWith>[0]) =>
 	openWith(
 		t,
@@ -97,6 +99,21 @@ test('the same number in two chats is two messages', async t => {
 		threadId: channel,
 		messageIds: [`${channel}/10`],
 	});
+});
+
+test('a busy chat does not make the others be forgotten', t => {
+	const memory = new Memory();
+	memory.addMessage(makeMessage(1, ALICE));
+	for (let number = 2; number < 5100; number++) {
+		memory.addMessage(makeMessage(number, GROUP));
+	}
+
+	t.deepEqual(
+		memory.findByNumbers([1]).map(({id}) => id),
+		[`${alice}/1`],
+	);
+	t.is(memory.getMessage(`${group}/2`), undefined);
+	t.is(memory.getLatest(group)?.id, `${group}/5099`);
 });
 
 test('what was corrected takes the place of what it was', async t => {

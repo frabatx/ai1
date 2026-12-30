@@ -3,6 +3,7 @@ import {downloadAsIterable} from '@mtcute/core/methods.js';
 import {startDownload, type MediaDownload} from '../../media/media-download.js';
 import {explain} from './errors.js';
 import type {FileToGet} from './media-parser.js';
+import {toThreadId} from './message-parser.js';
 import {askMessages, type Access} from './requests.js';
 
 /** The permission to get a file lasts some hours, and comes with its message */
@@ -15,8 +16,9 @@ async function askAgain(
 	ref: string,
 ): Promise<FileToGet | undefined> {
 	const messageId = ref.slice(0, ref.indexOf('#'));
-	const threadId = messageId.slice(0, messageId.indexOf('/'));
-	const messages = await askMessages(access, threadId, [messageId]);
+	const messages = await askMessages(access, toThreadId(messageId), [
+		messageId,
+	]);
 	return messages.length > 0 ? access.memory.getFile(ref) : undefined;
 }
 

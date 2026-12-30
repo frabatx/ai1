@@ -3,7 +3,12 @@ import type {Message} from '../../chat/types.js';
 import {remember} from '../../utils/remember.js';
 import {Chats} from './chats.js';
 import type {FileToGet} from './media-parser.js';
-import {getNumber, parseMessage} from './message-parser.js';
+import {
+	getNumber,
+	parseMessage,
+	toMessageId,
+	toThreadId,
+} from './message-parser.js';
 import {isChannelId, People} from './people.js';
 
 /** Each photo is in a few sizes */
@@ -24,11 +29,12 @@ export class Memory {
 	public readonly people = new People();
 	public readonly chats = new Chats({
 		people: this.people,
-		getMessage: id => this.messages.get(id),
+		getMessage: id => this.getMessage(id),
 		getLatest: (threadId, maxNumber) => this.getLatest(threadId, maxNumber),
 	});
 
-	private readonly messages = new Map<string, Message>();
+	/** By chat, so that a busy one does not make the others be forgotten */
+	private readonly messages = new Map<string, Map<string, Message>>();
 	private readonly files = new Map<string, FileToGet>();
 
 	/** @returns the messages, oldest first */
@@ -46,7 +52,7 @@ export class Memory {
 	public addMessage(raw: tl.TypeMessage): Message | undefined {
 		const message = parseMessage(raw, {
 			people: this.people,
-			getKnown: id => this.messages.get(id),
+			getKnown: id => this.getMessage(id),
 			keepFile: (ref, file) => {
 				remember(this.files, ref, file, MAX_FILES);
 			},
@@ -57,7 +63,10 @@ export class Memory {
 
 	/** Puts a message as it is now in the place of what it was. */
 	public replaceMessage(message: Message): void {
-		remember(this.messages, message.id, message);
+		const {id, threadId} = message;
+		const known = this.messages.get(threadId) ?? new Map<string, Message>();
+		remember(known, id, message);
+		this.messages.set(threadId, known);
 	}
 
 	/** @returns the ids of the chats, in the same order */
@@ -73,7 +82,7 @@ export class Memory {
 	}
 
 	public getMessage(id: string): Message | undefined {
-		return this.messages.get(id);
+		return this.messages.get(toThreadId(id))?.get(id);
 	}
 
 	/** The latest message of a chat, among those not after a number. */
@@ -82,8 +91,7 @@ export class Memory {
 		maxNumber = Infinity,
 	): Message | undefined {
 		let latest: Message | undefined;
-		for (const message of this.messages.values()) {
-			if (message.threadId !== threadId) continue;
+		for (const message of this.messages.get(threadId)?.values() ?? []) {
 			const number = getNumber(message.id);
 			if (number > maxNumber) continue;
 			if (!latest || number > getNumber(latest.id)) latest = message;
@@ -94,11 +102,8 @@ export class Memory {
 
 	/** The messages of a chat after a number, oldest first. */
 	public getAfter(threadId: string, number: number): Message[] {
-		return [...this.messages.values()]
-			.filter(
-				message =>
-					message.threadId === threadId && getNumber(message.id) > number,
-			)
+		return [...(this.messages.get(threadId)?.values() ?? [])]
+			.filter(({id}) => getNumber(id) > number)
 			.sort((a, b) => getNumber(a.id) - getNumber(b.id));
 	}
 
@@ -107,15 +112,17 @@ export class Memory {
 	 * all in the same count, and Telegram does not say which chat they are in.
 	 */
 	public findByNumbers(numbers: readonly number[]): Message[] {
-		const wanted = new Set(numbers);
-		return [...this.messages.values()].filter(
-			({id, threadId}) => wanted.has(getNumber(id)) && !isChannelId(threadId),
-		);
+		return [...this.messages.keys()]
+			.filter(threadId => !isChannelId(threadId))
+			.flatMap(threadId =>
+				numbers.map(number => this.getMessage(toMessageId(threadId, number))),
+			)
+			.filter(message => message !== undefined);
 	}
 
 	/** Takes out what was taken back. */
 	public forgetMessages(threadId: string, ids: readonly string[]): void {
-		for (const id of ids) this.messages.delete(id);
+		for (const id of ids) this.messages.get(threadId)?.delete(id);
 		const latest = this.getLatest(threadId);
 		this.chats.forgetLast(threadId, ids, latest);
 	}
