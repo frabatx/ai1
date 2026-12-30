@@ -1,3 +1,4 @@
+import type {WAMessageKey} from 'baileys';
 import type {Maybe} from './maybe.js';
 
 // How WhatsApp calls people and groups: `<user>@<server>`, with the number of
@@ -26,6 +27,12 @@ export const isPhoneJid = isOf(PHONE);
 /** Without it: WhatsApp calls people this way where the number is private */
 export const isHiddenJid = isOf(HIDDEN);
 export const isGroupJid = isOf(GROUP);
+
+/** A number can have belonged to two people. The hidden id settles it. */
+export function historyAddress(key: WAMessageKey): Maybe<string> {
+	const other = normalizeJid(key.remoteJidAlt);
+	return isHiddenJid(other) ? other : key.remoteJid;
+}
 
 /** Statuses, channels, lists and calls are not chats. */
 export const isChatJid = (jid: string): boolean =>

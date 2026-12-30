@@ -26,13 +26,19 @@ const {ON_DEMAND} = proto.HistorySync.HistorySyncType;
 const {EndOfHistoryTransferType: End} = proto.Conversation;
 
 /** A phone with some messages in a chat, the newest one last */
-async function openWithPhone(count: number, seconds = 0) {
+async function openWithPhone(
+	count: number,
+	seconds = 0,
+	saved: Record<string, unknown> = {},
+) {
 	const messages = Array.from({length: count}, (_, index) =>
 		makeMessage({id: `M${index}`}, `Text ${index}`, seconds + index),
 	);
 	const last = messages.at(-1)!;
 	const opened = await openEngine({
-		chats: [makeSavedChat(anna, String(last.key.id), seconds + count - 1)],
+		chats: [
+			makeSavedChat(anna, String(last.key.id), seconds + count - 1, saved),
+		],
 	});
 	const socket = opened.getSocket();
 	const answer = (
@@ -523,34 +529,15 @@ test.serial(
 	'a missing unread in the middle is asked for by id even when the phone says it reached the start',
 	async t => {
 		const missed = [{id: 'M1', time: (start + 1) * 1000}];
-		const {engine, getSocket} = await openEngine({
-			chats: [makeSavedChat(anna, 'M2', 2, {missed})],
+		const {engine, socket, answer, messages} = await openWithPhone(3, 0, {
+			missed,
 		});
-		const socket = getSocket();
-		socket.onLastAsked = keys => {
-			socket.emit('messages.upsert', {
-				type: 'notify',
-				requestId: 'last',
-				messages: keys.map(key =>
-					makeMessage({id: key.id!}, 'Recovered', key.id === 'M1' ? 1 : 2),
-				),
-			});
-		};
-
 		socket.onOlderAsked = id => {
-			socket.emit('messaging-history.set', {
-				chats: [
-					{
-						id: anna,
-						endOfHistoryTransferType:
-							End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
-					},
-				],
-				contacts: [],
-				messages: [makeMessage({id: 'M0'}, 'First', 0)],
-				syncType: ON_DEMAND,
-				peerDataRequestSessionId: id,
-			});
+			answer(
+				id,
+				[messages[0]!],
+				End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+			);
 		};
 
 		const shown = await engine.getMessages(anna, {limit: 5});
@@ -720,6 +707,128 @@ test.serial(
 		const full = await engine.getMessages(anna, {limit: 3});
 		t.deepEqual(getIds(full.messages), ['M2', 'M3', 'M4']);
 		t.falsy(full.isIncomplete);
+	},
+);
+
+test.serial(
+	'a limited first page still asks for known unread messages by id',
+	async t => {
+		const missed = [{id: 'M1', time: (start + 1) * 1000}];
+		const {engine, socket, answer} = await openWithPhone(3, 0, {missed});
+		socket.onOlderAsked = id => {
+			answer(
+				id,
+				[],
+				End.COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS,
+			);
+		};
+
+		const shown = await engine.getMessages(anna, {limit: 5});
+		t.deepEqual(getIds(shown.messages), ['M1', 'M2']);
+		t.deepEqual(socket.lastAsked, [['M2'], ['M1']]);
+		t.deepEqual(socket.read, []);
+	},
+);
+
+test.serial(
+	'a check stays open when the phone denies access before the gap is covered',
+	async t => {
+		const {engine, socket, answer, messages} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 10});
+		socket.emit('messages.upsert', {
+			type: 'append',
+			messages: [makeMessage({id: 'M5'}, 'After', 5)],
+		});
+		const limited =
+			End.COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS;
+		const calls = socket.olderAsked.length;
+		socket.onOlderAsked = id => {
+			answer(id, [makeMessage({id: 'M4'}, 'Later', 4)], limited);
+		};
+
+		const partial = await engine.getMessages(anna, {limit: 3});
+		t.true(partial.isIncomplete);
+		t.is(socket.olderAsked.length, calls + 1);
+		t.deepEqual(getIds(partial.messages), ['M2', 'M4', 'M5']);
+
+		// If only older history is out of reach, the gap itself is covered.
+		socket.onOlderAsked = id => {
+			answer(id, [messages[2]!, makeMessage({id: 'M3'}, 'Middle', 3)], limited);
+		};
+
+		const full = await engine.getMessages(anna, {limit: 4});
+		t.deepEqual(getIds(full.messages), ['M2', 'M3', 'M4', 'M5']);
+		t.falsy(full.isIncomplete);
+	},
+);
+
+test.serial(
+	'a check does not stop at a different message in the same second',
+	async t => {
+		const {engine, socket, answer, messages} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 10});
+		socket.emit('messages.upsert', {
+			type: 'append',
+			messages: [makeMessage({id: 'M5'}, 'After', 3)],
+		});
+		socket.onOlderAsked = (id, key) => {
+			if (key.id === 'M5') answer(id, [makeMessage({id: 'M4'}, 'Later', 2)]);
+			else answer(id, [messages[2]!, makeMessage({id: 'M3'}, 'Middle', 2)]);
+		};
+
+		const recent = await engine.getMessages(anna, {limit: 2});
+		t.deepEqual(getIds(recent.messages), ['M4', 'M5']);
+		const full = await engine.getMessages(anna, {limit: 6});
+		t.deepEqual(getIds(full.messages), ['M0', 'M1', 'M2', 'M3', 'M4', 'M5']);
+		t.is(socket.olderAsked.at(-1)?.key.id, 'M4');
+		t.falsy(full.isIncomplete);
+	},
+);
+
+test.serial(
+	'a check of one message needs evidence even when both ends coincide',
+	async t => {
+		const {engine, socket, answer} = await openWithPhone(1);
+		await engine.getMessages(anna, {limit: 1});
+		socket.onOlderAsked = id => {
+			answer(id, []);
+		};
+
+		const partial = await engine.getMessages(anna, {limit: 1, recheck: true});
+		t.true(partial.isIncomplete);
+		socket.onOlderAsked = id => {
+			answer(id, [], End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY);
+		};
+
+		const full = await engine.getMessages(anna, {limit: 1});
+		t.falsy(full.isIncomplete);
+	},
+);
+
+test.serial(
+	'a check ignores the end and older messages of another chat',
+	async t => {
+		const {engine, socket} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 3});
+		socket.onOlderAsked = id => {
+			socket.emit('messaging-history.set', {
+				chats: [
+					{
+						id: bruno,
+						endOfHistoryTransferType:
+							End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+					},
+				],
+				contacts: [],
+				messages: [makeMessage({id: 'OLD', remoteJid: bruno}, 'Unrelated', -1)],
+				syncType: ON_DEMAND,
+				peerDataRequestSessionId: id,
+			});
+		};
+
+		const partial = await engine.getMessages(anna, {limit: 3, recheck: true});
+		t.true(partial.isIncomplete);
+		t.deepEqual(getIds(partial.messages), ['M0', 'M1', 'M2']);
 	},
 );
 

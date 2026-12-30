@@ -2,7 +2,14 @@ import {proto, toNumber, type WAMessage, type WAMessageKey} from 'baileys';
 import {remember} from '../../../utils/remember.js';
 import type {MessagePageOptions} from '../../../chat/connector.js';
 import type {ProblemCode} from '../protocol.js';
-import type {Chat, ChatStore, StoredMessage} from './chat-store.js';
+import {
+	isShortId,
+	startCheck,
+	type Chat,
+	type ChatStore,
+	type StoredMessage,
+} from './chat-store.js';
+import {historyAddress} from './jid.js';
 import {splitName, toName} from './message-key.js';
 import type {Anchor} from './saved-chats.js';
 import {inTime, Problem} from './problem.js';
@@ -29,8 +36,10 @@ type OlderMessages = {
 
 /** What is left to know of an answer, once its messages are in the chat */
 type Answer = {
-	readonly oldest: Anchor | undefined;
-	readonly isEnd: boolean;
+	readonly anchors: ReadonlyArray<Anchor & {jid: Maybe<string>}>;
+	readonly chats: ReadonlyArray<
+		Pick<proto.IConversation, 'id' | 'endOfHistoryTransferType'>
+	>;
 };
 
 type Question = {readonly chatId: string; readonly check?: Chat['recheck']};
@@ -56,10 +65,6 @@ const WHOLE_PAGE_TIMEOUT_MS = 18_000;
 const NOBODY = '';
 
 const {EndOfHistoryTransferType: End} = proto.Conversation;
-const nothingElse = new Set<unknown>([
-	End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
-	End.COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS,
-]);
 
 /** Where the older messages start: also when, for when it is no longer here */
 const makeCursor = (stored: StoredMessage): string =>
@@ -154,13 +159,7 @@ export class History {
 			// A user can spot a hole even when no event hinted at one. Walk back
 			// from the latest known message, not from the oldest cached one.
 			const first = firstChat.messages.at(-limit) ?? firstChat.messages[0];
-			firstChat.recheck = {
-				before: firstChat.last,
-				through: Math.min(
-					firstChat.recheck?.through ?? Infinity,
-					first?.time ?? 0,
-				),
-			};
+			startCheck(firstChat, firstChat.last, first && toAnchor(first.raw));
 		}
 
 		const askLast =
@@ -231,23 +230,34 @@ export class History {
 		const question = this.questions.get(id ?? '');
 		const chat = question && this.store.lookUp(question.chatId);
 		if (id) {
-			// Newest first, so take the last of those in the same second.
-			const oldest = messages
-				.map(message => toAnchor(message))
-				.sort((a, b) => b.time - a.time)
-				.at(-1);
-			const isEnd = chats.some(({endOfHistoryTransferType}) =>
-				nothingElse.has(endOfHistoryTransferType),
-			);
-			const answer = {oldest, isEnd};
+			// The reply can beat the request id. Keep only the keys and end
+			// markers until we know which chat to compare them with.
+			const anchors = messages
+				.filter(({key}) => isShortId(key.id ?? ''))
+				.map(message => ({
+					...toAnchor(message),
+					jid: historyAddress(message.key),
+				}))
+				.filter(({time}) => Number.isSafeInteger(time) && time > 0)
+				.sort((a, b) => b.time - a.time);
+			const answer = {
+				anchors,
+				chats: chats.map(({id, endOfHistoryTransferType}) => ({
+					id,
+					endOfHistoryTransferType,
+				})),
+			};
 			remember(this.answers, id, answer, 100);
-			// Also when the wait ended before the phone answered.
-			if (chat && question?.check) this.advance(chat, question.check, answer);
 		}
 
 		// Emptied or deleted in the meantime: these were there before
 		const isLost = question !== undefined && !chat;
 		this.add(isLost ? [] : messages, chat);
+		// Also when the wait ended before the phone answered. The rows need
+		// to be in the store before we can put them in the phone's order.
+		const answer = id && this.answers.get(id);
+		if (chat && question?.check && answer)
+			this.advance(chat, question.check, answer);
 	}
 
 	/** What was asked for a chat does not go there anymore. */
@@ -290,9 +300,18 @@ export class History {
 		const first = chat.messages.at(-limit) ?? chat.messages[0];
 		const missing: Anchor[] = [];
 		if (this.store.isMissing(chat)) missing.push(chat.last!);
-		for (const missed of chat.missed.values()) {
-			if (!first || missed.order < first.order) continue;
+		if (!first) return missing;
+		// If the phone stopped early, known unread messages just before the
+		// first one still fit on this page. Ask for the most recent ones.
+		let room = limit - chat.messages.length;
+		const unread = [...chat.missed.values()].sort((a, b) => b.order - a.order);
+		for (const missed of unread) {
 			if (missing[0]?.id === missed.id && !missing[0].fromMe) continue;
+			if (missed.order < first.order) {
+				if (room <= 0) break;
+				room--;
+			}
+
 			missing.push({...missed, fromMe: false});
 		}
 
@@ -374,32 +393,76 @@ export class History {
 		}
 	}
 
+	/** Only a reply for this chat can move its cursor or confirm its end. */
+	private readAnswer(chat: Chat, before: Anchor, answer: Answer) {
+		const anchors = answer.anchors.filter(
+			anchor =>
+				anchor.time <= before.time &&
+				toName(anchor) !== toName(before) &&
+				this.store.canBeOf(chat, anchor.jid),
+		);
+		const end = answer.chats.find(({id}) =>
+			this.store.canBeOf(chat, id),
+		)?.endOfHistoryTransferType;
+		return {
+			anchors,
+			// Newest first, so take the last of those in the same second.
+			oldest: anchors.at(-1),
+			isEnd: end === End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+			isLimited:
+				end ===
+				End.COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS,
+		};
+	}
+
 	/** Stop at the old page, not at the start of the conversation. */
 	private advance(
 		chat: Chat,
 		check: NonNullable<Chat['recheck']>,
-		{oldest, isEnd}: Answer,
+		answer: Answer,
 	): void {
 		// A later batch or a second interruption may have opened a new gap.
 		if (chat.recheck !== check) return;
-		if (isEnd || (oldest?.time ?? check.before.time) <= check.through) {
+		const {before, through} = check;
+		const {anchors, oldest, isEnd, isLimited} = this.readAnswer(
+			chat,
+			before,
+			answer,
+		);
+		let later = before;
+		for (const earlier of anchors) {
+			if (earlier.time === later.time)
+				this.store.placeBefore(chat, earlier, later);
+			later = earlier;
+		}
+
+		// Different messages can share a second. Only the actual boundary
+		// or a strictly earlier message shows the page reached that far.
+		const reached =
+			through &&
+			anchors.some(
+				anchor =>
+					anchor.time < through.time ||
+					(anchor.time === through.time && toName(anchor) === toName(through)),
+			);
+		if (isEnd || reached) {
 			chat.recheck = undefined;
-		} else if (
-			oldest &&
-			oldest.time <= check.before.time &&
-			toName(oldest) !== toName(check.before)
-		) {
-			chat.recheck = {before: oldest, through: check.through};
+		} else if (oldest && !isLimited) {
+			chat.recheck = {before: oldest, through};
 		}
 	}
 
 	private noteEnd(chat: Chat, before: Anchor, answer?: Answer): void {
 		if (!answer) return;
-		const {oldest, isEnd} = answer;
-		const isFurther =
-			oldest && toName(oldest) !== toName(before) && oldest.time <= before.time;
-		if (isFurther) chat.reached = oldest;
-		if (!isFurther || isEnd) this.store.setWhole(chat);
+		const {oldest, isEnd, isLimited} = this.readAnswer(chat, before, answer);
+		if (oldest) chat.reached = oldest;
+		if (isEnd) {
+			this.store.setWhole(chat);
+		} else if (!oldest || isLimited) {
+			// Stop paging, but keep the unread ids. The phone did not say
+			// those messages were gone.
+			chat.isWhole = true;
+		}
 	}
 
 	/** @returns whether the question left */

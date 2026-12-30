@@ -15,6 +15,7 @@ import type {
 } from '../../../chat/types.js';
 import {isSafeId, limits, type LiveEvent} from '../protocol.js';
 import {
+	historyAddress,
 	isChatJid,
 	isGroupJid,
 	isHiddenJid,
@@ -47,8 +48,8 @@ export type StoredMessage = {
 	readonly fromMe: boolean;
 	readonly senderId: string;
 	readonly time: number;
-	/** In microseconds, for those of the same second */
-	readonly order: number;
+	/** In microseconds. The phone can settle ties after an interruption. */
+	order: number;
 	/** Whether it is something someone wrote, and not that they joined */
 	readonly isWritten: boolean;
 	/** Whether it was already there when it came here */
@@ -91,14 +92,14 @@ export type Chat = {
 	timer?: readonly [seconds: number, since: number];
 	/** The last one the others have seen */
 	seen?: Pick<StoredMessage, 'id' | 'time' | 'order'>;
-	/** Whether the phone has nothing older */
+	/** Whether the phone can give us nothing older on this page */
 	isWhole: boolean;
 	/** Where the phone got to, also with messages that are not shown */
 	reached?: Anchor;
 	/** The next delivery can have a gap before it, even in a full chat. */
 	wasInterrupted?: boolean;
 	/** Check back from the new deliveries to the last one before the break. */
-	recheck?: {readonly before: Anchor; readonly through: number};
+	recheck?: {readonly before: Anchor; readonly through: Anchor | undefined};
 	/** Goes up each time the user does something there */
 	usedAt: number;
 	/** Whether the phone, just linked, has said how many were to read */
@@ -223,8 +224,21 @@ function splitMissed(all: readonly Missed[]): [Missed[], Unread] {
 }
 
 /** The id of a message has that of its chat before: together they have to fit */
-const isShortId = (id: string): boolean =>
+export const isShortId = (id: string): boolean =>
 	isSafeId(id) && id.length < limits.id / 2;
+
+/** Keep the earlier target across another interruption or a manual check. */
+export function startCheck(chat: Chat, before: Anchor, through?: Anchor): void {
+	const prior = chat.recheck;
+	if (
+		prior &&
+		(!prior.through || (through && prior.through.time <= through.time))
+	) {
+		through = prior.through;
+	}
+
+	chat.recheck = {before, through};
+}
 
 /**
  * The chats, only in memory: nothing else in the app knows what WhatsApp says
@@ -438,6 +452,36 @@ export class ChatStore {
 		return chat.messages.find(
 			message => message.id === id && message.fromMe === isMine,
 		);
+	}
+
+	/** A recovered message can come after one we already had in that second. */
+	public placeBefore(chat: Chat, earlier: Anchor, later: Anchor): void {
+		const first = this.findMessage(chat, earlier);
+		const second = this.findMessage(chat, later);
+		if (
+			!first ||
+			!second ||
+			first.order <= second.order ||
+			first.time !== earlier.time ||
+			second.time !== earlier.time ||
+			this.isLast(chat, first)
+		)
+			return;
+
+		// Reuse the same microsecond slots. Messages outside this range
+		// keep their places.
+		const {messages} = chat;
+		const start = messages.indexOf(second);
+		const end = messages.indexOf(first);
+		const orders = messages.slice(start, end + 1).map(message => message.order);
+		messages.splice(end, 1);
+		messages.splice(start, 0, first);
+		for (const [index, order] of orders.entries()) {
+			const stored = messages[start + index]!;
+			stored.order = order;
+			if (stored.fromMe && chat.seen?.id === stored.id)
+				chat.seen = toSeen(stored);
+		}
 	}
 
 	/** @param name - as `toName` calls it */
@@ -879,13 +923,7 @@ export class ChatStore {
 		chat.reached = undefined;
 		if (other.wasInterrupted) chat.wasInterrupted = true;
 		if (other.recheck && chat.last) {
-			chat.recheck = {
-				before: chat.last,
-				through: Math.min(
-					chat.recheck?.through ?? Infinity,
-					other.recheck.through,
-				),
-			};
+			startCheck(chat, chat.last, other.recheck.through);
 		}
 
 		chat.usedAt = Math.max(chat.usedAt, other.usedAt);
@@ -1506,10 +1544,7 @@ export class ChatStore {
 		const {key} = raw;
 		const id = key.id ?? '';
 		const isPast = origin === 'history';
-		// A number can have belonged to both. The hidden id settles it.
-		const other = normalizeJid(key.remoteJidAlt);
-		const author = isHiddenJid(other) ? other : key.remoteJid;
-		const isHere = hint && (!isPast || this.canBeOf(hint, author));
+		const isHere = hint && (!isPast || this.canBeOf(hint, historyAddress(key)));
 		const chatId = isHere ? hint.id : this.getChatId(key, origin);
 		if (!isChatJid(chatId) || !isShortId(id) || !isShortId(chatId)) {
 			return undefined;
@@ -1605,8 +1640,7 @@ export class ChatStore {
 		if (!isPast) {
 			chat.wasInterrupted = false;
 			if (check && chat.last && !chat.last.isGone) {
-				const through = chat.recheck?.through ?? previous?.time ?? stored.time;
-				chat.recheck = {before: chat.last, through};
+				startCheck(chat, chat.last, previous ?? toLast(stored));
 				if (chat.usedAt > 0) {
 					this.emit({type: 'live', name: 'incomplete', value: chat.id});
 				}
