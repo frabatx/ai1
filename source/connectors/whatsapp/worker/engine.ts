@@ -112,6 +112,17 @@ function toSendProblem(error: unknown): Problem {
 	return new Problem(isRefused ? 'refused' : 'uncertain', {cause: error});
 }
 
+/**
+ * The id a message leaves with: the same every time it is tried again, so that
+ * who has already received it sees it once. It has nothing of the chat, which can
+ * turn out to be the same as another one in the meantime.
+ */
+function makeMessageId(sendingId: string): string {
+	const hash = createHash('sha256').update(sendingId).digest('hex');
+	// As the library makes them
+	return `3EB0${hash.slice(0, 18).toUpperCase()}`;
+}
+
 const wait = async (ms: number) =>
 	new Promise<void>(resolve => {
 		setTimeout(resolve, ms).unref();
@@ -307,12 +318,15 @@ export class Engine implements WorkerMethods {
 	public async sendText(
 		threadId: string,
 		text: string,
-		replyToId?: string,
+		{sendingId, replyToId}: {sendingId: string; replyToId?: string},
 	): Promise<string> {
 		const chat = this.getChat(threadId);
+		const id = makeMessageId(sendingId);
+		if (this.store.findMessage(chat, id)) return this.store.toShownId(chat, id);
+
 		const quoted =
 			replyToId === undefined ? undefined : this.getStored(chat, replyToId);
-		return this.send(chat, generateMessageIDV2(), {text}, quoted);
+		return this.send(chat, id, {text}, quoted);
 	}
 
 	public async sendMedia(
@@ -321,11 +335,7 @@ export class Engine implements WorkerMethods {
 		view: MediaView,
 	): Promise<string> {
 		const chat = this.getChat(threadId);
-		// The same if it is tried again: who has already received it sees it once
-		const hash = createHash('sha256')
-			.update(`${media.sendingId}|${chat.id}`)
-			.digest('hex');
-		const id = `3EB0${hash.slice(0, 18).toUpperCase()}`;
+		const id = makeMessageId(media.sendingId);
 		if (this.store.findMessage(chat, id)) return this.store.toShownId(chat, id);
 
 		this.checkConnection();

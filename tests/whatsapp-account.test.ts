@@ -280,7 +280,7 @@ serial(
 		first!.say({type: 'save', id: 1, change: {keys: [['key', 'latest']]}});
 		await until(() => getSaved(first!, 1) === true);
 
-		const sending = client.sendText('a@lid', 'Hi');
+		const sending = client.sendText('a@lid', 'Hi', {sendingId: '1'});
 		first!.exit();
 		const error = await t.throwsAsync(sending);
 		t.true(isUncertain(error));

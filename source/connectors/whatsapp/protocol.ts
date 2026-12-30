@@ -214,7 +214,11 @@ export type WorkerMethods = {
 	readonly sendText: (
 		threadId: string,
 		text: string,
-		replyToId?: string,
+		options: {
+			/** The same if it is tried again */
+			readonly sendingId: string;
+			readonly replyToId?: string;
+		},
 	) => Promise<string>;
 	readonly sendMedia: (
 		threadId: string,

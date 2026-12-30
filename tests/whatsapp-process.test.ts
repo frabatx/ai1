@@ -221,7 +221,7 @@ test('an answer that is not as expected is an error, and texts are cleaned', asy
 
 test('a process that says something else is stopped at once', async t => {
 	const {worker, child, getGoneCount} = open();
-	const text = worker.call('sendText', 'a@lid', 'Hi');
+	const text = worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'});
 	const list = worker.call('searchThreads', 'x');
 	child.say({type: 'open', path: '/etc/passwd'});
 	t.true(child.isKilled);
@@ -255,9 +255,12 @@ test.serial('without an answer nobody waits forever', async t => {
 	await t.throwsAsync(worker.call('getMessage', 'a@lid', 'a@lid/A'), {
 		message: 'WhatsApp did not answer',
 	});
-	await t.throwsAsync(worker.call('sendText', 'a@lid', 'Hi'), {
-		message: 'It may have been sent',
-	});
+	await t.throwsAsync(
+		worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'}),
+		{
+			message: 'It may have been sent',
+		},
+	);
 
 	const pieces = worker.download('one', new AbortController().signal);
 	await t.throwsAsync(pieces.next(), {message: 'WhatsApp did not answer'});

@@ -44,7 +44,7 @@ test('the same person, called in two ways, has one chat', async t => {
 	const {messages} = await engine.getMessages(threads[0]!.id, {limit: 2});
 	t.deepEqual(getTexts(messages), ['By number', 'By the other id']);
 	// The answer goes where the last message came from
-	await engine.sendText(threads[0]!.id, 'Hello');
+	await engine.sendText(threads[0]!.id, 'Hello', {sendingId: '1'});
 	t.is(getSocket().sent[0]!.to, annaHidden);
 });
 
@@ -86,7 +86,7 @@ test('a number that passes to someone else does not take the chat with it', asyn
 
 	const {messages} = await engine.getMessages(id, {limit: 1});
 	t.deepEqual(getTexts(messages), ['Me']);
-	await engine.sendText(id, 'Only for the first one');
+	await engine.sendText(id, 'Only for the first one', {sendingId: '1'});
 	t.is(getSocket().sent[0]!.to, annaHidden);
 });
 
@@ -503,9 +503,12 @@ test('the same id in two chats is of two messages', async t => {
 	// Never in a chat something said in another one
 	t.is(await engine.getMessage(anna, second!.id), undefined);
 	t.is(await engine.getMessage(anna, 'SAME'), undefined);
-	await t.throwsAsync(engine.sendText(anna, 'Yes', second!.id), {
-		message: 'gone',
-	});
+	await t.throwsAsync(
+		engine.sendText(anna, 'Yes', {sendingId: '1', replyToId: second!.id}),
+		{
+			message: 'gone',
+		},
+	);
 	await t.throwsAsync(engine.unsend(anna, second!.id), {message: 'gone'});
 	t.is(getSocket().sent.length, 0);
 });

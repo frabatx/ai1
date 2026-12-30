@@ -251,9 +251,10 @@ export class WhatsAppClient
 	public async sendText(
 		threadId: string,
 		text: string,
-		{replyTo}: Partial<TextOptions> = {},
+		{sendingId, replyTo}: TextOptions,
 	): Promise<string> {
-		return this.send('The message', 'sendText', threadId, text, replyTo?.id);
+		const options = {sendingId, replyToId: replyTo?.id};
+		return this.send('The message', 'sendText', threadId, text, options);
 	}
 
 	public getMediaViews(): readonly MediaView[] {
