@@ -68,6 +68,7 @@ export type StoredMessage = {
 	readonly readers: Set<string>;
 	readonly expiresAt: number | undefined;
 	isEdited: boolean;
+	/** View-once media, or a voice that was heard */
 	isOpened: boolean;
 };
 
@@ -125,6 +126,12 @@ const FOREVER = Infinity;
 
 const toMs = (seconds: unknown): number =>
 	(toNumber(seconds as number) || 0) * SECOND;
+
+/** Whether the user has heard or opened something that others sent. */
+const isPlayed = (
+	fromMe: boolean,
+	status: Maybe<proto.WebMessageInfo.Status>,
+): boolean => !fromMe && status === Status.PLAYED;
 
 /** The id of a message has that of its chat before: together they have to fit */
 const isShortId = (id: string): boolean =>
@@ -293,6 +300,9 @@ export class ChatStore {
 			...(stored.isOpened && content.itemType === 'view_once'
 				? {openCount: 1, isOver: true, media: undefined}
 				: {}),
+			...(content.itemType === 'voice' && !fromMe && !stored.isOpened
+				? {isUnheard: true}
+				: {}),
 		};
 	}
 
@@ -374,6 +384,12 @@ export class ChatStore {
 
 		const status = update.status ?? 0;
 		if (status < Status.READ) return;
+		if (isPlayed(stored.fromMe, status) && !stored.isOpened) {
+			// On the phone: here it is no longer to open, or to listen to
+			stored.isOpened = true;
+			this.tellChange(chat, stored);
+		}
+
 		if (stored.fromMe) this.setSeen(chat, stored);
 		else this.setRead(chat, stored.time);
 	}
@@ -641,7 +657,7 @@ export class ChatStore {
 		this.change(chat);
 	}
 
-	/** View-once media was opened: here it does not open again. */
+	/** A voice was heard, or view-once media opened: that does not open again. */
 	public setOpened(stored: StoredMessage): void {
 		stored.isOpened = true;
 	}
@@ -832,7 +848,7 @@ export class ChatStore {
 			readers: new Set(),
 			expiresAt,
 			isEdited: Boolean(raw.message?.editedMessage),
-			isOpened: false,
+			isOpened: isPlayed(fromMe, raw.status),
 		};
 		for (const {text, key: from} of raw.reactions ?? []) {
 			if (text && from) {

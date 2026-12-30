@@ -271,7 +271,9 @@ export class Engine implements WorkerMethods {
 		messageId: string,
 	): Promise<void> {
 		const stored = this.getStored(this.getChat(threadId), messageId);
+		if (stored.isOpened) return;
 		this.checkConnection();
+		// For WhatsApp it is the same for what is seen once and for a voice
 		await this.socket.sendReceipts([stored.raw.key], 'played');
 		this.store.setOpened(stored);
 	}

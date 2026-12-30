@@ -71,7 +71,7 @@ If the phone is off or doesn't answer, the app says that they are only there. Th
 
 ## What the others see
 
-- Reading a message or opening a photo is told only by `markAsSeen` and `markAsOpened`.
+- Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
 - The app never says that you are online or writing. The library did say it when your profile name changed: `patches/` fixes that.
 - They can't tell that you wrote from here, but your phone lists AI1 among the linked devices.
 
@@ -83,4 +83,5 @@ If the phone is off or doesn't answer, the app says that they are only there. Th
 - If the answer to something sent is lost, it may have arrived. A photo tried again has the same id, so who already has it doesn't see it twice. A text is not sent again on its own.
 - After a drop it connects again after 2 seconds, then waits twice as long each time up to 2 minutes, and never gives up. It stops only if this computer was unlinked, the number was blocked, the keys are used somewhere else or WhatsApp wants a newer version.
 - `patches/baileys+*.patch` changes two things in the library: the one above, and telling when a view-once photo has come without its content.
+- A voice message heard on the phone is no longer to hear here too, but not in groups: there the library doesn't tell listening from reading.
 - Tests use made-up numbers and a made-up phone. Never connect to WhatsApp from a test.

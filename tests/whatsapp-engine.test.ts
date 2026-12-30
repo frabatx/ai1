@@ -1,8 +1,10 @@
+/* eslint-disable @typescript-eslint/no-unsafe-argument */
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 
 import test from 'ava';
 import {proto, WAMessageStatus} from 'baileys';
+import {parseLiveEvent} from '../source/connectors/whatsapp/protocol.js';
 import {getRetryDelay} from '../source/connectors/whatsapp/retry-delay.js';
 import {
 	anna,
@@ -326,6 +328,49 @@ test('view once is said to be opened only when asked, and does not open again', 
 	t.like(getSocket().receipts[0], {type: 'played'});
 	const message = await engine.getMessage(anna, inChat(anna, 'A'));
 	t.like(message, {isOver: true, openCount: 1, media: undefined});
+});
+
+test('who sent a voice knows that it was heard only when it is', async t => {
+	const {engine, receive, getSocket, getLive} = await openEngine();
+	const voice = {audioMessage: {ptt: true, seconds: 3}};
+	receive(
+		makeMessage({id: 'A'}, voice, 1),
+		makeMessage({id: 'B'}, voice, 2),
+		makeMessage({id: 'MINE', fromMe: true}, voice, 3),
+	);
+	const isUnheard = async (id: string) => {
+		const message = await engine.getMessage(anna, inChat(anna, id));
+		return message?.itemType === 'voice' && message.isUnheard === true;
+	};
+
+	t.true(await isUnheard('A'));
+	t.false(await isUnheard('MINE'));
+	// The app and the process check what they say to each other
+	const [first] = getLive('message');
+	t.like(parseLiveEvent('message', first)?.value, {isUnheard: true});
+	t.is(getSocket().receipts.length, 0);
+
+	await engine.markAsOpened(anna, inChat(anna, 'A'));
+	await engine.markAsOpened(anna, inChat(anna, 'A'));
+	t.is(getSocket().receipts.length, 1);
+	t.like(getSocket().receipts[0], {type: 'played'});
+	t.false(await isUnheard('A'));
+	t.true(await isUnheard('B'));
+
+	// Reading it on the phone is not listening to it
+	const update = (status: number) => {
+		const key = {id: 'B', remoteJid: anna, fromMe: false};
+		getSocket().emit('messages.update', [{key, update: {status}}]);
+	};
+
+	update(WAMessageStatus.READ);
+	t.is(getLive('change').length, 0);
+	update(WAMessageStatus.PLAYED);
+	t.like(getLive('change')[0], {id: inChat(anna, 'B'), itemType: 'voice'});
+	t.false('isUnheard' in getLive('change')[0]!);
+	update(WAMessageStatus.PLAYED);
+	t.is(getLive('change').length, 1);
+	t.is(getSocket().receipts.length, 1);
 });
 
 test('when it drops it says why, and tries again waiting longer', async t => {

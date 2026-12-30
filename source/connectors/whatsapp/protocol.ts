@@ -144,6 +144,7 @@ const message = zod.discriminatedUnion('itemType', [
 		file: mediaFile,
 		durationMs: count.optional(),
 		waveform: zod.array(zod.number()).max(1000).optional(),
+		isUnheard: zod.boolean().optional(),
 	}),
 ]);
 
