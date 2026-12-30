@@ -51,7 +51,9 @@ export const isLoggedOut = (error: unknown): boolean =>
 
 /** Without what changes each time, such as how long to wait */
 const getKind = (text: string): string =>
-	/^\w{1,80}$/.test(text) ? text.replaceAll(/\d+/g, 'N') : 'UNKNOWN';
+	/^[\w%]{1,80}$/.test(text)
+		? text.replaceAll('%d', 'N').replaceAll(/\d+/g, 'N')
+		: 'UNKNOWN';
 
 const formatWait = (seconds: number): string => {
 	const [amount, unit] =
@@ -109,15 +111,15 @@ const explanations: ReadonlyArray<[kinds: RegExp, text: string]> = [
 	],
 ];
 
-const explainRefusal = ({code, text}: tl.RpcError): string => {
-	const wait = getFloodWait(text);
+const explainRefusal = (error: tl.RpcError): string => {
+	const {code, text} = error;
+	// The library takes the number out of the text
+	const {seconds} = error as {seconds?: number};
+	const wait = getFloodWait(text) ?? seconds;
 	if (wait !== undefined) {
-		return `Telegram asks to wait ${formatWait(wait)} before trying again`;
-	}
-
-	const [, slowMode] = /^SLOWMODE_WAIT_(\d+)$/.exec(text) ?? [];
-	if (slowMode) {
-		return `In this group you can write only now and then: wait ${formatWait(Number(slowMode))}`;
+		return text.startsWith('SLOWMODE')
+			? `In this group you can write only now and then: wait ${formatWait(wait)}`
+			: `Telegram asks to wait ${formatWait(wait)} before trying again`;
 	}
 
 	const known = explanations.find(([kinds]) => kinds.test(text));
