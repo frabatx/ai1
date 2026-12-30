@@ -4,8 +4,12 @@ import {areGifsShown} from './settings.js';
 
 const isOn = (address: string, isKnownHost: (host: string) => boolean) => {
 	if (!URL.canParse(address)) return false;
-	const {protocol, hostname} = new URL(address);
-	return protocol === 'https:' && isKnownHost(hostname);
+	const {protocol, hostname, port, username, password} = new URL(address);
+	return (
+		protocol === 'https:' &&
+		isKnownHost(hostname) &&
+		`${port}${username}${password}` === ''
+	);
 };
 
 /** Whether an address that came with a message can be downloaded or opened. */

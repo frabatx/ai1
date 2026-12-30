@@ -1,3 +1,5 @@
+import {sanitizeText} from './safe-content.js';
+
 // The computer does not find the way to the service
 const OFFLINE_CODES = [
 	'ENOTFOUND',
@@ -51,9 +53,11 @@ export const isOffline = (error: unknown): boolean =>
 export function getErrorText(error: unknown): string {
 	if (isOffline(error)) return offlineMessage;
 	if (isConnectionProblem(error)) return interruptedMessage;
-	return error instanceof Error ? error.message : String(error);
+	// It can repeat what a server or a file says
+	return sanitizeText(error instanceof Error ? error.message : String(error));
 }
 
+export const noBrowserMessage = 'The browser did not open';
 export const notLoadedMessage = 'Not sent: this chat is not loaded yet.';
 
 /** `IgResponseError 400`, without the message: it can say who and what. */
@@ -65,11 +69,14 @@ export function describeError(error: unknown): string {
 		status?: unknown;
 		response?: {statusCode?: unknown};
 	};
-	return [error.name, code, status ?? response?.statusCode]
+	const kind = [error.name, code, status ?? response?.statusCode]
 		.filter(
 			part =>
 				typeof part === 'number' ||
 				(typeof part === 'string' && /^\w{1,40}$/.test(part)),
 		)
 		.join(' ');
+	return error.cause instanceof Error
+		? `${kind}, because of ${describeError(error.cause)}`
+		: kind;
 }

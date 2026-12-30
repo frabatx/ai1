@@ -1,4 +1,4 @@
-import {ConfigManager} from '../config.js';
+import {getAppSetting} from './app-settings.js';
 
 export type ChatSettings = {
 	/** Esc goes from the text to the messages, as from inserting in vim */
@@ -14,20 +14,12 @@ export type ChatSettings = {
 };
 
 /** Reads the `chat.*` settings. */
-export function getChatSettings(): ChatSettings {
-	const config = ConfigManager.getInstance();
-	const previews = config.get<unknown>('chat.previews', 'small');
-	const voiceSpeed = Number(config.get<unknown>('chat.voiceSpeed', 1));
-	return {
-		vimKeys: config.get<boolean>('chat.vimKeys', false),
-		previews:
-			previews === 'off' || previews === 'small' || previews === 'large'
-				? previews
-				: 'small',
-		reels: config.get<boolean>('chat.reels', true),
-		viewOnce: config.get<boolean>('chat.viewOnce', true),
-		sound: config.get<boolean>('chat.sound', true),
-		voiceAutoplay: config.get<boolean>('chat.voiceAutoplay', true),
-		voiceSpeed: voiceSpeed >= 0.5 && voiceSpeed <= 4 ? voiceSpeed : 1,
-	};
-}
+export const getChatSettings = (): ChatSettings => ({
+	vimKeys: getAppSetting('chat.vimKeys'),
+	previews: getAppSetting('chat.previews'),
+	reels: getAppSetting('chat.reels'),
+	viewOnce: getAppSetting('chat.viewOnce'),
+	sound: getAppSetting('chat.sound'),
+	voiceAutoplay: getAppSetting('chat.voiceAutoplay'),
+	voiceSpeed: getAppSetting('chat.voiceSpeed'),
+});

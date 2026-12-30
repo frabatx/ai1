@@ -166,18 +166,22 @@ test('a lost answer is not told as a refusal', t => {
 		answer(429),
 		new RequestLimitError('Paused'),
 	]) {
-		t.is(explainLostAnswer(refusal), refusal);
+		t.is(explainLostAnswer('The photo', refusal), refusal);
 	}
 
 	// The server stopped halfway, or said something else
 	for (const error of [answer(200), answer(408), answer(502)]) {
-		t.true(isUncertain(explainLostAnswer(error)));
+		t.true(isUncertain(explainLostAnswer('The photo', error)));
 	}
 
+	// Without a network it never left
+	const offline = Object.assign(new Error('x'), {code: 'ENOTFOUND'});
+	t.is(explainLostAnswer('The photo', offline), offline);
 	const untrusted = Object.assign(new Error('x'), {code: 'CERT_UNTRUSTED'});
-	t.is(explainLostAnswer(untrusted), untrusted);
+	t.is(explainLostAnswer('The photo', untrusted), untrusted);
 	t.regex(
-		(explainLostAnswer(new Error('ESOCKETTIMEDOUT')) as Error).message,
+		(explainLostAnswer('The photo', new Error('ESOCKETTIMEDOUT')) as Error)
+			.message,
 		/may have been sent/,
 	);
 });

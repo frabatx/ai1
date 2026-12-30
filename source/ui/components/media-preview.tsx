@@ -4,7 +4,7 @@ import Image, {useTerminalInfo} from 'ink-picture';
 import type {MediaFile} from '../../chat/types.js';
 import type {ChatSettings} from '../../utils/chat-settings.js';
 import {fitInArea} from '../../media/video-player.js';
-import {useImageProtocol} from '../hooks/use-image-protocol.js';
+import {getImageProtocol} from '../image-protocol.js';
 import {usePhotoFile} from '../hooks/use-photo-file.js';
 import {useVoicePlayback} from '../hooks/use-voice-player.js';
 
@@ -32,7 +32,7 @@ export default function MediaPreview({
 	viewNumber,
 	size,
 }: MediaPreviewProperties) {
-	const imageProtocol = useImageProtocol();
+	const imageProtocol = getImageProtocol();
 	const headerRows = useVoicePlayback(Boolean) ? HEADER_ROWS + 1 : HEADER_ROWS;
 	const {cellWidth, cellHeight} = useTerminalInfo();
 	const {data} = usePhotoFile(size === 'off' ? undefined : image);

@@ -5,8 +5,6 @@ import type {
 	DirectInboxFeedResponseThreadsItem,
 	DirectInboxFeedResponseUsersItem,
 	DirectThreadFeedResponseItemsItem,
-	DirectThreadRepositoryBroadcastResponsePayload,
-	DirectThreadRepositoryBroadcastResponseRootObject,
 	UserRepositorySearchResponseUsersItem,
 } from 'instagram-private-api';
 import Fuse from 'fuse.js';
@@ -18,7 +16,7 @@ import type {
 	ServiceReport,
 } from '../../chat/connector.js';
 import {SETTLE_MS} from '../../chat/read-state.js';
-import {isUncertain} from '../../chat/send-problem.js';
+import {isUncertain, UncertainSendError} from '../../chat/send-problem.js';
 import type {
 	MediaFile,
 	Message,
@@ -67,12 +65,12 @@ const MAX_SEARCH_RESULTS = 10;
 // 0 finds only the same words, 1 finds everything
 const SEARCH_THRESHOLD = 0.3;
 
-type BroadcastResponse =
-	| DirectThreadRepositoryBroadcastResponseRootObject
-	| DirectThreadRepositoryBroadcastResponsePayload;
-
-const getItemId = (result: BroadcastResponse): string =>
-	'payload' in result ? result.payload.item_id : result.item_id;
+/** What Instagram says of a message it took, in one of these places */
+type BroadcastResponse = {
+	item_id?: string;
+	payload?: {item_id?: string};
+	message_metadata?: ReadonlyArray<{item_id?: string}>;
+};
 
 const getName = ({
 	pk,
@@ -277,8 +275,6 @@ export class InstagramClient
 
 			const found = this.toThread(
 				thread as unknown as DirectInboxFeedResponseThreadsItem,
-				// Searching for someone must not hide that they are only asking
-				thread.pending,
 			);
 			this.noteRequest(found, askedAt);
 			return found;
@@ -416,19 +412,18 @@ export class InstagramClient
 		replyTo?: Message,
 	): Promise<string> {
 		this.assertAccepted(threadId);
-		return this.attempt('send a message', async () => {
+		return this.broadcast('The message', async () => {
 			// These two are all it uses of the message
 			const original = replyTo && {
 				item_id: replyTo.id,
 				client_context: this.clientContexts.get(replyTo.id),
 			};
-			const result = await this.ig.entity
+			return this.ig.entity
 				.directThread(threadId)
 				.broadcastText(
 					text,
 					original as unknown as DirectThreadFeedResponseItemsItem | undefined,
 				);
-			return getItemId(result);
 		});
 	}
 
@@ -454,7 +449,7 @@ export class InstagramClient
 				ready,
 				view,
 			).catch((error: unknown) => {
-				const problem = explainLostAnswer(error);
+				const problem = explainLostAnswer('The photo', error);
 				if (isUncertain(problem)) this.unconfirmedPhotos.set(key, sendingId);
 				throw problem;
 			});
@@ -465,12 +460,14 @@ export class InstagramClient
 
 	public async sendVideo(threadId: string, video: Uint8Array): Promise<string> {
 		this.assertAccepted(threadId);
-		return this.attempt('send a video', async () =>
-			getItemId(
-				await this.ig.entity
-					.directThread(threadId)
-					.broadcastVideo({video: Buffer.from(video)}),
-			),
+		const data = Buffer.from(video);
+		// Its length is written there, and Instagram wants to know it
+		if (!data.includes('mvhd')) {
+			throw new Error('Instagram takes only MP4 and MOV videos');
+		}
+
+		return this.broadcast('The video', async () =>
+			this.ig.entity.directThread(threadId).broadcastVideo({video: data}),
 		);
 	}
 
@@ -496,9 +493,28 @@ export class InstagramClient
 	}
 
 	public async unsend(threadId: string, messageId: string): Promise<void> {
+		this.assertAccepted(threadId);
 		await this.attempt('take back a message', async () =>
 			this.ig.entity.directThread(threadId).deleteItem(messageId),
 		);
+	}
+
+	/** Sends something, and returns the id of the message */
+	private async broadcast(
+		what: string,
+		send: () => Promise<unknown>,
+	): Promise<string> {
+		return this.attempt('send', async () => {
+			const answer = (await send().catch((error: unknown) => {
+				throw explainLostAnswer(what, error);
+			})) as BroadcastResponse | undefined;
+			const id =
+				answer?.payload?.item_id ??
+				answer?.item_id ??
+				answer?.message_metadata?.[0]?.item_id;
+			if (!id) throw new UncertainSendError(what);
+			return id;
+		});
 	}
 
 	/** Runs `work`, leaving in the logs what went wrong. */
@@ -527,7 +543,9 @@ export class InstagramClient
 			this.usernames.set(String(user.pk), getName(user));
 		}
 
-		const threads = inbox.map(thread => this.toThread(thread, isRequests));
+		const threads = inbox.map(thread =>
+			this.toThread({...thread, pending: isRequests || thread.pending}),
+		);
 		for (const thread of threads) this.noteRequest(thread, askedAt);
 		return threads;
 	}
@@ -772,10 +790,7 @@ export class InstagramClient
 		return others.map(user => getName(user)).join(', ') || 'You';
 	}
 
-	private toThread(
-		thread: DirectInboxFeedResponseThreadsItem,
-		isRequest: boolean,
-	): Thread {
+	private toThread(thread: DirectInboxFeedResponseThreadsItem): Thread {
 		return {
 			id: thread.thread_id,
 			title: sanitizeText(this.getThreadTitle(thread)),
@@ -791,7 +806,8 @@ export class InstagramClient
 				(thread as any).marked_as_unread === true,
 			isMarkedUnread: (thread as any).marked_as_unread === true,
 			muted: Boolean(thread.muted),
-			isRequest,
+			// Whichever the list: who is only asking must not notice anything
+			isRequest: thread.pending ?? this.requestThreadIds.has(thread.thread_id),
 			isGroup: thread.is_group,
 			seenAt: getSeenByOthersAt(
 				thread.last_seen_at as unknown,

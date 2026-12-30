@@ -4,6 +4,7 @@ import open from 'open';
 import type {ImageProtocolName} from 'ink-picture';
 import type {Post} from '../../chat/types.js';
 import {toViewerItem} from '../../chat/viewable.js';
+import {noBrowserMessage} from '../../utils/error-text.js';
 import {useConnector} from '../context/connector-context.js';
 import MediaPane from './media-pane.js';
 import FullScreen from './full-screen.js';
@@ -22,6 +23,7 @@ export default function SinglePostView({
 }: SinglePostViewProperties) {
 	const connector = useConnector();
 	const [index, setIndex] = useState(0);
+	const [problem, setProblem] = useState('');
 	const {items, author, publishedAt, caption} = post;
 	const media = items[index];
 	const file = media && toViewerItem(media, author)?.file;
@@ -34,8 +36,10 @@ export default function SinglePostView({
 			setIndex(previous =>
 				Math.max(0, Math.min(previous + 1, items.length - 1)),
 			);
-		} else if ((input === 'o' || key.return) && webAddress) {
-			void open(webAddress);
+		} else if (input === 'o' && webAddress) {
+			open(webAddress).catch(() => {
+				setProblem(noBrowserMessage);
+			});
 		} else if (key.escape || input === 'q') {
 			onClose();
 		}
@@ -87,7 +91,11 @@ export default function SinglePostView({
 				</Box>
 
 				<Box marginTop={1}>
-					<Text dimColor>{keys.join('   ')}</Text>
+					{problem ? (
+						<Text color="red">{problem}</Text>
+					) : (
+						<Text dimColor>{keys.join('   ')}</Text>
+					)}
 				</Box>
 			</Box>
 		</FullScreen>

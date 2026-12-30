@@ -14,6 +14,7 @@ import {
 	makeGate,
 	makeMessage,
 	makeNetworkError,
+	makeThread,
 	open,
 } from './_fake-chat.js';
 
@@ -33,7 +34,7 @@ test('a problem of the network is told as such', t => {
 		reset,
 		Object.assign(new Error('write'), {code: 'EPIPE'}),
 	]) {
-		const lost = explainLostAnswer(cause);
+		const lost = explainLostAnswer('The photo', cause);
 		t.true(isUncertain(lost));
 		t.false(isConnectionProblem(lost));
 		t.regex(getErrorText(lost), /may have been sent/);
@@ -78,6 +79,19 @@ test('the list loads when the connection is back', async t => {
 	await waitFor('hello from alice');
 	t.false(getFrame().includes('No connection'));
 	t.deepEqual(connector.names(), []);
+});
+
+test('a list that could not be refreshed tries again', async t => {
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	connector.problem = makeNetworkError();
+	await press('r');
+	await waitFor('No connection: is the network');
+	connector.problem = undefined;
+	connector.threads['primary']!.push(makeThread('dave'));
+	await delay(5000);
+	await waitFor('hello from dave');
 });
 
 test('other problems are not tried again on their own', async t => {

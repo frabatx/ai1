@@ -1,29 +1,36 @@
-import process from 'node:process';
 import util from 'node:util';
 import debug from 'debug';
 import {createContextualLogger} from '../../utils/logger.js';
+import {describeEndpoint} from './shape.js';
 
 const logger = createContextualLogger('instagram-private-api');
 
 /**
- * Takes out of the messages of the libraries what Instagram answers: only its
- * reason is kept.
+ * Of what the library says, only what it asks for and why it was refused:
+ * `GET /api/v1/direct_v2/threads/#/ failed: login_required`.
  */
-export const hideAnswers = (text: string): string =>
-	text.replace(/( failed: )(.+)$/s, (_, start: string, answer: string) => {
-		const reason = /"message":"([^"]*)"/.exec(answer)?.[1];
-		return `${start}${reason ?? '(answer not kept)'}`;
-	});
+export function describeRequest(text: string): string | undefined {
+	const request = /Request(?:ing)? ([A-Z]+) (\S+)(?: failed: (.*))?/s.exec(
+		text,
+	);
+	if (!request) return undefined;
 
-/**
- * Puts in the logs of the app, and not on the screen, what the libraries say of
- * their requests. `DEBUG` chooses which ones, but never those with everything
- * people write to each other, and who is asking for it.
- */
-export function captureLibraryLogs(names = process.env['DEBUG'] ?? 'ig:*') {
+	const [, method, address, answer] = request;
+	const what = `${method} ${describeEndpoint(address!)}`;
+	if (answer === undefined) return what;
+
+	// A reason is a code. Anything else can be about someone
+	const reason = /"message":"([a-z]+(?:_[a-z]+)+)"/.exec(answer)?.[1];
+	return `${what} failed: ${reason ?? '(answer not kept)'}`;
+}
+
+/** Puts in the logs of the app, and not on the screen, what the library asks. */
+export function captureLibraryLogs() {
 	debug.log = (...values: unknown[]) => {
-		logger.debug(hideAnswers(util.format(...values)));
+		const request = describeRequest(util.format(...values));
+		if (request) logger.debug(request);
 	};
 
-	debug.enable(`${names},-ig:mqtt:*`);
+	// The others say everything people write to each other
+	debug.enable('ig:request');
 }

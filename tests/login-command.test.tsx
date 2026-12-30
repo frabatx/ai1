@@ -85,7 +85,6 @@ test.serial(
 					return {
 						success: false,
 						verificationMessage: 'Enter the code of your app',
-						verificationMethod: 'totp',
 					};
 				},
 				async submitLoginCode(code) {
@@ -104,9 +103,13 @@ test.serial(
 		// Twice: only one login must start
 		await press(`${ENTER}`, ENTER);
 		t.true(getFrame().includes('Enter the code of your app'));
-		await press('123456', ENTER);
+		// Also one of the codes for when the phone is lost
+		await press('123456');
+		t.false(getFrame().includes('123456'));
+		await press(ENTER);
 		t.true(getFrame().includes('Logged in as @alice'));
-		t.deepEqual(asked, [['alice', 'hidden', {otpMethod: 'sms'}], '123456']);
+		t.is(process.exitCode, undefined);
+		t.deepEqual(asked, [['alice', 'hidden', {isBySms: true}], '123456']);
 	},
 );
 
@@ -118,6 +121,52 @@ test.serial('what goes wrong is said', async t => {
 	});
 	await press('alice', ENTER, 'hidden', ENTER);
 	t.true(getFrame().includes('Not logged in: Wrong password'));
+	t.is(process.exitCode, 1);
+	process.exitCode = undefined;
+});
+
+test.serial('a login that cannot be kept is not a login', async t => {
+	const {prototype} = InstagramAccount;
+	const {imitateOpening} = prototype;
+	const keyFile = process.env['AI1_KEY_FILE']!;
+	t.teardown(() => {
+		prototype.imitateOpening = imitateOpening;
+		process.env['AI1_KEY_FILE'] = keyFile;
+	});
+	let isWorking = true;
+	prototype.imitateOpening = async () => isWorking;
+	const logIn = async () => {
+		const account = new InstagramAccount('erin');
+		account.ig.state.generateDevice('erin');
+		Object.assign(account.ig.challenge, {
+			async sendSecurityCode() {
+				// Whatever it is, it is right
+			},
+		});
+		return account.sendChallengeCode('123456');
+	};
+
+	// Not a file: the key cannot be there
+	process.env['AI1_KEY_FILE'] = dataDir;
+	await fs.mkdir(dataDir, {recursive: true});
+	const {success, error} = await logIn();
+	t.false(success);
+	t.regex(error!, /could not keep it: Cannot use the key/);
+	t.not(getSavedUsername(), 'erin');
+
+	process.env['AI1_KEY_FILE'] = keyFile;
+	t.deepEqual(await logIn(), {success: true, username: 'erin'});
+	t.is(getSavedUsername(), 'erin');
+	isWorking = false;
+	t.like(await logIn(), {success: false});
+
+	// Without its key it cannot be opened, and a new one would not help
+	await fs.rm(keyFile);
+	t.like(await new InstagramAccount('erin').resume(), {
+		error: 'The key of this session is gone',
+	});
+	await t.throwsAsync(fs.access(keyFile), {code: 'ENOENT'});
+	await saveUsername(undefined);
 });
 
 test.serial('a session that works is not replaced', async t => {

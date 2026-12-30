@@ -1,5 +1,6 @@
 import {IgCheckpointError} from 'instagram-private-api';
 import {IgApiClientExt} from 'instagram_mqtt';
+import {ChangedFileError} from '../../storage/secret-file.js';
 import {getErrorText} from '../../utils/error-text.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import {
@@ -26,7 +27,6 @@ export type LoginResult = {
 	checkpointError?: IgCheckpointError;
 	/** Set when Instagram asks for a verification code; pass it to `submitLoginCode` */
 	verificationMessage?: string;
-	verificationMethod?: 'totp' | 'sms' | 'security_code';
 };
 
 /** Runs a step of the login: what goes wrong is an answer, not an error */
@@ -114,7 +114,7 @@ export class InstagramAccount {
 	public async login(
 		username: string,
 		password: string,
-		{otpMethod}: {otpMethod?: 'sms' | 'totp'} = {},
+		options: {isBySms?: boolean} = {},
 	): Promise<LoginResult> {
 		return toResult('logging in', async () => {
 			this.setUsername(username);
@@ -126,7 +126,7 @@ export class InstagramAccount {
 			// so log in through the app's current Bloks (CAA) flow instead.
 			this.caaLogin = new CaaLogin(this.ig);
 			return this.toLoginResult(
-				await this.caaLogin.login(username, password, {otpMethod}),
+				await this.caaLogin.login(username, password, options),
 			);
 		});
 	}
@@ -185,17 +185,21 @@ export class InstagramAccount {
 	private keepSession(): void {
 		if (this.isKeepingSession) return;
 		this.isKeepingSession = true;
-		this.ig.request.end$.subscribe(async () => this.saveSession());
+		const saving = this.ig.request.end$.subscribe(async () => {
+			try {
+				await this.saveSession();
+			} catch (error) {
+				logger.error('The session was not saved', error);
+				// Logged out, or in again, from another window: that one counts
+				if (error instanceof ChangedFileError) saving.unsubscribe();
+			}
+		});
 	}
 
 	private async saveSession(): Promise<void> {
-		try {
-			await this.store?.saveSession(
-				(await this.ig.state.serialize()) as Record<string, unknown>,
-			);
-		} catch (error) {
-			logger.error('The session was not saved', error);
-		}
+		await this.store?.saveSession(
+			(await this.ig.state.serialize()) as Record<string, unknown>,
+		);
 	}
 
 	/** What the official app does before showing where to write the password. */
@@ -228,7 +232,6 @@ export class InstagramAccount {
 				return {
 					success: false,
 					verificationMessage: outcome.message,
-					verificationMethod: outcome.method,
 				};
 			}
 
@@ -241,10 +244,20 @@ export class InstagramAccount {
 	private async finishLogin(): Promise<LoginResult> {
 		const {username} = this;
 		this.caaLogin = undefined;
-		await this.saveSession();
+		try {
+			await this.saveSession();
+			await saveUsername(username);
+		} catch (error) {
+			logger.error('The new session was not saved', error);
+			return {
+				success: false,
+				error: `Instagram let you in, but this computer could not keep it: ${getErrorText(error)}`,
+			};
+		}
+
 		this.keepSession();
-		await saveUsername(username);
-		await this.imitateOpening();
-		return {success: true, username};
+		return (await this.imitateOpening())
+			? {success: true, username}
+			: {success: false, error: 'Instagram ended the session at once'};
 	}
 }

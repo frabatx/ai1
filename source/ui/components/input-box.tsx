@@ -268,7 +268,8 @@ export default function InputBox({
 	};
 
 	/** @param before - What was there when the text was asked for */
-	const insertText = (text: string, before = messageRef.current) => {
+	const insertText = (pasted: string, before = messageRef.current) => {
+		const text = sanitizeText(pasted);
 		const {current} = messageRef;
 		// What was typed while waiting goes after it
 		const position = current.startsWith(before)
@@ -297,7 +298,7 @@ export default function InputBox({
 		const text = await onPaste();
 		isPastingRef.current = false;
 		// The chat may have been left meanwhile
-		if (text && isMountedRef.current) insertText(sanitizeText(text), before);
+		if (text && isMountedRef.current) insertText(text, before);
 	};
 
 	usePasteEvents(

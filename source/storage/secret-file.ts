@@ -1,13 +1,8 @@
 import {Buffer} from 'node:buffer';
-import {
-	createCipheriv,
-	createDecipheriv,
-	randomBytes,
-	randomUUID,
-} from 'node:crypto';
+import {createCipheriv, createDecipheriv, randomBytes} from 'node:crypto';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import {getSecretKey} from './secret-key.js';
+import {readIfThere, writeWhole} from './write-whole.js';
 
 const ALGORITHM = 'aes-256-gcm';
 // Changes if the format does
@@ -44,11 +39,22 @@ export function unlock(
 	);
 	decipher.setAAD(Buffer.from(name));
 	decipher.setAuthTag(file.subarray(nonceEnd, tagEnd));
-	return Buffer.concat([
-		decipher.update(file.subarray(tagEnd)),
-		decipher.final(),
-	]).toString('utf8');
+	const content = decipher.update(file.subarray(tagEnd));
+	try {
+		return Buffer.concat([content, decipher.final()]).toString('utf8');
+	} catch (error) {
+		throw new Error('The key of this computer does not open this file', {
+			cause: error,
+		});
+	}
 }
+
+/** Someone else has changed or removed a file since it was last seen here */
+export class ChangedFileError extends Error {
+	override name = 'ChangedFileError';
+}
+
+type Seen = {readonly text: string; readonly data: Uint8Array};
 
 /**
  * A file with a secret, such as what keeps someone logged in. Without the key,
@@ -57,31 +63,33 @@ export function unlock(
 export class SecretFile {
 	private readonly filePath: string;
 	private readonly name: string;
-	private readonly getKey: () => Promise<Uint8Array>;
-	private key: Promise<Uint8Array> | undefined;
-	private written: string | undefined;
+	private readonly getKey: typeof getSecretKey;
+	private key: Uint8Array | undefined;
+	/** The file as it was read or written here the last time */
+	private seen: Seen | undefined;
 	private pending: Promise<void> = Promise.resolve();
 
 	constructor(filePath: string, name: string, getKey = getSecretKey) {
 		this.filePath = filePath;
 		this.name = name;
-		this.getKey = async () => getKey();
+		this.getKey = getKey;
 	}
 
 	/** What is inside, or nothing if there is no file. */
 	public async read(): Promise<string | undefined> {
-		let data;
-		try {
-			data = await fs.readFile(this.filePath);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-			throw error;
-		}
+		const data = await readIfThere(this.filePath);
+		if (!data) return undefined;
 
-		this.written = unlock(await this.loadKey(), this.name, data);
-		return this.written;
+		this.key ??= await this.getKey({isNew: false});
+		const text = unlock(this.key, this.name, data);
+		this.seen = {text, data};
+		return text;
 	}
 
+	/**
+	 * The first time it can take the place of another one. Then only of its own:
+	 * what someone else has removed must not come back.
+	 */
 	public async write(text: string): Promise<void> {
 		// One at a time, and the last one stays
 		const writing = this.pending.then(async () => this.replace(text));
@@ -91,36 +99,23 @@ export class SecretFile {
 
 	public async remove(): Promise<void> {
 		await this.pending;
-		this.written = undefined;
+		this.seen = undefined;
 		await fs.rm(this.filePath, {force: true});
 	}
 
-	private async loadKey(): Promise<Uint8Array> {
-		this.key ??= this.getKey();
-		try {
-			return await this.key;
-		} catch (error) {
-			// The Keychain can be unlocked the next time
-			this.key = undefined;
-			throw error;
-		}
-	}
-
 	private async replace(text: string): Promise<void> {
-		if (text === this.written) return;
+		const {seen} = this;
+		if (text === seen?.text) return;
 
-		const data = lock(await this.loadKey(), this.name, text);
-		await fs.mkdir(path.dirname(this.filePath), {recursive: true, mode: 0o700});
-		// Whole or not at all, whenever the app closes
-		const temporary = `${this.filePath}.${randomUUID()}`;
-		try {
-			await fs.writeFile(temporary, data, {mode: 0o600});
-			await fs.rename(temporary, this.filePath);
-		} catch (error) {
-			await fs.rm(temporary, {force: true});
-			throw error;
-		}
-
-		this.written = text;
+		this.key ??= await this.getKey({isNew: true});
+		const data = lock(this.key, this.name, text);
+		await writeWhole(this.filePath, data, async () => {
+			if (!seen) return;
+			const current = await readIfThere(this.filePath);
+			if (!current || !Buffer.from(seen.data).equals(current)) {
+				throw new ChangedFileError('Another window has changed this file');
+			}
+		});
+		this.seen = {text, data};
 	}
 }

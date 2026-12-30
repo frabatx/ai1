@@ -1,6 +1,7 @@
 import {Buffer} from 'node:buffer';
 import type {IgApiClient} from 'instagram-private-api';
 import {isUncertain, UncertainSendError} from '../../chat/send-problem.js';
+import {isOffline} from '../../utils/error-text.js';
 import {makeSendingId, type Photo, type PhotoView} from '../../media/photo.js';
 import {RequestLimitError} from './request-guard.js';
 import {
@@ -157,18 +158,18 @@ const TIMED_OUT = 408;
 
 /**
  * Tells a refusal from an answer that never came or makes no sense: after one
- * of these the photo may be there, or arrive later.
+ * of these what was sent may be there, or arrive later.
  */
-export function explainLostAnswer(error: unknown): unknown {
+export function explainLostAnswer(what: string, error: unknown): unknown {
 	const isNeverSent =
-		isUntrustedServerError(error) || error instanceof RequestLimitError;
+		isUntrustedServerError(error) ||
+		isOffline(error) ||
+		error instanceof RequestLimitError;
 	if (isNeverSent || isUncertain(error)) return error;
 
 	const {statusCode = 0} =
 		(error as {response?: {statusCode?: number}} | undefined)?.response ?? {};
 	const isRefused =
 		statusCode >= 400 && statusCode < 500 && statusCode !== TIMED_OUT;
-	return isRefused
-		? error
-		: new UncertainSendError('The photo', {cause: error});
+	return isRefused ? error : new UncertainSendError(what, {cause: error});
 }

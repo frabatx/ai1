@@ -77,16 +77,16 @@ For who is used to vim, `chat.vimKeys` makes `Esc` go from writing to the messag
 
 While writing:
 
-| Command                   | What it does                                                                     |
-| ------------------------- | -------------------------------------------------------------------------------- |
-| `:reply`, `:react [😀]`   | Answers or reacts to the selected message; `:react :heart:` works too            |
-| `:unsend`                 | Takes back the selected message                                                  |
-| `:view [number]`          | Opens a photo, video or reel, or plays a voice message: the number is next to it |
-| `:download [path]`        | Saves the selected media; a file that is already there is left as it is          |
-| `:upload <path>`          | Sends a photo or a video                                                         |
-| `:accept`                 | Accepts a request, which can't be answered before                                |
-| `:settings`               | Changes the settings without leaving the app                                     |
-| `#path/to/file` in a text | Sends that photo, or adds that text file at the end of the message               |
+| Command                    | What it does                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------- |
+| `:reply`, `:react [😀]`    | Answers or reacts to the selected message; `:react :heart:` works too            |
+| `:unsend`                  | Takes back the selected message                                                  |
+| `:view [number]`           | Opens a photo, video or reel, or plays a voice message: the number is next to it |
+| `:download [path]`         | Saves the selected media; a file that is already there is left as it is          |
+| `:upload <path>`           | Sends a photo, or an MP4 or MOV video                                            |
+| `:accept`                  | Accepts a request, which can't be answered before                                |
+| `:settings`                | Changes the settings without leaving the app                                     |
+| `#path/to/photo` in a text | Sends that photo, and then the text                                              |
 
 ## Settings
 
@@ -113,7 +113,7 @@ Press `s` in the list, or use `ai1 config <key> <value>`:
 
 What the app does with your messages is in [docs/privacy.md](docs/privacy.md). In short:
 
-- Messages, photos and voice messages stay in memory and are never written to the disk, unless you download them.
+- Messages, photos, videos and voice messages stay in memory and are never written to the disk, unless you download them.
 - What keeps you logged in is encrypted, and its key is in the Keychain of macOS.
 - Every connection must reach a server of the service whose certificate really belongs to it: a proxy that reads the traffic is refused before anything of yours is sent.
 - There is no telemetry, and no server of this project: the app talks only to the services you log in to.

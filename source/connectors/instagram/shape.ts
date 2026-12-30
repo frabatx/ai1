@@ -75,6 +75,17 @@ const describePath = (path: string) =>
 		.map(part => (PATH_PARTS.has(part) ? part : /^\d+$/.test(part) ? '#' : '…'))
 		.join('/');
 
+/** `/api/v1/direct_v2/threads/#/items/#/`, without what is being looked for */
+export const describeEndpoint = (address: string): string =>
+	new URL(address, 'https://i.instagram.com').pathname
+		.split('/')
+		.map((part, index, parts) =>
+			/^(?:v1|direct_v2|[a-z_]*)$/.test(part) && parts[index - 1] !== 'users'
+				? part
+				: '#',
+		)
+		.join('/');
+
 const HOSTS = new Set([
 	'www.instagram.com',
 	'instagram.com',

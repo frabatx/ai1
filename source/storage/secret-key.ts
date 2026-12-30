@@ -1,5 +1,6 @@
 import {spawn} from 'node:child_process';
 import {randomBytes, randomUUID} from 'node:crypto';
+import {constants, type Stats} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -71,15 +72,38 @@ export const keychain: KeyStore = {
 	},
 };
 
+/** Windows has no such permissions, and no users with a number */
+const isPrivate = (stats: Stats): boolean =>
+	process.platform === 'win32' ||
+	(stats.isFile() &&
+		stats.uid === process.getuid?.() &&
+		(stats.mode & 0o077) === 0);
+
 /** A file only its owner can read, where there is no Keychain. */
 export const makeKeyFile = (filePath: string): KeyStore => ({
 	async read() {
+		let file;
 		try {
-			const key = await fs.readFile(filePath, 'utf8');
+			file = await fs.open(
+				filePath,
+				constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+			);
+			const stats = await file.stat();
+			if (!isPrivate(stats)) {
+				throw new Error('it must be a file that only you can read');
+			}
+
+			const key = await file.readFile('utf8');
 			return key.trim();
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-			throw error;
+			const {code, message} = error as NodeJS.ErrnoException;
+			if (code === 'ENOENT') return undefined;
+			const reason = code === 'ELOOP' ? 'it is a link' : message;
+			throw new Error(`Cannot use the key in ${filePath}: ${reason}`, {
+				cause: error,
+			});
+		} finally {
+			await file?.close();
 		}
 	},
 	async add(key) {
@@ -117,9 +141,18 @@ async function makeKey(store: KeyStore): Promise<string> {
 	}
 }
 
-/** Reads the key, or makes one the first time. */
-export async function getSecretKey(store = getKeyStore()): Promise<Uint8Array> {
-	const key = (await store.read()) ?? (await makeKey(store));
+/**
+ * Reads the key.
+ *
+ * @param isNew - Makes one if there is none: only to lock, since a new one opens
+ * nothing
+ */
+export async function getSecretKey(
+	{isNew}: {isNew: boolean},
+	store = getKeyStore(),
+): Promise<Uint8Array> {
+	const key = (await store.read()) ?? (isNew ? await makeKey(store) : '');
+	if (!key) throw new Error('The key of this session is gone');
 	if (!KEY_PATTERN.test(key)) throw new Error('The key is not a valid one');
 	return Uint8Array.from(key.match(/../g)!, byte => Number.parseInt(byte, 16));
 }

@@ -4,7 +4,7 @@ import {Box, Text} from 'ink';
 import Image, {useTerminalInfo} from 'ink-picture';
 import {PHOTO_VIEWS} from '../../media/photo.js';
 import {fitInArea} from '../../media/video-player.js';
-import {useImageProtocol} from '../hooks/use-image-protocol.js';
+import {getImageProtocol} from '../image-protocol.js';
 import type {PhotoDraft} from '../hooks/use-photo-draft.js';
 
 type PhotoDraftViewProperties = {
@@ -19,7 +19,7 @@ export default function PhotoDraftView({
 	draft: {photo, view, isSending, isUncertain},
 	hasPreview,
 }: PhotoDraftViewProperties) {
-	const imageProtocol = useImageProtocol();
+	const imageProtocol = getImageProtocol();
 	const {cellWidth, cellHeight} = useTerminalInfo();
 	const file = useMemo(() => Buffer.from(photo.data), [photo.data]);
 	const size = fitInArea(photo, {...MAX_CELLS, cellWidth, cellHeight});

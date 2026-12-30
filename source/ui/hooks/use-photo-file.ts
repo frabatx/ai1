@@ -9,6 +9,7 @@ import {useConnector} from '../context/connector-context.js';
 
 // The thumbnails of a few chats, or a dozen photos seen whole
 const MAX_PHOTOS = 150;
+const MAX_BYTES = 200 * 1024 * 1024;
 
 // eslint-disable-next-line @typescript-eslint/no-restricted-types -- what the picture component takes
 type PhotoData = Buffer;
@@ -22,6 +23,18 @@ function getPhotos(connector: Connector): Map<string, PhotoData> {
 	const photos = new Map<string, PhotoData>();
 	photosByConnector.set(connector, photos);
 	return photos;
+}
+
+/** Keeps a photo, forgetting the oldest ones when they take too much memory. */
+function keep(photos: Map<string, PhotoData>, ref: string, data: PhotoData) {
+	remember(photos, ref, data, MAX_PHOTOS);
+	let size = 0;
+	for (const {length} of photos.values()) size += length;
+	for (const [oldest, {length}] of photos) {
+		if (size <= MAX_BYTES) return;
+		photos.delete(oldest);
+		size -= length;
+	}
 }
 
 type PhotoFile = {
@@ -45,7 +58,7 @@ export function usePhotoFile(file: MediaFile | undefined): PhotoFile {
 		const load = async () => {
 			try {
 				const data = Buffer.from(await readAll(download));
-				remember(photos, ref, data, MAX_PHOTOS);
+				keep(photos, ref, data);
 				if (isCurrent) setLoaded({ref, data});
 			} catch (error) {
 				if (isCurrent) setLoaded({ref, problem: getErrorText(error)});
@@ -60,5 +73,8 @@ export function usePhotoFile(file: MediaFile | undefined): PhotoFile {
 	}, [connector, photos, ref]);
 
 	if (ref === undefined) return {};
-	return loaded.ref === ref ? loaded : {data: photos.get(ref)};
+	// Someone else may have loaded it after a failure here
+	const data = photos.get(ref);
+	if (data) return {data};
+	return loaded.ref === ref ? loaded : {};
 }

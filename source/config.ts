@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import yaml from 'js-yaml';
+import {readIfThere, writeWhole} from './storage/write-whole.js';
 import {expandTilde} from './utils/path-utils.js';
 
 const APP_NAME = 'ai1';
@@ -37,6 +38,20 @@ type Section = Record<string, unknown>;
 const isSection = (value: unknown): value is Section =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Changes a setting, or forgets it when it is `undefined`. */
+function change(
+	content: Section,
+	[section, name]: readonly [section: string, name: string],
+	value: unknown,
+): Section {
+	const {[section]: old, ...others} = content;
+	const {[name]: _old, ...values} = isSection(old) ? old : {};
+	if (value !== undefined) values[name] = value;
+	return Object.keys(values).length > 0
+		? {...others, [section]: values}
+		: others;
+}
+
 /**
  * What the user has changed, by section, as in `chat.previews`. The defaults are
  * not written: who asks for something says what it is when it was never set.
@@ -49,7 +64,7 @@ export class ConfigManager {
 
 	private static instance: ConfigManager | undefined;
 	private readonly paths = getDefaultPaths();
-	private sections = new Map<string, Section>();
+	private content: Section = {};
 	private pendingSave: Promise<void> = Promise.resolve();
 
 	private constructor() {
@@ -58,43 +73,31 @@ export class ConfigManager {
 
 	/** Reads the file, or throws if it is there but cannot be understood. */
 	public async initialize(): Promise<void> {
-		const {configFile} = this.paths;
-		let content: unknown;
-		try {
-			content = yaml.load(await fs.readFile(configFile, 'utf8')) ?? {};
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-			// Going on would write over what is there at the first change
-			const {message} = error as Error;
-			throw new Error(`Cannot read ${configFile}: ${message}`, {cause: error});
-		}
-
-		if (!isSection(content)) {
-			throw new Error(`Cannot read ${configFile}: there are no settings in it`);
-		}
-
-		this.sections = new Map(
-			Object.entries(content).filter((entry): entry is [string, Section] =>
-				isSection(entry[1]),
-			),
-		);
+		this.content = await this.read();
 	}
 
-	public get<T>(key: string, fallback: T): T {
+	/** Whatever is written there, also by hand: it can be anything. */
+	public get(key: string): unknown {
 		const [section, name] = this.split(key);
-		const values = this.sections.get(section) ?? {};
-		return Object.hasOwn(values, name) ? (values[name] as T) : fallback;
+		const values = Object.hasOwn(this.content, section)
+			? this.content[section]
+			: undefined;
+		return isSection(values) && Object.hasOwn(values, name)
+			? values[name]
+			: undefined;
 	}
 
 	/** Changes a setting at once, and then in the file; `undefined` forgets it. */
 	public async set(key: string, value: unknown): Promise<void> {
-		const [section, name] = this.split(key);
-		const {[name]: _old, ...others} = this.sections.get(section) ?? {};
-		this.sections.set(
-			section,
-			value === undefined ? others : {...others, [name]: value},
-		);
-		await this.save();
+		const place = this.split(key);
+		this.content = change(this.content, place, value);
+		// One at a time, on what is there now: another window can have changed it
+		const saving = this.pendingSave.then(async () => {
+			const latest = change(await this.read(), place, value);
+			await writeWhole(await this.findFile(), yaml.dump(latest));
+		});
+		this.pendingSave = saving.catch(() => undefined);
+		return saving;
 	}
 
 	/** Sessions, downloads and whatever else must outlive the app */
@@ -114,8 +117,10 @@ export class ConfigManager {
 	}
 
 	private getDirectory(key: string, fallback: string): string {
-		const chosen = this.get<string | undefined>(key, undefined);
-		return chosen ? path.resolve(expandTilde(chosen)) : fallback;
+		const chosen = this.get(key);
+		return typeof chosen === 'string' && chosen
+			? path.resolve(expandTilde(chosen))
+			: fallback;
 	}
 
 	private split(key: string): [section: string, name: string] {
@@ -127,19 +132,27 @@ export class ConfigManager {
 		return [section, name];
 	}
 
-	private async save(): Promise<void> {
-		// One write at a time, or quick changes could mix in the file
-		const saving = this.pendingSave.then(async () => {
-			const {configFile} = this.paths;
-			await fs.mkdir(path.dirname(configFile), {recursive: true, mode: 0o700});
-			const sections = [...this.sections].filter(
-				([, values]) => Object.keys(values).length > 0,
-			);
-			await fs.writeFile(configFile, yaml.dump(Object.fromEntries(sections)), {
-				mode: 0o600,
-			});
-		});
-		this.pendingSave = saving.catch(() => undefined);
-		return saving;
+	private async read(): Promise<Section> {
+		const {configFile} = this.paths;
+		// Going on would write over what is there at the first change
+		const fail = (reason: string, cause?: unknown) =>
+			new Error(`Cannot read ${configFile}: ${reason}`, {cause});
+		let content: unknown;
+		try {
+			const data = await readIfThere(configFile);
+			content = data && yaml.load(new TextDecoder().decode(data));
+		} catch (error) {
+			throw fail((error as Error).message, error);
+		}
+
+		content ??= {};
+		if (!isSection(content)) throw fail('there are no settings in it');
+		return content;
+	}
+
+	/** Where it really is, for who keeps it with their other settings. */
+	private async findFile(): Promise<string> {
+		const {configFile} = this.paths;
+		return fs.realpath(configFile).catch(() => configFile);
 	}
 }

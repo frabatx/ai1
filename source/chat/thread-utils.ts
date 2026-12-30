@@ -42,52 +42,17 @@ export function getMessagePreviewText(message: Message): string {
 	}
 }
 
-export type UpdateThreadByMessageOptions = {
-	/**
-	 * Whether to mark the thread as unread
-	 * @default preserve the thread's existing unread state
-	 */
-	readonly markAsUnread?: boolean;
-};
-
-/**
- * Updates a thread based on a message and moves it to the top of the list.
- *
- * @param threads - Current thread list
- * @param message - New message
- * @param options - Update options
- * @returns Updated thread list (returns original if thread not found)
- */
+/** Moves the chat of a message to the top, if it is in the list. */
 export function updateThreadByMessage(
 	threads: Thread[],
 	message: Message,
-	options?: UpdateThreadByMessageOptions,
 ): Thread[] {
-	const threadIndex = threads.findIndex(
-		thread => thread.id === message.threadId,
-	);
-
-	if (threadIndex === -1) {
-		// Return original if thread not found (preserve immutability)
-		return threads;
-	}
-
-	const updatedThreads = [...threads];
-	const threadToUpdate = updatedThreads[threadIndex]!;
-
-	// Update thread: last activity, last message, unread status
-	const updatedThread: Thread = {
-		...threadToUpdate,
-		lastActivity: message.timestamp,
-		lastMessage: message,
-		unread: options?.markAsUnread ?? threadToUpdate.unread,
-	};
-
-	// Move to top (splice + unshift)
-	updatedThreads.splice(threadIndex, 1);
-	updatedThreads.unshift(updatedThread);
-
-	return updatedThreads;
+	const thread = threads.find(({id}) => id === message.threadId);
+	if (!thread) return threads;
+	return [
+		{...thread, lastActivity: message.timestamp, lastMessage: message},
+		...threads.filter(other => other !== thread),
+	];
 }
 
 /** Every chat once, keeping the first of two with the same id. */

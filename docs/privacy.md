@@ -14,10 +14,13 @@
 
 All of them can be read only by the user of the computer who made them.
 
-- **Session**: AES-256-GCM, with a random key that is in the Keychain on macOS. Where there is no Keychain the key is in a file next to the data: it protects a session copied on its own, not one copied with its key. `AI1_KEY_FILE` puts it elsewhere.
-- **View-once media** is never saved, and its sender is always told. While a video plays, FFmpeg may keep it in a temporary file without a name, which goes away with it.
+- **Session**: AES-256-GCM, with a random key that is in the Keychain on macOS. Where there is no Keychain the key is in a file next to the data: it protects a session copied on its own, not one copied with its key. `AI1_KEY_FILE` puts it elsewhere. A key file that others can read is refused, and without its key a session can't be opened: log in again.
+- **More windows**: a session removed or changed by another window is not written again by the ones still open.
+- **View-once media** is never saved, and its sender is always told.
+- **Sounds and videos** go to FFmpeg through a pipe. When the index of a video is at its end, `media/mp4-index.ts` moves it first in memory, so that FFmpeg needs no temporary file.
 - **Desktop notifications** are off at the start: the name and the message go through the notification center of the system, which can keep them.
-- **Logs** have requests, times and reasons of the errors. Not the texts, nor what is searched, nor who the chats are with: `utils/logger.ts` takes out what is in the addresses, and `connectors/instagram/library-logs.ts` the answers.
+- **Logs** have only words of the app, times, and the kind of each error with its code (`describeError`), never its message: that can say who and what. Of the requests, `connectors/instagram/library-logs.ts` writes the address without names, numbers and searches, and the reason of a refusal when it is a code such as `login_required`.
+- **Settings** written by hand that make no sense count as the ones that protect more. `ai1 config` says so.
 
 ## While they travel
 
@@ -26,7 +29,7 @@ All of them can be read only by the user of the computer who made them.
 - the server must be one of Instagram (`known-servers.ts`);
 - its certificate must come from one of the public authorities that Node.js brings with it, not from one added to the computer, and must belong to Meta.
 
-Otherwise the connection is closed before anything is sent. So a company proxy, or an antivirus that reads encrypted traffic, makes the app stop rather than go through it. `instagram.strictConnection` turns this off for who needs that proxy and trusts it; certificates are still checked by Node.js, with those added to the computer.
+Otherwise the connection is closed before anything is sent. A redirect is never followed, and the proxies in the environment (`HTTPS_PROXY`) are not used. So a company proxy, or an antivirus that reads encrypted traffic, makes the app stop rather than go through it. `instagram.strictConnection` turns this off for who needs that proxy and trusts it; certificates are still checked by Node.js, with those added to the computer.
 
 GIFs are kept by Giphy: they are not loaded until `instagram.gifs` is on. What is opened in the browser with `o` follows the rules of the browser.
 
@@ -40,6 +43,6 @@ The settings (`s` in the list) show which servers were reached and who they belo
 
 ## For who writes code
 
-- Nothing of a message goes in a log, in an error that ends in a log, in a file or in a test. That includes names, ids and addresses of media.
+- Nothing of a message goes in a log, in a file or in a test. That includes names, ids and addresses of media. An error goes to the logger as it is, as the second argument: never put its message in the text.
 - No telemetry, no servers other than those of the service.
 - Never add something that hides from the others what the official app would show them.

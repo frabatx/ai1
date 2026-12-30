@@ -1,12 +1,18 @@
 import {explainUntrustedServer} from './secure-connections.js';
+import {isTrustedAddress} from './trusted-media.js';
 
 /** Asks the servers of Instagram for a photo, a video or a voice message. */
 export async function* fetchMedia(
 	address: string,
 	signal: AbortSignal,
 ): AsyncGenerator<Uint8Array> {
+	// Also when the strict connection is off
+	if (!isTrustedAddress(address)) {
+		throw new Error('This media is not on a server of Instagram');
+	}
+
 	const response = await explainUntrustedServer(async () =>
-		fetch(address, {signal}),
+		fetch(address, {signal, redirect: 'error'}),
 	);
 	if (!response.ok || !response.body) {
 		const {status} = response;

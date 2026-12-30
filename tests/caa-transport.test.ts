@@ -4,13 +4,6 @@ import http2 from 'node:http2';
 import test from 'ava';
 import {CaaTransport} from '../source/connectors/instagram/caa-transport.js';
 
-test.serial('CaaTransport closes and invalidates session on close()', t => {
-	const transport = new CaaTransport('example.com');
-	t.notThrows(() => {
-		transport.close();
-	});
-});
-
 test.serial('CaaTransport resets session when stream times out', async t => {
 	const transport = new CaaTransport('example.com');
 	let destroyed = false;

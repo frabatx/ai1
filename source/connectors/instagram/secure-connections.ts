@@ -64,6 +64,8 @@ export const secureRequestOptions = {
 	strictSSL: true,
 	followRedirect: false,
 	followAllRedirects: false,
+	// Not even the one in the settings of the computer
+	proxy: null,
 	timeout: 60_000,
 } as const;
 

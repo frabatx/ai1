@@ -7,6 +7,7 @@ import test from 'ava';
 import {Jimp} from 'jimp';
 import type {ChatCommandContext} from '../source/chat/chat-commands.js';
 import type {ChatState} from '../source/chat/types.js';
+import {notLoadedMessage} from '../source/utils/error-text.js';
 import {FakeConnector, makeMessage, makeThread} from './_fake-chat.js';
 import {dataDir} from './_temporary-home.js';
 
@@ -19,6 +20,7 @@ function makeContext(changes: Partial<ChatState> = {}) {
 	const connector = new FakeConnector();
 	const context: ChatCommandContext = {
 		connector,
+		isReady: true,
 		chatState: {
 			messages: [],
 			currentThread: thread,
@@ -50,14 +52,11 @@ test.before(async () => {
 
 test(':upload sends a photo however its path is written', async t => {
 	const photo = path.join(directory, 'my photo.png');
-	// Autocomplete adds a "#", and what is typed is split at the spaces
+	// Autocomplete adds a "#"
 	for (const typed of [photo, `"${photo}"`, `'${photo}'`, `#${photo}`]) {
 		const {connector, context} = makeContext();
 		// eslint-disable-next-line no-await-in-loop
-		const result = await chatCommands['upload']!.handler(
-			typed.split(' '),
-			context,
-		);
+		const result = await chatCommands['upload']!.handler(typed, context);
 		t.is(result, `Image uploaded: ${photo}`);
 		t.deepEqual(connector.names(), ['photo alice 40x30 keep']);
 	}
@@ -65,12 +64,12 @@ test(':upload sends a photo however its path is written', async t => {
 
 test(':upload sends a video, and nothing else', async t => {
 	const {connector, context} = makeContext();
-	const upload = async (...typed: string[]) =>
+	const upload = async (typed = '') =>
 		chatCommands['upload']!.handler(typed, context);
 	const video = path.join(directory, 'clip.mp4');
 	t.is(await upload(video), `Video uploaded: ${video}`);
 	t.deepEqual(await upload('document.pdf'), {
-		notDone: 'Unsupported file type. Please upload an image or video.',
+		notDone: 'Only photos and MP4 or MOV videos can be sent',
 	});
 	t.is(await upload(), 'Usage: :upload <path-to-file>');
 	await t.throwsAsync(upload(path.join(directory, 'missing.mp4')));
@@ -93,7 +92,7 @@ test(':download never writes over a file', async t => {
 		messages: [message],
 		selectedMessageId: message.id,
 	});
-	const download = async (...typed: string[]) =>
+	const download = async (typed = '') =>
 		chatCommands['download']!.handler(typed, context);
 
 	// Whatever its id is, it stays in the folder
@@ -143,6 +142,43 @@ test('commands that would answer a request are refused until it is accepted', as
 	const view = await parseAndDispatchChatCommand(':view', context);
 	t.true(view.isDone);
 	t.deepEqual(connector.names(), []);
+});
+
+test('nothing leaves before the chat is loaded', async t => {
+	// Someone found by searching has no chat yet: it would go nowhere, or worse
+	const {connector, context} = makeContext();
+	const photo = path.join(directory, 'my photo.png');
+	for (const command of [
+		`:upload ${photo}`,
+		':react',
+		':unsend',
+		':reply hi',
+	]) {
+		// eslint-disable-next-line no-await-in-loop
+		const result = await parseAndDispatchChatCommand(command, {
+			...context,
+			isReady: false,
+		});
+		t.like(result, {isDone: false, systemMessage: notLoadedMessage});
+	}
+
+	t.deepEqual(connector.names(), []);
+});
+
+test('an answer is sent as it was written', async t => {
+	const message = makeMessage('alice', 'one');
+	const answers: string[][] = [];
+	const {context} = makeContext({
+		messages: [message],
+		selectedMessageId: message.id,
+	});
+	await parseAndDispatchChatCommand(':reply  two\n  lines', {
+		...context,
+		async onReply(text, original) {
+			answers.push([text, original.id]);
+		},
+	});
+	t.deepEqual(answers, [['two\n  lines', message.id]]);
 });
 
 test('what is not done says so, to give the text back', async t => {

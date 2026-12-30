@@ -65,12 +65,8 @@ export function applyCurrentDevice(ig: IgApiClient, seed: string): void {
 }
 
 export type CaaLoginOutcome =
-	| {status: 'success'; username?: string}
-	| {
-			status: 'code_required';
-			message: string;
-			method?: 'totp' | 'sms' | 'security_code';
-	  }
+	| {status: 'success'}
+	| {status: 'code_required'; message: string}
 	| {status: 'error'; error: string};
 
 type PendingVerification =
@@ -454,10 +450,10 @@ export class CaaLogin {
 	public async login(
 		username: string,
 		password: string,
-		options?: {otpMethod?: 'sms' | 'totp'},
+		{isBySms = false}: {isBySms?: boolean} = {},
 	): Promise<CaaLoginOutcome> {
 		try {
-			return await this.runLogin(username, password, options);
+			return await this.runLogin(username, password, isBySms);
 		} finally {
 			this.transport.close();
 		}
@@ -475,7 +471,7 @@ export class CaaLogin {
 	private async runLogin(
 		username: string,
 		password: string,
-		options?: {otpMethod?: 'sms' | 'totp'},
+		isBySms: boolean,
 	): Promise<CaaLoginOutcome> {
 		this.pending = undefined;
 		this.logger.info(
@@ -507,10 +503,10 @@ export class CaaLogin {
 
 		if (this.applyLoginResponse(result)) {
 			this.logger.debug('CAA credential login returned a session');
-			return this.successOutcome(result);
+			return {status: 'success'};
 		}
 
-		return this.routeVerification(result, options?.otpMethod);
+		return this.routeVerification(result, isBySms);
 	}
 
 	private async runSubmitCode(code: string): Promise<CaaLoginOutcome> {
@@ -527,7 +523,7 @@ export class CaaLogin {
 		if (this.applyLoginResponse(result)) {
 			this.pending = undefined;
 			this.logger.debug('CAA verification returned a session');
-			return this.successOutcome(result);
+			return {status: 'success'};
 		}
 
 		this.warnResponse('verification returned no session', result);
@@ -537,20 +533,9 @@ export class CaaLogin {
 		};
 	}
 
-	private successOutcome(result: JsonObject): CaaLoginOutcome {
-		const user = extractEmbeddedLogin(result)?.loginResponse[
-			'logged_in_user'
-		] as JsonObject | undefined;
-		const username = user?.['username'];
-		return {
-			status: 'success',
-			username: typeof username === 'string' ? username : undefined,
-		};
-	}
-
 	private async routeVerification(
 		result: JsonObject,
-		preferredMethod?: 'sms' | 'totp',
+		isBySms: boolean,
 	): Promise<CaaLoginOutcome> {
 		const strings = allStrings(result);
 
@@ -580,7 +565,6 @@ export class CaaLogin {
 						this.logger.debug('CAA profile-code verification required');
 						return {
 							status: 'code_required',
-							method: 'security_code',
 							message:
 								'Instagram sent a security code to your email or phone. Enter it below.',
 						};
@@ -609,19 +593,7 @@ export class CaaLogin {
 		if (twoStepContext) {
 			const smsOn = this.flag(result, 'sms_two_factor_on');
 			const totpOn = this.flag(result, 'totp_two_factor_on');
-
-			let challenge: string;
-			if (preferredMethod === 'sms' && smsOn) {
-				challenge = 'sms';
-			} else if (preferredMethod === 'totp' && totpOn) {
-				challenge = 'totp';
-			} else if (smsOn && !totpOn) {
-				challenge = 'sms';
-			} else if (preferredMethod === 'sms') {
-				challenge = 'sms';
-			} else {
-				challenge = 'totp';
-			}
+			const challenge = isBySms || (smsOn && !totpOn) ? 'sms' : 'totp';
 
 			this.logger.info(
 				`CAA two-step verification required (method=${challenge}, smsOn=${smsOn}, totpOn=${totpOn})`,
@@ -630,7 +602,6 @@ export class CaaLogin {
 			this.pending = {kind: 'two_step', context: twoStepContext, challenge};
 			return {
 				status: 'code_required',
-				method: challenge === 'sms' ? 'sms' : 'totp',
 				message:
 					challenge === 'sms'
 						? 'Instagram sent a verification code to your phone via SMS. Enter the code below (or an 8-digit backup code):'
@@ -709,7 +680,7 @@ export class CaaLogin {
 				this.ig.state.cookieJar.setCookie(cookie, this.ig.state.constants.HOST);
 				hasSessionCookie ||= cookie.startsWith('sessionid=');
 			} catch (error) {
-				this.logger.warn(`Could not store login cookie: ${String(error)}`);
+				this.logger.warn('Could not store login cookie', error);
 			}
 		}
 
@@ -797,7 +768,8 @@ export class CaaLogin {
 			}
 
 			this.logger.warn(
-				`POST ${url} preflight step failed (${error instanceof Error ? error.message : String(error)}); reconnecting and retrying once...`,
+				`POST ${url} preflight step failed: reconnecting and retrying once`,
+				error,
 			);
 			this.transport.close();
 			await new Promise(resolve => {
@@ -884,7 +856,7 @@ export class CaaLogin {
 			try {
 				state.cookieJar.setCookie(cookie, cookieUrl);
 			} catch (error) {
-				this.logger.warn(`Could not store response cookie: ${String(error)}`);
+				this.logger.warn('Could not store response cookie', error);
 			}
 		}
 	}
@@ -950,9 +922,7 @@ export class CaaLogin {
 				`https://${caaDomain}/api/v1/qe/sync/`,
 			);
 		} catch (error) {
-			this.logger.warn(
-				`Failed to fetch encryption keys via CAA transport: ${String(error)}`,
-			);
+			this.logger.warn('Failed to fetch encryption keys', error);
 		}
 	}
 
@@ -1062,7 +1032,7 @@ export class CaaLogin {
 			}
 		} catch (error) {
 			// Not fatal on its own; the login request reports the real outcome
-			this.logger.warn(`USDID registration failed: ${String(error)}`);
+			this.logger.warn('USDID registration failed', error);
 		}
 	}
 
@@ -1159,7 +1129,7 @@ export class CaaLogin {
 	}
 
 	private async oauthTokenFetch(username: string): Promise<void> {
-		this.logger.info(`[4/5] Preflight OAuth token fetch for @${username}...`);
+		this.logger.info('[4/5] Preflight OAuth token fetch...');
 		await this.bloks(
 			'async_action',
 			'com.bloks.www.caa.login.oauth.token.fetch.async',
@@ -1199,9 +1169,7 @@ export class CaaLogin {
 		username: string,
 		password: string,
 	): Promise<JsonObject> {
-		this.logger.info(
-			`[5/5] Encrypting password and sending CAA login request for @${username}...`,
-		);
+		this.logger.info('[5/5] Encrypting password and sending CAA login...');
 		if (
 			!this.ig.state.passwordEncryptionPubKey ||
 			!this.ig.state.passwordEncryptionKeyId

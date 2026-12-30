@@ -34,6 +34,7 @@ Enter send   Tab messages   : commands   ^V photo              Esc inbox
 
 - Every time a chat is opened a counter changes. Answers that arrive with an old counter are discarded, so a slow chat never shows up in the one opened after it.
 - The selection follows the chat, not its row: a new message reorders the list without changing what `Enter` opens.
+- One value, `mode`, says what is in front of the rest: only that gets the keys.
 - Several keys can arrive before the next render. The handlers read the selection from a ref, so `↓` and `Enter` work also when they come together.
 - Search results belong to the text they were searched for. `Enter` does nothing until the results for the current text are on screen.
 
@@ -66,7 +67,7 @@ The list, the pages of messages and the live connection tell the same things at 
 
 ### Without a connection
 
-The errors of the network are told in the same words, whichever library they come from (`utils/error-text.ts`). A chat or a list that could not be loaded for this reason is tried again by `useRetry`, one attempt at a time, and so is a live connection that could not be opened. For any other reason the attempts stop, the screen says why and waits for the user. Requests that never left the computer don't count towards the hourly limit.
+The errors of the network are told in the same words, whichever library they come from (`utils/error-text.ts`). A chat or a list that could not be loaded or refreshed for this reason is tried again by `useRetry`, one attempt at a time, and so is a live connection that could not be opened. For any other reason the attempts stop, the screen says why and waits for the user. Requests that never left the computer don't count towards the hourly limit.
 
 When the live connection drops, the connector says why in plain words and the screen shows each reason once for each interruption, then `Connected again`.
 
@@ -81,7 +82,7 @@ A pasted photo stays above the composer until it is sent, one for each chat. `Ta
 - The wave comes with the message; without it the bars are all the same and still show how much was heard.
 - The position is what ffmpeg says it has played, five times per second. The screen is drawn again only when the time or the wave change, and React updates only the row and that message: `useVoicePlayback` lets each component choose what it wants to know.
 - Pausing, skipping and changing the speed start ffmpeg again from the same point. The sound stays in memory until another voice message plays or the row is closed, so it is downloaded only once.
-- At the end, or skipping past it, the next message of the chat starts if it is a voice message of the same person. With a text or someone else in between it stops. `useVoicePlayer` keeps the messages of the chat it is in after it is left, so what arrives there later is not played until the chat is opened again.
+- At the end, or skipping past it, the next message of the chat starts if it is a voice message of the same person. With a text or someone else in between it stops. `useVoicePlayer` keeps the messages of the chat it is in after it is left, so what arrives there later, or is taken back, counts only once the chat is opened again.
 
 ### Requests and view-once media
 
@@ -102,11 +103,11 @@ A pasted photo stays above the composer until it is sent, one for each chat. `Ta
 
 ### Commands
 
-`:` at the start of a text is a command (`chat/chat-commands.ts`). A handler returns a text to show, nothing, or `{notDone: reason}`: then the command goes back to the composer so that it can be corrected, and the reason is shown. In a request not accepted yet only those with `isAllowedInRequests` work: the ones that the other person would notice must leave it out.
+`:` at the start of a text is a command (`chat/chat-commands.ts`). A handler returns a text to show, nothing, or `{notDone: reason}`: then the command goes back to the composer so that it can be corrected, and the reason is shown. In a request not accepted yet only those with `isQuiet` work, and so while the chat is loading: the ones that the other person would notice must leave it out.
 
 `:` and `#` open the suggestions for commands and paths, chosen with the arrows and `Tab` or `Enter`. A complete command is sent by `Enter` at once.
 
-Before a text is sent, `chat/preprocess.ts` looks for `#path` and `:emoji:` in it. A photo is sent on its own, before the rest of the text; the content of a text file goes at the end. If a photo can't be sent nothing else is, and the text goes back to the composer. A text that is only the path of a file, as when a file is dropped on the terminal, counts as `#path`.
+Before a text is sent, `chat/preprocess.ts` looks for `#path` and `:emoji:` in it. A photo is sent on its own, before the rest of the text; other files are refused. If a photo can't be sent nothing else is, and the text goes back to the composer as it was written. A text that is only the path of a file, as when a file is dropped on the terminal, counts as `#path`.
 
 ### Mouse
 
@@ -140,7 +141,7 @@ Ink knows nothing about the mouse. `MouseProvider` asks the terminal for its eve
 - At the end it follows new messages; elsewhere it stays where it is and the header says `New below`.
 - When older messages are added at the start (`firstChildKey` changes) the offset grows by the same number of rows, so what is being read doesn't move.
 - `onScrollToStart` loads older messages.
-- The methods `scrollTo`, `scrollToStart`, `scrollToEnd`, `scrollToChild` and `getLastVisibleChild` are available through a ref.
+- The methods `scrollTo`, `scrollToEnd`, `scrollToChild` and `getLastVisibleChild` are available through a ref.
 
 ## Performance
 

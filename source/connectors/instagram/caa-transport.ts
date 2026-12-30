@@ -23,9 +23,10 @@ export type CaaResponse = {
 	body: string;
 };
 
+type RequestOptions = {readonly timeoutMs?: number};
+
 export class CaaHttpError extends Error {
 	readonly statusCode: number;
-	readonly body: string;
 
 	constructor(method: string, path: string, response: CaaResponse) {
 		let detail = '';
@@ -39,7 +40,6 @@ export class CaaHttpError extends Error {
 		);
 		this.name = 'CaaHttpError';
 		this.statusCode = response.statusCode;
-		this.body = response.body;
 	}
 }
 
@@ -62,132 +62,23 @@ export class CaaTransport {
 		path: string,
 		form: Record<string, string>,
 		headers: Record<string, string>,
-		options?: {timeoutMs?: number},
+		options?: RequestOptions,
 	): Promise<CaaResponse> {
-		const session = this.connect();
 		const body = new URLSearchParams(form).toString();
-		const timeoutMs = options?.timeoutMs ?? 30_000;
-		this.logger.debug(
-			`Starting HTTP/2 stream POST ${path} (${Buffer.byteLength(body)} bytes, timeout ${timeoutMs}ms)`,
+		const length = String(Buffer.byteLength(body));
+		return this.send(
+			['POST', path],
+			{...headers, 'content-length': length},
+			{...options, body},
 		);
-		return new Promise((resolve, reject) => {
-			const stream = session.request({
-				[http2.constants.HTTP2_HEADER_METHOD]: 'POST',
-				[http2.constants.HTTP2_HEADER_PATH]: path,
-				...Object.fromEntries(
-					Object.entries(headers).map(([name, value]) => [
-						name.toLowerCase(),
-						value,
-					]),
-				),
-				'content-length': String(Buffer.byteLength(body)),
-			});
-			const chunks: Uint8Array[] = [];
-			let responseHeaders: http2.IncomingHttpHeaders = {};
-			stream.setTimeout(timeoutMs, () => {
-				stream.close(http2.constants.NGHTTP2_CANCEL);
-				this.logger.warn(
-					`Stream POST ${path} timed out after ${timeoutMs}ms; resetting HTTP/2 session`,
-				);
-				// Invalidate the session so subsequent requests do not reuse a stalled connection
-				this.close();
-				reject(new Error(`POST ${path} timed out`));
-			});
-			stream.on('response', received => {
-				responseHeaders = received;
-			});
-			stream.on('data', (chunk: Uint8Array) => chunks.push(chunk));
-			stream.on('error', error => {
-				this.logger.warn(
-					`Stream POST ${path} failed (${error.message}); resetting HTTP/2 session`,
-				);
-				this.close();
-				reject(error);
-			});
-			stream.on('end', () => {
-				try {
-					const statusCode = Number(responseHeaders[':status']);
-					this.logger.debug(
-						`Finished stream POST ${path} -> HTTP ${statusCode}`,
-					);
-					resolve({
-						statusCode,
-						headers: responseHeaders,
-						body: decode(
-							Buffer.concat(chunks),
-							responseHeaders['content-encoding'],
-						),
-					});
-				} catch (error) {
-					reject(error instanceof Error ? error : new Error(String(error)));
-				}
-			});
-			stream.end(body);
-		});
 	}
 
 	async get(
 		path: string,
 		headers: Record<string, string>,
-		options?: {timeoutMs?: number},
+		options?: RequestOptions,
 	): Promise<CaaResponse> {
-		const session = this.connect();
-		const timeoutMs = options?.timeoutMs ?? 30_000;
-		this.logger.debug(
-			`Starting HTTP/2 stream GET ${path} (timeout ${timeoutMs}ms)`,
-		);
-		return new Promise((resolve, reject) => {
-			const stream = session.request({
-				[http2.constants.HTTP2_HEADER_METHOD]: 'GET',
-				[http2.constants.HTTP2_HEADER_PATH]: path,
-				...Object.fromEntries(
-					Object.entries(headers).map(([name, value]) => [
-						name.toLowerCase(),
-						value,
-					]),
-				),
-			});
-			const chunks: Uint8Array[] = [];
-			let responseHeaders: http2.IncomingHttpHeaders = {};
-			stream.setTimeout(timeoutMs, () => {
-				stream.close(http2.constants.NGHTTP2_CANCEL);
-				this.logger.warn(
-					`Stream GET ${path} timed out after ${timeoutMs}ms; resetting HTTP/2 session`,
-				);
-				this.close();
-				reject(new Error(`GET ${path} timed out`));
-			});
-			stream.on('response', received => {
-				responseHeaders = received;
-			});
-			stream.on('data', (chunk: Uint8Array) => chunks.push(chunk));
-			stream.on('error', error => {
-				this.logger.warn(
-					`Stream GET ${path} failed (${error.message}); resetting HTTP/2 session`,
-				);
-				this.close();
-				reject(error);
-			});
-			stream.on('end', () => {
-				try {
-					const statusCode = Number(responseHeaders[':status']);
-					this.logger.debug(
-						`Finished stream GET ${path} -> HTTP ${statusCode}`,
-					);
-					resolve({
-						statusCode,
-						headers: responseHeaders,
-						body: decode(
-							Buffer.concat(chunks),
-							responseHeaders['content-encoding'],
-						),
-					});
-				} catch (error) {
-					reject(error instanceof Error ? error : new Error(String(error)));
-				}
-			});
-			stream.end();
-		});
+		return this.send(['GET', path], headers, options);
 	}
 
 	close(): void {
@@ -201,6 +92,60 @@ export class CaaTransport {
 
 			this.session = undefined;
 		}
+	}
+
+	private async send(
+		[method, path]: [method: string, path: string],
+		headers: Record<string, string>,
+		{timeoutMs = 30_000, body}: RequestOptions & {body?: string} = {},
+	): Promise<CaaResponse> {
+		const name = `${method} ${path}`;
+		const session = this.connect();
+		this.logger.debug(`Starting ${name} (timeout ${timeoutMs}ms)`);
+		return new Promise((resolve, reject) => {
+			const stream = session.request({
+				[http2.constants.HTTP2_HEADER_METHOD]: method,
+				[http2.constants.HTTP2_HEADER_PATH]: path,
+				...Object.fromEntries(
+					Object.entries(headers).map(([header, value]) => [
+						header.toLowerCase(),
+						value,
+					]),
+				),
+			});
+			const chunks: Uint8Array[] = [];
+			let responseHeaders: http2.IncomingHttpHeaders = {};
+			// The next request must not go through a connection that is stuck
+			const fail = (error: Error) => {
+				this.logger.warn(`${name} failed: closing the connection`, error);
+				this.close();
+				reject(error);
+			};
+
+			stream.setTimeout(timeoutMs, () => {
+				stream.close(http2.constants.NGHTTP2_CANCEL);
+				fail(new Error(`${name} timed out`));
+			});
+			stream.on('response', received => {
+				responseHeaders = received;
+			});
+			stream.on('data', (chunk: Uint8Array) => chunks.push(chunk));
+			stream.on('error', fail);
+			stream.on('end', () => {
+				try {
+					const statusCode = Number(responseHeaders[':status']);
+					const encoding = responseHeaders['content-encoding'];
+					resolve({
+						statusCode,
+						headers: responseHeaders,
+						body: decode(Buffer.concat(chunks), encoding),
+					});
+				} catch (error) {
+					reject(error instanceof Error ? error : new Error(String(error)));
+				}
+			});
+			stream.end(body);
+		});
 	}
 
 	private connect(): http2.ClientHttp2Session {
@@ -242,9 +187,7 @@ export class CaaTransport {
 		});
 
 		session.on('error', error => {
-			this.logger.warn(
-				`HTTP/2 session error (${this.origin}): ${error.message}`,
-			);
+			this.logger.warn(`HTTP/2 session error (${this.origin})`, error);
 			if (this.session === session) {
 				this.session = undefined;
 			}

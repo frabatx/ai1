@@ -43,11 +43,13 @@ export function useVoicePlayer({
 	connector,
 	play,
 	messages,
+	threadId,
 	onError,
 }: {
 	readonly connector: Pick<Connector, 'download'>;
 	readonly play?: typeof startPlayback;
-	/** Those of the open chat */
+	/** The open chat, once its messages are here */
+	readonly threadId: string | undefined;
 	readonly messages: readonly Message[];
 	readonly onError: (message: string) => void;
 }): VoicePlayer {
@@ -75,7 +77,7 @@ export function useVoicePlayer({
 	useEffect(() => player.close, [player]);
 	useEffect(() => {
 		const heard = player.getPlayback()?.message.threadId;
-		if (messages.length > 0 && (!heard || messages[0]!.threadId === heard)) {
+		if (threadId && (!heard || threadId === heard)) {
 			messagesRef.current = messages;
 		}
 	});

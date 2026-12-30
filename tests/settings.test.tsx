@@ -14,6 +14,9 @@ const {ConnectorContext} =
 	await import('../source/ui/context/connector-context.js');
 const {default: Config} = await import('../source/commands/config.js');
 const {ConfigManager} = await import('../source/config.js');
+const {areGifsShown, getBackgroundLimit, isStrictConnectionWanted} =
+	await import('../source/connectors/instagram/settings.js');
+const {getChatSettings} = await import('../source/utils/chat-settings.js');
 
 const RIGHT = '\u001B[C';
 
@@ -105,6 +108,37 @@ test.serial('the config command changes only what it knows', async t => {
 	t.false(fs.readFileSync(configFile, 'utf8').includes('none'));
 	t.is(process.exitCode, 1);
 	process.exitCode = undefined;
+
+	// Written by hand, and wrong: never what protects less
+	const config = ConfigManager.getInstance();
+	for (const wrong of ['false', 'off', '', null, 0, {}]) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await config.set('instagram.strictConnection', wrong);
+		t.true(isStrictConnectionWanted());
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await config.set('chat.viewOnce', wrong);
+		t.false(getChatSettings().viewOnce);
+	}
+
+	for (const wrong of ['true', 'false', 1, []]) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await config.set('instagram.gifs', wrong);
+		t.false(areGifsShown());
+	}
+
+	for (const wrong of ['0', -1, Number.NaN, null]) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await config.set('instagram.backgroundLimit', wrong);
+		t.is(getBackgroundLimit(), 20);
+	}
+
+	await config.set('instagram.strictConnection', 'false');
+	t.regex(
+		await run('instagram.strictConnection'),
+		/: true \(the file says "false", which means nothing\)/,
+	);
+	await run('instagram.strictConnection', 'false');
+	t.false(isStrictConnectionWanted());
 
 	const all = await run();
 	t.regex(all, /^chat.previews: /m);

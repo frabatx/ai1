@@ -3,12 +3,11 @@ import path from 'node:path';
 import {ConfigManager} from '../config.js';
 import {createContextualLogger} from '../utils/logger.js';
 import {getEmojiByName} from '../utils/emoji.js';
-import {getErrorText} from '../utils/error-text.js';
+import {getErrorText, notLoadedMessage} from '../utils/error-text.js';
 import {getChatSettings} from '../utils/chat-settings.js';
 import {resolveUserPath} from '../utils/path-utils.js';
 import {readAll} from '../media/media-download.js';
 import {readPhoto} from '../media/photo.js';
-import {preprocessMessage} from './preprocess.js';
 import type {Connector} from './connector.js';
 import type {ChatState, Message, Thread} from './types.js';
 import {isViewable, pickFile} from './viewable.js';
@@ -18,6 +17,8 @@ const logger = createContextualLogger('ChatCommands');
 export type ChatCommandContext = {
 	readonly connector: Connector;
 	readonly chatState: ChatState;
+	/** Whether the open chat is loaded: before, it may not be the right one */
+	readonly isReady: boolean;
 	readonly setChatState: React.Dispatch<React.SetStateAction<ChatState>>;
 	/** Numbers shown next to the messages that can be opened */
 	readonly viewNumbers?: ReadonlyMap<string, number>;
@@ -25,13 +26,8 @@ export type ChatCommandContext = {
 	readonly onOpenMessage?: (message: Message) => Promise<string | undefined>;
 	readonly onOpenSettings?: () => void;
 	readonly onAccepted?: (thread: Thread) => void;
-	/** Called with a text that was sent, to show it right away */
-	readonly onSent?: (sent: {
-		id: string;
-		threadId: string;
-		text: string;
-		replyTo?: Message;
-	}) => void;
+	/** Sends a text as an answer to a message */
+	readonly onReply?: (text: string, original: Message) => Promise<void>;
 };
 
 /** Nothing was done: what was typed goes back to the user, with the reason */
@@ -39,15 +35,18 @@ export type NotDone = {readonly notDone: string};
 
 // Handler will return a system message when needed, or void otherwise
 export type ChatCommandHandler = (
-	arguments_: readonly string[],
+	argument: string,
 	context: ChatCommandContext,
 ) => Promise<string | NotDone | void> | string | NotDone | void;
 
 export type ChatCommand = {
 	readonly description: string;
 	readonly handler: ChatCommandHandler;
-	/** Tells nothing to who sent a request that is not accepted yet */
-	readonly isAllowedInRequests?: boolean;
+	/**
+	 * Tells nothing to the others: it also works on a request that is not
+	 * accepted yet, or before the chat is loaded
+	 */
+	readonly isQuiet?: boolean;
 };
 
 const selectFirstMessage = 'Select a message first';
@@ -65,53 +64,28 @@ const getSelected = ({
 export const chatCommands: Record<string, ChatCommand> = {
 	reply: {
 		description: 'Reply to the selected message. Usage: :reply [text]',
-		async handler(arguments_, {connector, chatState, setChatState, onSent}) {
-			const messageToReplyTo = getSelected(chatState);
-			if (!messageToReplyTo || !chatState.currentThread) {
+		async handler(text, {chatState, setChatState, onReply}) {
+			const original = getSelected(chatState);
+			if (!original) {
 				return {
 					notDone: 'Select the message to reply to first: press Tab, then r.',
 				};
 			}
 
-			const text = arguments_.join(' ');
-			if (!text) {
-				return 'Usage: :reply <text>';
-			}
-
-			const threadId = chatState.currentThread.id;
-			// Preprocess the reply text to handle emojis and file references
-			const processedText = await preprocessMessage(text, {
-				connector,
-				threadId,
-			});
-
-			if (processedText) {
-				const id = await connector.sendText(
-					threadId,
-					processedText,
-					messageToReplyTo,
-				);
-				onSent?.({
-					id,
-					threadId,
-					text: processedText,
-					replyTo: messageToReplyTo,
-				});
-			}
-
+			if (!text) return 'Usage: :reply <text>';
 			setChatState(previous => ({
 				...previous,
 				selectedMessageId: undefined,
 			}));
-
+			await onReply?.(text, original);
 			return;
 		},
 	},
 	react: {
 		description:
 			'React to the selected message. Usage: :react [emoji|:emoji_name:]',
-		async handler(arguments_, {connector, chatState, setChatState}) {
-			let [emojiInput = '❤️'] = arguments_;
+		async handler(argument, {connector, chatState, setChatState}) {
+			let emojiInput = argument || '❤️';
 
 			const messageToReactTo = getSelected(chatState);
 			if (!messageToReactTo || !chatState.currentThread) {
@@ -146,16 +120,12 @@ export const chatCommands: Record<string, ChatCommand> = {
 	upload: {
 		description:
 			'Upload a photo or video to the current thread. Usage: :upload <path>',
-		async handler(arguments_, {connector, chatState}) {
-			// Join all parts so paths containing spaces work without quoting
-			let filePath = arguments_.join(' ').trim();
-			if (!filePath) {
-				return 'Usage: :upload <path-to-file>';
-			}
+		async handler(argument, {connector, chatState}) {
+			if (!argument) return 'Usage: :upload <path-to-file>';
 
 			// Autocomplete adds a "#", and terminals can put quotes around it
-			filePath = resolveUserPath(
-				filePath.replace(/^#/, '').replaceAll(/^["']|["']$/g, ''),
+			const filePath = resolveUserPath(
+				argument.replace(/^#/, '').replaceAll(/^["']|["']$/g, ''),
 			);
 
 			if (!chatState.currentThread) {
@@ -164,7 +134,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 
 			const lowerPath = filePath.toLowerCase();
 			const isImage = /\.(jpg|jpeg|png|gif)$/.test(lowerPath);
-			const isVideo = /\.(mp4|mov|avi|mkv)$/.test(lowerPath);
+			const isVideo = /\.(mp4|mov)$/.test(lowerPath);
 
 			if (isImage) {
 				const photo = await readPhoto(filePath);
@@ -179,13 +149,13 @@ export const chatCommands: Record<string, ChatCommand> = {
 			}
 
 			return {
-				notDone: 'Unsupported file type. Please upload an image or video.',
+				notDone: 'Only photos and MP4 or MOV videos can be sent',
 			};
 		},
 	},
 	unsend: {
 		description: 'Unsend the selected message. Usage: :unsend',
-		async handler(_arguments, {connector, chatState, setChatState}) {
+		async handler(_argument, {connector, chatState, setChatState}) {
 			const messageToUnsend = getSelected(chatState);
 			if (!messageToUnsend) {
 				return selectFirstMessage;
@@ -211,20 +181,19 @@ export const chatCommands: Record<string, ChatCommand> = {
 	view: {
 		description:
 			'Open a photo, video or reel, or play a voice message. Usage: :view [number], where the number is shown in the message',
-		isAllowedInRequests: true,
+		isQuiet: true,
 		async handler(
-			arguments_,
+			number,
 			{chatState, setChatState, viewNumbers, onOpenMessage},
 		) {
 			const settings = getChatSettings();
 			const viewable = chatState.messages.filter(message =>
 				isViewable(message, settings),
 			);
-			const [number] = arguments_;
 			const selected = getSelected(chatState);
 
 			let target: Message | undefined;
-			if (number !== undefined) {
+			if (number) {
 				target = viewable.find(
 					({id}) => String(viewNumbers?.get(id)) === number,
 				);
@@ -252,18 +221,15 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	settings: {
 		description: 'Change the settings of the app. Usage: :settings',
-		isAllowedInRequests: true,
-		handler(_arguments, {onOpenSettings}) {
+		isQuiet: true,
+		handler(_argument, {onOpenSettings}) {
 			onOpenSettings?.();
 		},
 	},
 	accept: {
 		description: 'Accept this message request. Usage: :accept',
-		isAllowedInRequests: true,
-		async handler(
-			_arguments,
-			{connector, chatState, setChatState, onAccepted},
-		) {
+		isQuiet: true,
+		async handler(_argument, {connector, chatState, setChatState, onAccepted}) {
 			const thread = chatState.currentThread;
 			if (!thread?.isRequest) {
 				return 'This chat is not a message request.';
@@ -286,8 +252,8 @@ export const chatCommands: Record<string, ChatCommand> = {
 	download: {
 		description:
 			'Save the selected photo or video. Usage: :download [path]. A file that is already there is left as it is',
-		isAllowedInRequests: true,
-		async handler(arguments_, {connector, chatState, setChatState}) {
+		isQuiet: true,
+		async handler(typed, {connector, chatState, setChatState}) {
 			const message = getSelected(chatState);
 			if (!message) return selectFirstMessage;
 			if (message.itemType !== 'media') {
@@ -298,7 +264,6 @@ export const chatCommands: Record<string, ChatCommand> = {
 			const file = pickFile(videos, Infinity) ?? pickFile(photos, Infinity);
 			if (!file) return 'This media is no longer available.';
 
-			const typed = arguments_.join(' ').trim();
 			const filePath = typed
 				? resolveUserPath(typed)
 				: path.join(
@@ -359,9 +324,9 @@ export async function parseAndDispatchChatCommand(
 		};
 	}
 
-	const [cmd, ...arguments_] = text.slice(1).split(/\s+/);
-	const command = Object.hasOwn(chatCommands, cmd!)
-		? chatCommands[cmd!]
+	const [, cmd = '', argument = ''] = /^:(\S*)\s*(.*)$/s.exec(text.trim())!;
+	const command = Object.hasOwn(chatCommands, cmd)
+		? chatCommands[cmd]
 		: undefined;
 	const refuse = (systemMessage: string) => ({
 		isCommand: true,
@@ -370,16 +335,17 @@ export async function parseAndDispatchChatCommand(
 	});
 
 	if (!command) return refuse(`Unknown command: :${cmd}`);
-	if (
-		context.chatState.currentThread?.isRequest &&
-		!command.isAllowedInRequests
-	) {
-		return refuse(acceptFirstMessage);
+	if (!command.isQuiet) {
+		if (context.chatState.currentThread?.isRequest) {
+			return refuse(acceptFirstMessage);
+		}
+
+		if (!context.isReady) return refuse(notLoadedMessage);
 	}
 
 	logger.debug(`Executing chat command: ${cmd}`);
 	try {
-		const result = await command.handler(arguments_, context);
+		const result = await command.handler(argument, context);
 		return typeof result === 'object'
 			? refuse(result.notDone)
 			: {isCommand: true, isDone: true, systemMessage: result ?? undefined};

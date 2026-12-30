@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {ConfigManager} from '../../config.js';
 import {SecretFile} from '../../storage/secret-file.js';
+import type {getSecretKey} from '../../storage/secret-key.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import type {RequestPause} from './request-guard.js';
 
@@ -14,7 +15,7 @@ export class SessionStore {
 	private readonly directory: string;
 	private readonly file: SecretFile;
 
-	constructor(username: string, getKey?: () => Promise<Uint8Array>) {
+	constructor(username: string, getKey?: typeof getSecretKey) {
 		// It can also be an email or a number, but never a way to another folder
 		const name = encodeURIComponent(username);
 		if (/^\.+$/.test(name)) throw new Error('This is not a username');

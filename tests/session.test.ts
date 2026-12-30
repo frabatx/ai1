@@ -94,26 +94,32 @@ test('writes come one at a time, and the last one stays', async t => {
 test('the key is made once, and never replaced', async t => {
 	const filePath = path.join(dataDir, 'keys/one');
 	const store = makeKeyFile(filePath);
-	const key = await getSecretKey(store);
+	// To open what is there a new one is of no use
+	const toOpen = {isNew: false};
+	const toLock = {isNew: true};
+	await t.throwsAsync(getSecretKey(toOpen, store), {message: /is gone/});
+	const key = await getSecretKey(toLock, store);
 	t.is(key.length, 32);
-	t.deepEqual(await getSecretKey(store), key);
+	t.deepEqual(await getSecretKey(toOpen, store), key);
 	await t.throwsAsync(store.add('another'), {code: 'EEXIST'});
 	t.deepEqual(await fs.readdir(path.dirname(filePath)), ['one']);
 
 	// Asked for twice at once, it is the same
 	const other = makeKeyFile(path.join(dataDir, 'keys/two'));
 	const [first, second] = await Promise.all([
-		getSecretKey(other),
-		getSecretKey(other),
+		getSecretKey(toLock, other),
+		getSecretKey(toLock, other),
 	]);
 	t.deepEqual(first, second);
 
 	// A new one would make the old files useless
 	let isReplaced = false;
 	await fs.writeFile(filePath, 'not a key');
-	await t.throwsAsync(getSecretKey(store), {message: /not a valid one/});
+	await t.throwsAsync(getSecretKey(toLock, store), {
+		message: /not a valid one/,
+	});
 	await t.throwsAsync(
-		getSecretKey({
+		getSecretKey(toLock, {
 			async read() {
 				throw new Error('The Keychain did not give the key');
 			},
@@ -124,6 +130,38 @@ test('the key is made once, and never replaced', async t => {
 		{message: 'The Keychain did not give the key'},
 	);
 	t.false(isReplaced);
+
+	// Neither one that others can read, nor one that is somewhere else
+	await fs.chmod(filePath, 0o644);
+	await t.throwsAsync(getSecretKey(toLock, store), {
+		message: /only you can read/,
+	});
+	const link = path.join(dataDir, 'keys/link');
+	await fs.symlink(filePath, link);
+	await t.throwsAsync(getSecretKey(toLock, makeKeyFile(link)), {
+		message: /it is a link/,
+	});
+});
+
+test('a session ended in another window does not come back', async t => {
+	const first = new SessionStore('dave');
+	await first.saveSession({cookies: '1'});
+	await first.saveSession({cookies: '2'});
+	const second = new SessionStore('dave');
+	await second.loadSession();
+	await second.deleteSession();
+	await t.throwsAsync(first.saveSession({cookies: '3'}), {
+		name: 'ChangedFileError',
+	});
+	t.deepEqual(await fs.readdir(path.join(dataDir, 'instagram/dave')), []);
+
+	// In again: only the new one counts
+	const third = new SessionStore('dave');
+	await third.saveSession({cookies: '4'});
+	await t.throwsAsync(first.saveSession({cookies: '5'}), {
+		name: 'ChangedFileError',
+	});
+	t.deepEqual(await third.loadSession(), {cookies: '4'});
 });
 
 test('a pause of the requests outlives the app', async t => {

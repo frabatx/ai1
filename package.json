@@ -32,7 +32,7 @@
 		"lint": "prettier --check . && xo --ignore esbuild.config.mjs",
 		"start": "node dist/cli.js",
 		"test": "ava",
-		"postinstall": "patch-package",
+		"postinstall": "patch-package --error-on-fail",
 		"prepare": "husky"
 	},
 	"files": [

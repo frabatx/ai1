@@ -2,6 +2,7 @@
 
 import {Buffer} from 'node:buffer';
 import test from 'ava';
+import {readForPlayer} from '../source/media/mp4-index.js';
 import {
 	encodeFrame,
 	getFfmpegArguments,
@@ -57,13 +58,104 @@ test('ffmpeg reads only what the app gives it', t => {
 	const result = getFfmpegArguments({size, hasSound: true, startAt: 5});
 	const getOption = (name: string) => result[result.indexOf(name) + 1];
 	// Neither the network nor the files of this computer
-	t.is(getOption('-protocol_whitelist'), 'cache,pipe');
-	t.is(getOption('-i'), 'cache:pipe:0');
+	t.is(getOption('-protocol_whitelist'), 'pipe');
+	t.is(getOption('-i'), 'pipe:0');
 	t.is(getOption('-ss'), '5.00');
 	// Or it would take the video for keys pressed
 	t.true(result.includes('-nostdin'));
 	t.true(result.includes('0:a:0'));
 	t.false(getFfmpegArguments({size, hasSound: false}).includes('0:a:0'));
+});
+
+/** A box of an MP4: how long it is, its name and what is inside */
+const makeBox = (name: string, ...content: Uint8Array[]) => {
+	const size = Buffer.alloc(4);
+	size.writeUInt32BE(8 + Buffer.concat(content).length);
+	return Buffer.concat([size, Buffer.from(name), ...content]);
+};
+
+/** The list of where the pieces are, with numbers of 32 or 64 bits */
+const makePositions = (name: 'stco' | 'co64', positions: number[]) => {
+	const header = Buffer.alloc(8);
+	header.writeUInt32BE(positions.length, 4);
+	const list = positions.map(position => {
+		const bytes = Buffer.alloc(8);
+		bytes.writeBigUInt64BE(BigInt(position));
+		return name === 'co64' ? bytes : bytes.subarray(4);
+	});
+	return makeBox(name, header, ...list);
+};
+
+const makeIndex = (...positions: Uint8Array[]) =>
+	makeBox(
+		'moov',
+		...positions.map(list =>
+			makeBox('trak', makeBox('mdia', makeBox('minf', makeBox('stbl', list)))),
+		),
+	);
+
+const readInPieces = async (video: Uint8Array, length: number) => {
+	async function* split() {
+		for (let at = 0; at < video.length; at += length) {
+			yield video.subarray(at, at + length);
+		}
+	}
+
+	const pieces: Uint8Array[] = [];
+	for await (const piece of readForPlayer(split())) pieces.push(piece);
+	return pieces;
+};
+
+test('a video whose index is at the end is given with the index first', async t => {
+	const start = Buffer.concat([makeBox('ftyp'), makeBox('free')]);
+	const content = makeBox('mdat', Buffer.from('sound and picture'));
+	const at = (video: Uint8Array, text: string) =>
+		Buffer.from(video).indexOf(text);
+	const before = Buffer.concat([start, content]);
+	const index = makeIndex(
+		makePositions('stco', [at(before, 'sound')]),
+		makePositions('co64', [at(before, 'picture')]),
+	);
+	const last = makeBox('udta', Buffer.from('the end'));
+	const video = Buffer.concat([before, index, last]);
+
+	for (const length of [1, 7, 1000]) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		const pieces = await readInPieces(video, length);
+		t.is(pieces.length, 1);
+		const [moved] = pieces;
+		const shifted = makeIndex(
+			makePositions('stco', [at(moved!, 'sound')]),
+			makePositions('co64', [at(moved!, 'picture')]),
+		);
+		t.deepEqual(
+			Buffer.from(moved!),
+			Buffer.concat([start, shifted, content, last]),
+		);
+	}
+
+	// Already first, or something else: at once, and as it is
+	const good = Buffer.concat([start, index, content]);
+	for (const other of [good, Buffer.from('OggS and something more')]) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		const pieces = await readInPieces(other, 20);
+		t.true(pieces.length > 1);
+		t.deepEqual(Buffer.concat(pieces), other);
+	}
+
+	// Broken ones are for the player to refuse
+	const wrong = makePositions('stco', [1]);
+	wrong.writeUInt32BE(1000, 12);
+	for (const broken of [
+		video.subarray(0, start.length + 4),
+		Buffer.concat([before, makeIndex(wrong)]),
+		before,
+	]) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		t.deepEqual(Buffer.concat(await readInPieces(broken, 9)), broken);
+	}
+
+	t.deepEqual(await readInPieces(new Uint8Array(), 1), [Buffer.alloc(0)]);
 });
 
 test('only sound without a picture can be faster and tells where it is', t => {
@@ -72,7 +164,7 @@ test('only sound without a picture can be faster and tells where it is', t => {
 	t.is(voice[voice.indexOf('-progress') + 1], 'pipe:1');
 	// It would hold it to the normal speed
 	t.false(voice.includes('-re'));
-	t.is(voice[voice.indexOf('-protocol_whitelist') + 1], 'cache,pipe');
+	t.is(voice[voice.indexOf('-protocol_whitelist') + 1], 'pipe');
 	t.false(getFfmpegArguments({hasSound: true}).includes('-af'));
 
 	const size = {width: 2, height: 2};

@@ -8,7 +8,11 @@ export type AppSetting = {
 	readonly label: string;
 	readonly help: string;
 	readonly defaultValue: SettingValue;
+	/** What a value that makes no sense means, if not the default */
+	readonly safeValue?: SettingValue;
 	readonly options: ReadonlyArray<{value: SettingValue; label: string}>;
+	/** The numbers that can be written by hand, also in between the options */
+	readonly range?: readonly [min: number, max: number];
 };
 
 export const onOff = [
@@ -41,6 +45,7 @@ export const appSettings: readonly AppSetting[] = [
 		label: 'View-once media',
 		help: 'Turn off to never open them by mistake. The sender is always told when you open one.',
 		defaultValue: true,
+		safeValue: false,
 		options: onOff,
 	},
 	{
@@ -60,6 +65,7 @@ export const appSettings: readonly AppSetting[] = [
 			{value: 1.5, label: '1.5x'},
 			{value: 2, label: '2x'},
 		],
+		range: [0.5, 4],
 	},
 	{
 		key: 'chat.voiceAutoplay',
@@ -78,7 +84,7 @@ export const appSettings: readonly AppSetting[] = [
 	{
 		key: 'notifications.desktop',
 		label: 'Desktop notifications',
-		help: 'Shows a notification when someone writes to you and you are not looking at that chat.',
+		help: 'Shows who writes to you, and what, when you are not looking at that chat.',
 		defaultValue: false,
 		options: onOff,
 	},
@@ -91,13 +97,29 @@ export const appSettings: readonly AppSetting[] = [
 	},
 ];
 
-export const getSettingValue = ({
-	key,
-	defaultValue,
-}: AppSetting): SettingValue =>
-	ConfigManager.getInstance().get(key, defaultValue);
+/** Whether a setting can have a value: `"false"` with the quotes is not false */
+export const isSettingValue = (
+	{options, range}: AppSetting,
+	value: unknown,
+): value is SettingValue =>
+	options.some(option => option.value === value) ||
+	(range !== undefined &&
+		typeof value === 'number' &&
+		value >= range[0] &&
+		value <= range[1]);
 
-/** Label of the current value, also when it was typed by hand in the config */
+/** The value in use, whatever was written by hand in the config */
+export function getSettingValue(setting: AppSetting): SettingValue {
+	const {key, defaultValue, safeValue = defaultValue} = setting;
+	const value = ConfigManager.getInstance().get(key);
+	if (value === undefined) return defaultValue;
+	return isSettingValue(setting, value) ? value : safeValue;
+}
+
+/** The value in use of one of the settings above */
+export const getAppSetting = <T extends SettingValue>(key: string) =>
+	getSettingValue(appSettings.find(setting => setting.key === key)!) as T;
+
 export function getSettingLabel(setting: AppSetting): string {
 	const value = getSettingValue(setting);
 	return (

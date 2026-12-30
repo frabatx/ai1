@@ -1,7 +1,9 @@
+import process from 'node:process';
 import React, {useEffect, useState} from 'react';
-import {Box, Text} from 'ink';
-import {Alert, TextInput} from '@inkjs/ui';
+import {Box, Text, useInput} from 'ink';
+import {Alert} from '@inkjs/ui';
 import LoginForm from '../../ui/components/login-form.js';
+import TextInput from '../../ui/components/text-input.js';
 import {getErrorText} from '../../utils/error-text.js';
 import {getLogger, type LogEntry} from '../../utils/logger.js';
 import {InstagramAccount, type LoginResult} from './account.js';
@@ -33,6 +35,16 @@ export default function LoginView({
 		() => new InstagramAccount(getSavedUsername()),
 	);
 	const [step, setStep] = useState<Step>({name: 'working'});
+	const [code, setCode] = useState('');
+
+	useInput((input, key) => {
+		// While the app listens to the keys, the terminal does not do it
+		if (key.ctrl && input === 'c') process.kill(process.pid, 'SIGINT');
+	});
+
+	useEffect(() => {
+		if (step.name === 'failed') process.exitCode = 1;
+	}, [step]);
 
 	/** Shows where an answer of Instagram leads */
 	const follow = async (work: () => Promise<LoginResult>): Promise<void> => {
@@ -99,7 +111,7 @@ export default function LoginView({
 						setStep({name: 'working', message: 'Logging in...'});
 						void follow(async () =>
 							account.login(username, password, {
-								otpMethod: isBySms ? 'sms' : undefined,
+								isBySms,
 							}),
 						);
 					}}
@@ -111,10 +123,14 @@ export default function LoginView({
 					<Box>
 						<Text>Code: </Text>
 						<TextInput
-							onSubmit={code => {
+							mask="*"
+							value={code}
+							onChange={setCode}
+							onSubmit={() => {
 								if (!code.trim()) return;
 								setStep({name: 'working', message: 'Checking the code...'});
 								void follow(async () => step.sendCode!(code.trim()));
+								setCode('');
 							}}
 						/>
 					</Box>

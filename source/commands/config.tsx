@@ -6,7 +6,12 @@ import zod from 'zod';
 import {ConfigManager} from '../config.js';
 import {instagramSettings} from '../connectors/instagram/settings.js';
 import {useTask} from '../ui/hooks/use-task.js';
-import {appSettings} from '../utils/app-settings.js';
+import {imageProtocolSetting} from '../ui/image-protocol.js';
+import {
+	appSettings,
+	getSettingValue,
+	isSettingValue,
+} from '../utils/app-settings.js';
 
 export const description = 'Show or change the settings';
 
@@ -35,10 +40,9 @@ type Properties = {
 	readonly args: zod.infer<typeof args>;
 };
 
-const settings = [...appSettings, ...instagramSettings];
+const settings = [...appSettings, ...instagramSettings, imageProtocolSetting];
 // Not worth a place inside the app
 const otherKeys = [
-	'image.protocol',
 	'advanced.dataDir',
 	'advanced.downloadDir',
 	'advanced.logsDir',
@@ -46,11 +50,15 @@ const otherKeys = [
 
 function describe(key: string): string {
 	const setting = settings.find(setting => setting.key === key);
-	const value = ConfigManager.getInstance().get(
-		key,
-		setting?.defaultValue ?? 'automatic',
-	);
-	return `${key}: ${value}`;
+	const written = ConfigManager.getInstance().get(key);
+	if (!setting) {
+		return `${key}: ${typeof written === 'string' ? written : 'automatic'}`;
+	}
+
+	const value = `${key}: ${getSettingValue(setting)}`;
+	return written === undefined || isSettingValue(setting, written)
+		? value
+		: `${value} (the file says ${JSON.stringify(written)}, which means nothing)`;
 }
 
 function parse(key: string, text: string): unknown {
@@ -62,11 +70,13 @@ function parse(key: string, text: string): unknown {
 		({value, label}) => String(value) === text || label === text,
 	);
 	if (option) return option.value;
-	// Some can also be in between, such as a voice speed of 1.25
 	const number = Number(text);
-	if (typeof setting.defaultValue === 'number' && number >= 0) return number;
+	if (isSettingValue(setting, number)) return number;
 	const values = setting.options.map(({value}) => String(value));
-	throw new Error(`${key} can be ${values.join(', ')}`);
+	const {range} = setting;
+	throw new Error(
+		`${key} can be ${values.join(', ')}${range ? `, or a number from ${range.join(' to ')}` : ''}`,
+	);
 }
 
 async function runConfig(key?: string, text?: string): Promise<string> {

@@ -27,7 +27,10 @@ for (const scenario of [
 			const originalPost = CaaTransport.prototype.post;
 			const secret = 'PRIVATE_CONTEXT_COOKIE_TOKEN_PASSWORD';
 			const logger = getLogger();
-			const start = logger.getBufferedLogs().length;
+			const written: string[] = [];
+			const stopReading = logger.onLog(({message}) => {
+				written.push(message);
+			});
 			try {
 				CaaTransport.prototype.post = async path => {
 					let body: unknown = {};
@@ -82,16 +85,14 @@ for (const scenario of [
 					t.is(outcome.status, 'error');
 				}
 
-				const logs = logger
-					.getBufferedLogs()
-					.slice(start)
-					.map(entry => entry.message)
-					.join('\n');
+				const logs = written.join('\n');
 				t.true(logs.includes(scenario.expected));
 				t.true(logs.includes('Starting CAA login (app='));
 				t.false(logs.includes(secret));
+				t.false(logs.includes('mock-login'));
 			} finally {
 				CaaTransport.prototype.post = originalPost;
+				stopReading();
 			}
 		},
 	);
@@ -421,65 +422,41 @@ test('routeVerification: respects preferredMethod for SMS vs TOTP', async t => {
 		login as unknown as {
 			routeVerification: (
 				r: unknown,
-				m?: 'sms' | 'totp',
-			) => Promise<{status: string; message: string; method?: string}>;
+				isBySms: boolean,
+			) => Promise<{status: string; message: string}>;
 		}
-	).routeVerification(mockResponseWithBoth, 'sms')) as {
+	).routeVerification(mockResponseWithBoth, true)) as {
 		status: string;
 		message: string;
-		method?: string;
 	};
 	t.is(outcomeSms.status, 'code_required');
-	t.is(outcomeSms.method, 'sms');
 	t.is(
 		(login as unknown as {pending: {challenge: string}}).pending.challenge,
 		'sms',
 	);
 	t.true(outcomeSms.message.includes('via SMS'));
 
-	// When totp preferred
-	const outcomeTotp = (await (
-		login as unknown as {
-			routeVerification: (
-				r: unknown,
-				m?: 'sms' | 'totp',
-			) => Promise<{status: string; message: string; method?: string}>;
-		}
-	).routeVerification(mockResponseWithBoth, 'totp')) as {
-		status: string;
-		message: string;
-		method?: string;
-	};
-	t.is(outcomeTotp.status, 'code_required');
-	t.is(outcomeTotp.method, 'totp');
-	t.is(
-		(login as unknown as {pending: {challenge: string}}).pending.challenge,
-		'totp',
-	);
-	t.true(outcomeTotp.message.includes('Authenticator App'));
-
-	// When no preference specified but both on -> defaults to totp
+	// Otherwise the authenticator app
 	const outcomeDefault = (await (
 		login as unknown as {
 			routeVerification: (
 				r: unknown,
-				m?: 'sms' | 'totp',
-			) => Promise<{status: string; message: string; method?: string}>;
+				isBySms: boolean,
+			) => Promise<{status: string; message: string}>;
 		}
-	).routeVerification(mockResponseWithBoth)) as {
+	).routeVerification(mockResponseWithBoth, false)) as {
 		status: string;
 		message: string;
-		method?: string;
 	};
 	t.is(outcomeDefault.status, 'code_required');
-	t.is(outcomeDefault.method, 'totp');
+	t.true(outcomeDefault.message.includes('Authenticator App'));
 	t.is(
 		(login as unknown as {pending: {challenge: string}}).pending.challenge,
 		'totp',
 	);
 });
 
-test('routeVerification: returns security_code method for profile code entrypoint', async t => {
+test('routeVerification: asks for the code of the profile', async t => {
 	const ig = new IgApiClient();
 	ig.state.generateDevice('mock-login');
 	const login = new CaaLogin(ig);
@@ -500,12 +477,11 @@ test('routeVerification: returns security_code method for profile code entrypoin
 		login as unknown as {
 			routeVerification: (
 				r: unknown,
-			) => Promise<{status: string; message: string; method?: string}>;
+			) => Promise<{status: string; message: string}>;
 		}
 	).routeVerification(mockProfileResponse);
 
 	t.is(outcome.status, 'code_required');
-	t.is(outcome.method, 'security_code');
 	t.true(outcome.message.includes('security code'));
 	t.deepEqual((login as unknown as {pending: unknown}).pending, {
 		kind: 'profile_code',

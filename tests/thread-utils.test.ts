@@ -17,11 +17,6 @@ test('a chat with a new message goes to the top, as it was', t => {
 	t.is(second, threads[0]);
 	t.like(first, {id: 'b', unread: false, lastActivity: message.timestamp});
 	t.is(first!.lastMessage, message);
-
-	const [marked] = updateThreadByMessage(threads, message, {
-		markAsUnread: true,
-	});
-	t.true(marked!.unread);
 	// It is not in this list
 	t.is(updateThreadByMessage(threads, makeMessage('c', 'news')), threads);
 });

@@ -5,6 +5,7 @@ import {Readable, type Writable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {getErrorText} from '../utils/error-text.js';
 import type {MediaDownload} from './media-download.js';
+import {readForPlayer} from './mp4-index.js';
 
 export const VIDEO_FPS = 30;
 
@@ -188,15 +189,14 @@ export function getFfmpegArguments({
 	}
 
 	// It reads only what the app gives it, never the network or a file: a video
-	// can contain addresses of its own. The cache is for the videos whose index
-	// is at the end
-	result.push('-protocol_whitelist', 'cache,pipe');
+	// can contain addresses of its own
+	result.push('-protocol_whitelist', 'pipe');
 	if (size) {
 		// The speakers keep the pace on their own, the frames don't
 		result.push('-re');
 	}
 
-	result.push('-i', 'cache:pipe:0');
+	result.push('-i', 'pipe:0');
 
 	if (size) {
 		result.push(
@@ -267,7 +267,7 @@ export function startPlayback(options: PlaybackOptions): () => void {
 		let problem: unknown;
 		async function* read() {
 			try {
-				yield* options.media.read();
+				yield* readForPlayer(options.media.read());
 			} catch (error) {
 				problem = error;
 			}
@@ -296,7 +296,11 @@ export function startPlayback(options: PlaybackOptions): () => void {
 		const current = spawn(
 			'ffmpeg',
 			getFfmpegArguments({...options, hasSound}),
-			{stdio: ['pipe', 'pipe', 'pipe']},
+			{
+				stdio: ['pipe', 'pipe', 'pipe'],
+				// It would write a report on the disk
+				env: {...process.env, FFREPORT: undefined},
+			},
 		);
 		child = current;
 		void feed(current.stdin);

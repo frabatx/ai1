@@ -166,10 +166,7 @@ test('a text that goes with its own photo sends no other', async t => {
 	);
 	t.deepEqual(photos, []);
 
-	// Also when the name of the file has an emoji in it
-	const file = path.join(directory, '❤️.png');
-	await fs.writeFile(file, pngBytes);
-	t.true(await hasPhotoPath(`#${path.join(directory, ':heart:.png')}`));
+	t.true(await hasPhotoPath(text));
 	t.false(await hasPhotoPath(`#${path.join(directory, 'notes.txt')} hi`));
 });
 
@@ -193,38 +190,38 @@ test('single-quoted dropped image is uploaded and removed from the message', asy
 	t.is(result, '');
 });
 
-test('dropped text file path is embedded via the #path pipeline', async t => {
+test('no other file is read, wherever its path comes from', async t => {
 	const {connector, photos} = makeConnector();
-	const result = await preprocessMessage(dropped('drop test.txt'), {
-		connector,
-		threadId: 'thread_1',
-	});
+	const send = async (text: string) =>
+		preprocessMessage(text, {connector, threadId: 'thread_1'});
+
+	// What was sent by mistake must not leave with what is in it
+	for (const text of [
+		dropped('drop test.txt'),
+		dropped('say "hi".txt'),
+		`see #"${directory}/drop test.txt"`,
+		`(#${directory}/notes.txt)`,
+		`#"${directory}/photo one.png" and #${directory}/notes.txt`,
+	]) {
+		// eslint-disable-next-line no-await-in-loop
+		await t.throwsAsync(send(text), {message: /^With # only photos/});
+	}
+
 	t.deepEqual(photos, []);
-	t.is(result, `#"${directory}/drop test.txt"\n--- drop test.txt ---\nspaced`);
+
+	for (const text of [
+		`https://example.com/#${directory}/notes.txt`,
+		String.raw`https://example.com/#${directory}/photo\ one.png`,
+		'it is #1.5 or #no.such.file',
+	]) {
+		// eslint-disable-next-line no-await-in-loop
+		t.is(await send(text), text);
+	}
+
+	t.deepEqual(photos, []);
 });
 
-test("dropped path with a double quote is embedded via #'path'", async t => {
-	const {connector} = makeConnector();
-	const result = await preprocessMessage(dropped('say "hi".txt'), {
-		connector,
-		threadId: 'thread_1',
-	});
-	t.is(result, `#'${directory}/say "hi".txt'\n--- say "hi".txt ---\ndouble`);
-});
-
-test('existing #"path" syntax still embeds text files', async t => {
-	const {connector} = makeConnector();
-	const result = await preprocessMessage(`see #"${directory}/drop test.txt"`, {
-		connector,
-		threadId: 'thread_1',
-	});
-	t.is(
-		result,
-		`see #"${directory}/drop test.txt"\n--- drop test.txt ---\nspaced`,
-	);
-});
-
-test('path inside normal text is not embedded', async t => {
+test('path inside normal text is only text', async t => {
 	const {connector, photos} = makeConnector();
 	const text = `check ${directory}/notes.txt`;
 	const result = await preprocessMessage(text, {
@@ -250,16 +247,17 @@ test('a photo that cannot be uploaded does not become a message', async t => {
 	);
 });
 
-test('what is left to send is known after each photo', async t => {
+test('what is left to send is known after each photo, as it was written', async t => {
 	const left: string[] = [];
 	const {connector} = makeConnector();
 	const photo = `#"${directory}/photo one.png"`;
-	await preprocessMessage(`${photo} and ${photo} done`, {
+	const sent = await preprocessMessage(`${photo} and ${photo} :heart:`, {
 		connector,
 		threadId: 't',
 		onPhotoSent(rest) {
 			left.push(rest);
 		},
 	});
-	t.deepEqual(left, [`and ${photo} done`, 'and  done']);
+	t.deepEqual(left, [`and ${photo} :heart:`, 'and :heart:']);
+	t.is(sent, 'and ❤️');
 });

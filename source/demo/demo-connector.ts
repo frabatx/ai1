@@ -196,7 +196,7 @@ export class DemoConnector
 		const ref = `photo-${this.lastId}`;
 		this.files.set(ref, async () => data);
 		const media = this.makeMedia(ref, width, height);
-		const {id} = this.add(
+		const message = this.add(
 			threadId,
 			ME,
 			view === 'keep'
@@ -208,8 +208,10 @@ export class DemoConnector
 						openCount: 0,
 					},
 		);
+		// As a service does; what disappears is shown by the app on its own
+		if (view === 'keep') this.emit('message', message);
 		this.answer(threadId, 'What a nice photo!');
-		return id;
+		return message.id;
 	}
 
 	public async sendVideo(): Promise<string> {

@@ -78,7 +78,7 @@ export class LiveConnection {
 		this.realtime = new RealtimeClient(ig);
 		this.realtime.on('error', error => {
 			// Whether the connection is still up is told by onStatus
-			logger.error('Realtime Error', error);
+			logger.error('Live connection', error);
 		});
 	}
 
@@ -142,7 +142,7 @@ export class LiveConnection {
 					this.report('connected');
 					resolve(true);
 				} catch (error) {
-					logger.warn(`Subscription failed: ${String(error)}`);
+					logger.warn('Subscription failed', error);
 					// Closing it makes the client connect again
 					socket?.destroy(new Error('Subscription failed'));
 				}
@@ -185,7 +185,7 @@ export class LiveConnection {
 		try {
 			await this.realtime.disconnect();
 		} catch (error) {
-			logger.debug(`Already closed: ${String(error)}`);
+			logger.debug('Already closed', error);
 		}
 
 		// The server may never say goodbye

@@ -1,5 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import test from 'ava';
 import type {Message} from '../source/chat/types.js';
 import {
@@ -20,6 +22,7 @@ import {
 	paste,
 	viewOnce,
 } from './_fake-chat.js';
+import {dataDir} from './_temporary-home.js';
 
 // What the chat screen does with each key, and with what arrives
 test('a slow chat never shows up in the one opened after it', async t => {
@@ -380,6 +383,47 @@ test('keys that come together work on what they have just chosen', async t => {
 	await waitFor('All is well');
 	await press(ESCAPE);
 	t.regex(getFrame(), /^bob /);
+});
+
+test('d saves the photo that is selected when it is pressed', async t => {
+	const connector = makeConnector();
+	connector.messages['alice'] = ['one', 'two', 'three'].map(ref => ({
+		...makeMessage('alice', ref),
+		itemType: 'media',
+		media: {
+			id: ref,
+			kind: 'photo',
+			photos: [{ref, width: 10, height: 10}],
+			videos: [],
+		},
+	}));
+	const download = connector.download.bind(connector);
+	connector.download = () => download({ref: 'picture'});
+	const {waitFor, press, write} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('[3]');
+	await press(TAB);
+	write(`${UP}d`);
+	await waitFor('Saved in');
+	const directory = path.join(dataDir, 'downloads');
+	t.deepEqual(await fs.readdir(directory), ['media_alice_two.jpg']);
+});
+
+test('what others have read is told only of what is here', async t => {
+	const connector = makeConnector();
+	const {waitFor, press, getFrame} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor(/^alice [^]*hello from alice/);
+	await press('hi', ENTER);
+	await connector.waitForCall('send alice hi');
+	await delay(100);
+	connector.emit('seen', {threadId: 'alice', messageId: 'unknown'});
+	await delay(100);
+	t.false(getFrame().includes('Seen'));
+	connector.emit('seen', {threadId: 'alice', messageId: 'sent:hi'});
+	await waitFor(/hi +Seen/);
 });
 
 test('older messages come in without moving what is being read', async t => {

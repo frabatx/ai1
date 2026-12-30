@@ -54,7 +54,7 @@ import PhotoDraftView from '../components/photo-draft.js';
 import {useCatchUp} from '../hooks/use-catch-up.js';
 import {useConnection} from '../hooks/use-connection.js';
 import {useEscapeLock, useEscapeSequences} from '../hooks/use-escape.js';
-import {useImageProtocol} from '../hooks/use-image-protocol.js';
+import {getImageProtocol} from '../image-protocol.js';
 import {useIncompleteNews} from '../hooks/use-incomplete-news.js';
 import {useMediaOpener} from '../hooks/use-media-opener.js';
 import {useNotice} from '../hooks/use-notice.js';
@@ -130,7 +130,7 @@ export default function ChatView({
 	const {folders} = connector;
 	const {columns: width, rows: height} = useWindowSize();
 	const isWindowFocused = useWindowFocus();
-	const imageProtocol = useImageProtocol();
+	const imageProtocol = getImageProtocol();
 	const scrollViewRef = useRef<ScrollViewRef | undefined>(undefined);
 
 	const [chatState, setChatState] = useState<ChatState>(() => ({
@@ -149,8 +149,8 @@ export default function ChatView({
 	messageCursorRef.current = chatState.messageCursor;
 	const currentThreadRef = useRef(chatState.currentThread);
 	currentThreadRef.current = chatState.currentThread;
-
-	const [currentView, setCurrentView] = useState<'threads' | 'chat'>('threads');
+	const selectedIdRef = useRef(chatState.selectedMessageId);
+	selectedIdRef.current = chatState.selectedMessageId;
 
 	// The list of chats
 	const [folder, setFolder] = useState(folders[0]!.id);
@@ -220,10 +220,15 @@ export default function ChatView({
 	});
 
 	const {currentThread, messages} = chatState;
+	const currentView = currentThread ? 'chat' : 'threads';
+	const selectedMessage = messages.find(
+		({id}) => id === chatState.selectedMessageId,
+	);
 	const voice = useVoicePlayer({
 		connector,
 		play: playVoice,
 		messages,
+		threadId: chatStatus === 'ready' ? currentThread?.id : undefined,
 		onError: showError,
 	});
 	const hasVoiceBar = useVoicePlayback(Boolean, voice);
@@ -254,12 +259,22 @@ export default function ChatView({
 		if (isVideoShown) voice.pause();
 	}, [isVideoShown, voice]);
 
-	const hasOverlay = isSettingsOpen || media.shown !== undefined;
+	const search = useChatSearch({connector, onError: showError});
+
+	/** What is in front of the rest: the keys go only there */
+	const getMode = () => {
+		if (isSettingsOpen || media.shown) return 'overlay';
+		if (!currentThread) return search.mode ? 'search' : 'list';
+		if (viewOnce) return 'view-once';
+		if (isReacting) return 'reaction';
+		return chatState.isSelectionMode ? 'messages' : 'writing';
+	};
+
+	const mode = getMode();
 	const isReading =
 		isWindowFocused &&
-		currentView === 'chat' &&
+		mode !== 'overlay' &&
 		chatStatus === 'ready' &&
-		!hasOverlay &&
 		messageRows > 0 &&
 		(isAtEnd || messages.length === 0) &&
 		currentThread !== undefined &&
@@ -377,7 +392,6 @@ export default function ChatView({
 		setIsAtEnd(false);
 		setReplyTo(undefined);
 		setIsLoadingOlder(false);
-		setCurrentView('chat');
 		setChatStatus('loading');
 		setNotices(previous => {
 			const others = new Map(previous);
@@ -403,7 +417,7 @@ export default function ChatView({
 	};
 
 	useRetry(
-		currentView === 'chat' && chatStatus === 'lost',
+		currentThread !== undefined && chatStatus === 'lost',
 		async () => {
 			const thread = currentThreadRef.current;
 			if (thread) await connector.runInBackground(async () => loadChat(thread));
@@ -420,7 +434,6 @@ export default function ChatView({
 
 	const closeThread = () => {
 		visitRef.current++;
-		setCurrentView('threads');
 		setReplyTo(undefined);
 		setIsReacting(false);
 		media.cancelViewOnce();
@@ -434,7 +447,6 @@ export default function ChatView({
 		}));
 	};
 
-	const search = useChatSearch({connector, onError: showError});
 	// In the list "/" starts a search: "/settings" works there too
 	const isSettingsQuery =
 		search.mode === 'chats' && search.query.trim().toLowerCase() === 'settings';
@@ -497,6 +509,13 @@ export default function ChatView({
 				loading: false,
 				error: undefined,
 			}));
+		} catch (error) {
+			// What is missing arrives on its own when the network is back
+			if (folderRef.current === refreshed && isConnectionProblem(error)) {
+				setIsListLost(true);
+			}
+
+			throw error;
 		} finally {
 			isRefreshingRef.current = false;
 		}
@@ -564,7 +583,7 @@ export default function ChatView({
 		showInbox();
 	};
 
-	// Effect for message events: refs, so that none is lost between two chats
+	// What arrives live: refs, so that nothing is lost between two chats
 	useEffect(() => {
 		const handleMessage = (message: Message) => {
 			const {threadId} = message;
@@ -611,33 +630,18 @@ export default function ChatView({
 			showInbox();
 		};
 
-		connector.on('message', handleMessage);
-		connector.on('activity', handleActivity);
-
-		return () => {
-			connector.off('message', handleMessage);
-			connector.off('activity', handleActivity);
-		};
-	}, [connector, inbox, refreshThreads, showInbox]);
-
-	// Effect for the chats others have read
-	useEffect(() => {
-		const handleThreadSeen = ({threadId, messageId}: SeenEvent) => {
-			const seen = messagesRef.current.find(({id}) => id === messageId);
-			const seenAt = seen?.timestamp ?? new Date();
-			inbox.setSeenByOthers(threadId, seenAt);
+		const handleSeen = ({threadId, messageId}: SeenEvent) => {
+			const known = [
+				...messagesRef.current,
+				inbox.getThread(threadId)?.lastMessage,
+			];
+			const seen = known.find(message => message?.id === messageId);
+			// Of something never shown here there is nothing to say
+			if (!seen) return;
+			inbox.setSeenByOthers(threadId, seen.timestamp);
 			showInbox();
 		};
 
-		connector.on('threadSeen', handleThreadSeen);
-
-		return () => {
-			connector.off('threadSeen', handleThreadSeen);
-		};
-	}, [connector, inbox, showInbox]);
-
-	// Effect for reaction events
-	useEffect(() => {
 		const handleReaction = (event: ReactionEvent) => {
 			setChatState(previous =>
 				previous.currentThread?.id === event.threadId
@@ -646,12 +650,18 @@ export default function ChatView({
 			);
 		};
 
+		connector.on('message', handleMessage);
+		connector.on('activity', handleActivity);
+		connector.on('seen', handleSeen);
 		connector.on('reaction', handleReaction);
 
 		return () => {
+			connector.off('message', handleMessage);
+			connector.off('activity', handleActivity);
+			connector.off('seen', handleSeen);
 			connector.off('reaction', handleReaction);
 		};
-	}, [connector]);
+	}, [connector, inbox, refreshThreads, showInbox]);
 
 	useIncompleteNews({
 		connector,
@@ -674,7 +684,6 @@ export default function ChatView({
 		reconnections,
 		openThreadId: currentThread?.id,
 		isBehind:
-			currentView === 'chat' &&
 			chatStatus === 'ready' &&
 			currentThread !== undefined &&
 			readState.isBehind(currentThread.id),
@@ -717,7 +726,7 @@ export default function ChatView({
 	/** Another chat can be open by now, and its end would count as seen */
 	const scrollToOwn = (threadId: string) => {
 		if (currentThreadRef.current?.id !== threadId) return;
-		scrollViewRef.current?.scrollToEnd(false);
+		scrollViewRef.current?.scrollToEnd();
 	};
 
 	const photo = usePhotoDraft({
@@ -775,6 +784,8 @@ export default function ChatView({
 		};
 
 		try {
+			// What is given back is always the text as it was written, or a second
+			// attempt could take for a path something that is only in it
 			const finalText = await preprocessMessage(text, {
 				connector,
 				threadId,
@@ -790,8 +801,6 @@ export default function ChatView({
 				return;
 			}
 
-			// Files are already sent: only the text is left to try again
-			unsent = finalText;
 			const id = await connector.sendText(threadId, finalText, original);
 			showOwnMessage(
 				{id, threadId, text: finalText, replyTo: original, delivery: 'sent'},
@@ -822,7 +831,9 @@ export default function ChatView({
 
 		const result = await parseAndDispatchChatCommand(text, {
 			connector,
-			chatState,
+			// The selection can have moved since the last render
+			chatState: {...chatState, selectedMessageId: selectedIdRef.current},
+			isReady: chatStatusRef.current === 'ready',
 			setChatState,
 			viewNumbers,
 			onOpenMessage: media.open,
@@ -835,9 +846,8 @@ export default function ChatView({
 					connector.runInBackground(refreshThreads).catch(() => undefined);
 				}
 			},
-			onSent(sent) {
-				showOwnMessage({...sent, delivery: 'sent'});
-				scrollToOwn(sent.threadId);
+			async onReply(reply, original) {
+				await sendText(thread, reply, {original, hasPhoto: false});
 			},
 		});
 
@@ -901,25 +911,16 @@ export default function ChatView({
 	};
 
 	const handleReact = async (emoji: string) => {
-		const selected = messages.find(
-			({id}) => id === chatState.selectedMessageId,
-		);
 		setIsReacting(false);
-		if (!currentThread || !selected) return;
+		if (!currentThread || !selectedMessage) return;
 		try {
-			await connector.sendReaction(currentThread.id, selected.id, emoji);
+			await connector.sendReaction(currentThread.id, selectedMessage.id, emoji);
 			showMessage(`${emoji} sent`);
 		} catch (error) {
 			showError(getErrorText(error));
 		}
 	};
 
-	const selectedMessage = messages.find(
-		({id}) => id === chatState.selectedMessageId,
-	);
-	// Several keys can come before the next render
-	const selectedIdRef = useRef(chatState.selectedMessageId);
-	selectedIdRef.current = chatState.selectedMessageId;
 	const settings = getChatSettings();
 	const voiceRows = hasVoiceBar ? 1 : 0;
 	const canOpen = (message?: Message) =>
@@ -993,13 +994,6 @@ export default function ChatView({
 				offset + pages * Math.max(1, height - PAGE_CHROME_ROWS - voiceRows),
 		);
 	};
-
-	const isComposing =
-		currentView === 'chat' &&
-		!hasOverlay &&
-		!viewOnce &&
-		!isReacting &&
-		!chatState.isSelectionMode;
 
 	// The keys that need a message that has been sent
 	const handleMessageAction = (input: string, message: Message) => {
@@ -1137,31 +1131,28 @@ export default function ChatView({
 
 	useInput((input, key) => {
 		// The composer clears its text first
-		if (!isComposing && key.ctrl && input === 'c') {
+		if (mode !== 'writing' && key.ctrl && input === 'c') {
 			exit();
 			return;
 		}
 
 		if (isLocked()) return;
 
-		// The search row, the prompts and what covers the chat have their own keys
-		if (hasOverlay || viewOnce !== undefined) return;
-		if (search.mode !== undefined || isReacting) return;
-
-		if (currentView === 'threads') {
+		// The other modes have their own keys
+		if (mode === 'list') {
 			handleListKey(input, key);
-		} else if (key.pageUp) {
-			scrollPages(-1);
-		} else if (key.pageDown) {
-			scrollPages(1);
-		} else if (chatState.isSelectionMode) {
-			handleMessagesKey(input, key);
+		} else if (mode === 'messages' || mode === 'writing') {
+			if (key.pageUp) scrollPages(-1);
+			else if (key.pageDown) scrollPages(1);
+			else if (mode === 'messages') handleMessagesKey(input, key);
 		}
 	});
 
 	const handleMessageClick = useCallback((index: number) => {
 		const clicked = messagesRef.current[index];
 		if (!clicked) return;
+		// A key can come before the next render: it is about this one
+		selectedIdRef.current = clicked.id;
 		setChatState(previous => ({
 			...previous,
 			isSelectionMode: true,
@@ -1216,7 +1207,7 @@ export default function ChatView({
 	// Keep loading pages until the list fills the screen
 	useEffect(() => {
 		if (
-			currentView !== 'threads' ||
+			currentThread !== undefined ||
 			search.mode !== undefined ||
 			chatState.loading ||
 			chatState.loadingMoreThreads === true ||
@@ -1399,7 +1390,7 @@ export default function ChatView({
 							ref={scrollViewRef}
 							height={rows}
 							width={width}
-							initialScrollPosition={scrollPositionRef.current ?? 'end'}
+							initialPosition={scrollPositionRef.current}
 							firstChildKey={messages[0]!.id}
 							rowsAbove={voiceRows}
 							mouseScrollLines={3}
@@ -1433,7 +1424,7 @@ export default function ChatView({
 
 	// What went wrong with the list has nothing to do with the open chat
 	const getProblem = () => {
-		if (currentView === 'threads') return chatState.error ?? liveProblem;
+		if (!currentThread) return chatState.error ?? liveProblem;
 		// Something may have arrived all the same: then the text is not there
 		const isPartial = messages.length > 0;
 		if (isPartial && chatStatus === 'lost') return emptyChatTexts.lost;
@@ -1446,11 +1437,11 @@ export default function ChatView({
 	const getStatusMessage = () => {
 		if (notice) return notice;
 		if (problem) return {text: problem, isError: true};
-		if (isLoadingOlder && currentView === 'chat') {
+		if (isLoadingOlder && currentThread) {
 			return {text: 'Loading older messages...', isError: false};
 		}
 
-		return chatState.loadingMoreThreads && currentView === 'threads'
+		return chatState.loadingMoreThreads && !currentThread
 			? {text: 'Loading more chats...', isError: false}
 			: undefined;
 	};
@@ -1459,7 +1450,7 @@ export default function ChatView({
 		<ChatHeader
 			status={status}
 			searchMode={search.mode}
-			thread={currentView === 'chat' ? currentThread : undefined}
+			thread={currentThread}
 			notices={[...notices.values()]}
 			hasNewBelow={
 				Boolean(currentThread?.unread) && !isAtEnd && chatStatus === 'ready'
@@ -1536,9 +1527,7 @@ export default function ChatView({
 						<Box flexDirection="column" height="100%" width="100%">
 							{renderHeader()}
 							<VoiceBar player={voice} />
-							{currentView === 'chat' && currentThread
-								? renderChat(currentThread)
-								: renderThreads()}
+							{currentThread ? renderChat(currentThread) : renderThreads()}
 							<KeyHelp
 								hints={hints}
 								back={back}

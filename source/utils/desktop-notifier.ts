@@ -1,6 +1,5 @@
 import notifier from 'node-notifier';
-import {ConfigManager} from '../config.js';
-import {describeError} from './error-text.js';
+import {getAppSetting} from './app-settings.js';
 import {createContextualLogger} from './logger.js';
 
 const logger = createContextualLogger('DesktopNotifier');
@@ -19,23 +18,12 @@ export function sendDesktopNotification({
 	title,
 	message,
 }: DesktopNotificationOptions): void {
-	const config = ConfigManager.getInstance();
-	if (!config.get<boolean>('notifications.desktop', false)) {
-		return;
-	}
+	if (!getAppSetting('notifications.desktop')) return;
 
-	const soundEnabled = config.get<boolean>('notifications.sound', false);
-	notifier.notify(
-		{
-			title,
-			message,
-			sound: soundEnabled,
-		},
-		error => {
-			if (error) {
-				// It has the text of the message in it
-				logger.error(`Notification not shown: ${describeError(error)}`);
-			}
-		},
-	);
+	const sound = getAppSetting<boolean>('notifications.sound');
+	notifier.notify({title, message, sound}, error => {
+		if (error) {
+			logger.error('Notification not shown', error);
+		}
+	});
 }

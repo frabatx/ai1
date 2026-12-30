@@ -1,4 +1,3 @@
-import type {EventEmitter} from 'node:events';
 import type {MediaDownload} from '../media/media-download.js';
 import type {Photo, PhotoView} from '../media/photo.js';
 import type {AppSetting} from '../utils/app-settings.js';
@@ -42,6 +41,22 @@ export type ConnectorEvents = {
 	incomplete: [threadId: string];
 };
 
+type AllOf<Union> = (
+	Union extends unknown ? (each: Union) => void : never
+) extends (all: infer All) => void
+	? All
+	: never;
+
+/** As in an `EventEmitter`, which would also take names that do not exist */
+type Listen = AllOf<
+	{
+		[Name in keyof ConnectorEvents]: (
+			name: Name,
+			listener: (...values: ConnectorEvents[Name]) => void,
+		) => unknown;
+	}[keyof ConnectorEvents]
+>;
+
 /** A line of the settings about how a service is doing */
 export type ServiceReport = {
 	readonly text: string;
@@ -55,7 +70,9 @@ export type ServiceReport = {
  *
  * What fails throws an error whose message can be shown as it is.
  */
-export type Connector = Pick<EventEmitter<ConnectorEvents>, 'on' | 'off'> & {
+export type Connector = {
+	readonly on: Listen;
+	readonly off: Listen;
 	/** Name of the service, to use in a sentence */
 	readonly name: string;
 	/** The first one is shown at the beginning */

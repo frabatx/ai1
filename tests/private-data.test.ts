@@ -1,14 +1,19 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import fs from 'node:fs/promises';
 import http from 'node:http';
 import type {AddressInfo} from 'node:net';
+import path from 'node:path';
+import process from 'node:process';
 import test, {type ExecutionContext} from 'ava';
 import debugModule from 'debug';
 import {Jimp} from 'jimp';
+import type {Message} from '../source/chat/types.js';
 import type {MediaDownload} from '../source/media/media-download.js';
-import {makeAccount, makeClient} from './_instagram.js';
+import {makeMessage} from './_fake-chat.js';
+import {CDN, makeAccount, makeClient, replaceCdn} from './_instagram.js';
 
-const {captureLibraryLogs, hideAnswers} =
+const {captureLibraryLogs, describeRequest} =
 	await import('../source/connectors/instagram/library-logs.js');
 const {fetchMedia} =
 	await import('../source/connectors/instagram/media-server.js');
@@ -52,49 +57,105 @@ test('the session key does not follow a redirect', async t => {
 	t.deepEqual(reached, []);
 });
 
-test('a video is downloaded once, however many times it plays', async t => {
+test.serial('no proxy is asked, not even the one of the computer', async t => {
 	let count = 0;
-	const address = await listen(t, (request, response) => {
+	const proxy = await listen(t, (_request, response) => {
 		count++;
-		if (request.url === '/gone') {
-			response.writeHead(403).end();
-			return;
-		}
-
-		response.write('first ');
-		setTimeout(() => {
-			response.end('second');
-		}, 50);
+		response.end('{}');
 	});
-	const download = (from: string, maxSilence?: number) =>
-		startDownload(signal => fetchMedia(from, signal), {maxSilence});
-	const play = async (media: MediaDownload) => {
-		let text = '';
-		for await (const chunk of media.read()) {
-			text += new TextDecoder().decode(chunk);
-		}
+	const server = await listen(t, (_request, response) => {
+		response.end('{"status":"ok"}');
+	});
+	const names = ['http_proxy', 'HTTP_PROXY'];
+	const before = {...process.env};
+	t.teardown(() => {
+		process.env = before;
+	});
+	for (const name of names) process.env[name] = proxy;
 
-		return text;
+	const {ig} = makeAccount().account;
+	ig.state.generateDevice('someone');
+	await ig.request.send({baseUrl: server, url: '/x', method: 'GET'});
+	t.is(count, 0);
+});
+
+test.serial('media comes only from where it should', async t => {
+	const other = await listen(t, (_request, response) => {
+		response.end('private');
+	});
+	const load = async (address: string) => {
+		const chunks = fetchMedia(address, new AbortController().signal);
+		for await (const chunk of chunks) t.fail(`${chunk.length} bytes`);
 	};
 
-	const media = download(address);
-	t.deepEqual(await Promise.all([play(media), play(media)]), [
-		'first second',
-		'first second',
-	]);
-	t.is(await play(media), 'first second');
-	t.is(count, 1);
+	for (const address of [
+		other,
+		'https://example.com/a',
+		'http://scontent.cdninstagram.com/a',
+		'https://someone@scontent.cdninstagram.com/a',
+		'https://scontent.cdninstagram.com:8443/a',
+	]) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await t.throwsAsync(load(address), {message: /not on a server/});
+	}
 
-	const gone = download(`${address}gone`);
-	await t.throwsAsync(play(gone), {message: /did not give the media \(403\)/});
-
-	const silent = await listen(t, (_request, response) => {
-		response.write('first');
+	const first = await listen(t, (_request, response) => {
+		response.writeHead(302, {location: other}).end();
 	});
-	await t.throwsAsync(play(download(silent, 100)), {
-		message: /stopped coming/,
-	});
+	replaceCdn(t, first);
+	await t.throwsAsync(load(`${CDN}a`));
 });
+
+test.serial(
+	'a video is downloaded once, however many times it plays',
+	async t => {
+		let count = 0;
+		const address = await listen(t, (request, response) => {
+			count++;
+			if (request.url === '/gone') {
+				response.writeHead(403).end();
+				return;
+			}
+
+			response.write('first ');
+			setTimeout(() => {
+				response.end('second');
+			}, 50);
+		});
+		const download = (from: string, maxSilence?: number) =>
+			startDownload(signal => fetchMedia(from, signal), {maxSilence});
+		const play = async (media: MediaDownload) => {
+			let text = '';
+			for await (const chunk of media.read()) {
+				text += new TextDecoder().decode(chunk);
+			}
+
+			return text;
+		};
+
+		replaceCdn(t, address);
+		const media = download(CDN);
+		t.deepEqual(await Promise.all([play(media), play(media)]), [
+			'first second',
+			'first second',
+		]);
+		t.is(await play(media), 'first second');
+		t.is(count, 1);
+
+		const gone = download(`${CDN}gone`);
+		await t.throwsAsync(play(gone), {
+			message: /did not give the media \(403\)/,
+		});
+
+		const silent = await listen(t, (_request, response) => {
+			response.write('first');
+		});
+		replaceCdn(t, silent);
+		await t.throwsAsync(play(download(CDN, 100)), {
+			message: /stopped coming/,
+		});
+	},
+);
 
 test('nothing goes to who has only asked to write', async t => {
 	const {client, ig} = makeClient();
@@ -120,6 +181,73 @@ test('nothing goes to who has only asked to write', async t => {
 		// eslint-disable-next-line no-await-in-loop -- one at a time
 		await t.throwsAsync(send, {message: /:accept/});
 	}
+});
+
+test('a request is one whichever list it comes from', async t => {
+	const {client, ig} = makeClient();
+	let isPending: boolean | undefined = true;
+	ig['request']!['send'] = async () => ({
+		body: {
+			inbox: {
+				threads: [
+					{thread_id: '9', thread_title: 'Someone', pending: isPending},
+				],
+			},
+		},
+	});
+	const isRequest = async () => {
+		const {threads} = await client.getThreads('primary');
+		return threads[0]!.isRequest;
+	};
+
+	t.true(await isRequest());
+	await t.throwsAsync(client.sendText('9', 'hi'), {message: /:accept/});
+
+	// An answer that does not say it changes nothing
+	isPending = undefined;
+	t.true(await isRequest());
+	await t.throwsAsync(client.unsend('9', '1'), {message: /:accept/});
+
+	// Accepted from the phone
+	isPending = false;
+	t.false(await isRequest());
+	await t.notThrowsAsync(client.markAsUnread('9'));
+});
+
+test('what Instagram says of a text that was sent', async t => {
+	const {client, ig} = makeClient();
+	const forms: Array<Record<string, unknown>> = [];
+	let answer: unknown;
+	ig['request']!['send'] = async ({form}: {form: Record<string, unknown>}) => {
+		forms.push(form);
+		if (answer instanceof Error) throw answer;
+		return {body: answer};
+	};
+
+	const original: Message = makeMessage('7', 'where?');
+	const send = async (body: unknown, text = 'here') => {
+		answer = body;
+		return client.sendText('7', text, original);
+	};
+
+	t.is(await send({payload: {item_id: '1'}}), '1');
+	t.is(await send({message_metadata: [{item_id: '2'}]}), '2');
+	t.is(await send({payload: {item_id: '3'}}, 'https://example.com/a'), '3');
+	t.is(forms[2]!['link_text'], 'https://example.com/a');
+	for (const form of forms) t.is(form['replied_to_item_id'], original.id);
+
+	// It could be there: sending it again is up to who can see the chat
+	const lost = Object.assign(new Error('x'), {code: 'ECONNRESET'});
+	for (const body of [{status: 'ok'}, undefined, lost]) {
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await t.throwsAsync(send(body), {message: /may have been sent/});
+	}
+
+	const offline = Object.assign(new Error('x'), {code: 'ENOTFOUND'});
+	await t.throwsAsync(send(offline), {is: offline});
+	await t.throwsAsync(client.sendVideo('7', new Uint8Array(9)), {
+		message: /only MP4/,
+	});
 });
 
 test('a request that was accepted stays so, whatever an older answer says', async t => {
@@ -178,53 +306,99 @@ test('a photo that may have arrived is sent again with the same number', async t
 	t.is(new Set(numbers).size, 2);
 });
 
-test('the logs keep the reason of an error, not the answer', t => {
+test('of a request the logs say where it goes and why it was refused', t => {
 	t.is(
-		hideAnswers(
-			'ig:request Request GET /api/v1/x/ failed: {"message":"login_required","user":{"name":"alice"}}',
+		describeRequest('Requesting POST /api/v1/direct_v2/threads/12/items/3/'),
+		'POST /api/v1/direct_v2/threads/#/items/#/',
+	);
+	t.is(
+		describeRequest('Requesting GET https://i.instagram.com/api/v1/x/?q=zelda'),
+		'GET /api/v1/x/',
+	);
+	t.is(
+		describeRequest(
+			'ig:request Request GET /api/v1/users/zelda/usernameinfo/ failed: {"message":"login_required","user":"zelda"}',
 		),
-		'ig:request Request GET /api/v1/x/ failed: login_required',
+		'GET /api/v1/users/#/usernameinfo/ failed: login_required',
 	);
-	t.is(
-		hideAnswers('Request GET /api/v1/x/ failed: <html>\nalice</html>'),
-		'Request GET /api/v1/x/ failed: (answer not kept)',
-	);
-	const plain = 'Requesting POST /api/v1/direct_v2/inbox/';
-	t.is(hideAnswers(plain), plain);
+	for (const answer of ['<html>\nzelda</html>', '{"message":"Hi zelda"}']) {
+		t.is(
+			describeRequest(`Request GET /api/v1/x/ failed: ${answer}`),
+			'GET /api/v1/x/ failed: (answer not kept)',
+		);
+	}
 
-	// Whoever writes them, also inside an error
-	const logger = createContextualLogger('Client');
-	const getLast = () => getLogger().getBufferedLogs().at(-1)!;
-	const search = 'GET /api/v1/users/search/?q=alice&count=30 - 400';
-	logger.error(search, new Error(search));
-	const written = JSON.stringify(getLast());
-	t.true(written.includes('/users/search/?... - 400'));
-	t.false(written.includes('alice'));
-
-	const receipt =
-		'POST /api/v1/direct_v2/threads/340282/items/31415_9/seen/ - 404';
-	logger.error(receipt, new Error(receipt));
-	const receiptEntry = JSON.stringify(getLast());
-	t.true(receiptEntry.includes('/direct_v2/threads/#/items/#/seen/ - 404'));
-	t.notRegex(receiptEntry, /340282|31415/);
-	logger.info('POST /api/v1/direct_v2/threads/broadcast/text/');
-	t.regex(getLast().message, /threads\/broadcast\/text/);
-	logger.warn('GET https://x.example/a/b?token=secret failed');
-	t.regex(getLast().message, /a\/b\?\.{3} failed/);
-	logger.warn('GET /api/v1/users/alice/usernameinfo/ - 404');
-	t.regex(getLast().message, /users\/#\/usernameinfo/);
-	logger.error('Playback failed: no sound');
-	t.is(getLast().message, 'Playback failed: no sound');
+	t.is(describeRequest('zelda has written to you'), undefined);
 });
 
-test('what the live connection says of the user is not logged', t => {
+test.serial('nothing private ends in the files of the logs', async t => {
+	const directory = path.join(process.env['XDG_STATE_HOME']!, 'ai1/logs');
+	await fs.mkdir(directory, {recursive: true});
+	const names = ['session-2020-01-31_09.log', 'session-notes.log', 'other.log'];
+	for (const name of names) {
+		const filePath = path.join(directory, name);
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await fs.writeFile(filePath, '');
+		// eslint-disable-next-line no-await-in-loop -- one at a time
+		await fs.utimes(filePath, 1, 1);
+	}
+
+	await getLogger().initialize();
+	const filePath = getLogger().getLogFilePath();
+	// Only the old ones of the app are removed
+	const left = await fs.readdir(directory);
+	t.deepEqual(left.sort(), ['other.log', 'session-notes.log']);
+
+	const problem = Object.assign(new Error('zelda wrote this'), {
+		code: 'EXAMPLE',
+		stack: 'zelda',
+		response: {statusCode: 400, body: {user: 'zelda'}},
+		cause: new TypeError('zelda'),
+	});
+	const logger = createContextualLogger('Test');
+	for (const error of [problem, 'zelda', {name: 'zelda'}, ['zelda']]) {
+		logger.error('It failed', error);
+	}
+
 	const enabled = debugModule.disable();
+	const realLog = debugModule.log;
 	t.teardown(() => {
 		debugModule.enable(enabled);
+		debugModule.log = realLog;
 	});
-	captureLibraryLogs('ig:*,ink:*');
-	t.true(debugModule.enabled('ig:request'));
-	for (const name of ['realtime', 'realtime:message', 'realtime:direct']) {
-		t.false(debugModule.enabled(`ig:mqtt:${name}`));
+	captureLibraryLogs();
+	debugModule('ig:request')('Requesting GET /api/v1/users/search/?q=zelda');
+	for (const name of ['ig:state', 'ig:mqtt:realtime', 'ig:mqtt:realtime:x']) {
+		debugModule(name)('zelda');
 	}
+
+	const {client, ig} = makeClient();
+	ig['request']!['send'] = async () => {
+		throw problem;
+	};
+
+	await Promise.allSettled([
+		client.sendText('zelda', 'zelda'),
+		client.getThreads('primary'),
+		client.searchPeople('zelda'),
+		client.getMessages('zelda'),
+		client.markAsUnread('zelda'),
+	]);
+
+	logger.info('The end');
+	let written = '';
+	while (!written.includes('The end')) {
+		// eslint-disable-next-line no-await-in-loop -- wait and look again
+		written = await fs.readFile(filePath, 'utf8').catch(() => '');
+	}
+
+	t.regex(
+		written,
+		/ERROR \[Test]: It failed: Error EXAMPLE 400, because of TypeError\n/,
+	);
+	t.regex(written, /GET \/api\/v1\/users\/#\/\n/);
+	t.regex(written, /\[InstagramClient]: Failed to /);
+	t.notRegex(written, /zelda/i);
+	const {mode} = await fs.stat(filePath);
+	t.is(mode & 0o777, 0o600);
 });

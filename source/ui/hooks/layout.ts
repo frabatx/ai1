@@ -92,13 +92,10 @@ export const findChildAtPosition = (
 export const findLastChildBefore = (
 	container: DOMElement | undefined,
 	limit: number,
-	isVertical: boolean,
 ): number => {
 	let last = -1;
 	for (const [index, layout] of getChildLayouts(container).entries()) {
-		if (!layout) continue;
-		const end = isVertical ? layout.y + layout.height : layout.x + layout.width;
-		if (end <= limit) last = index;
+		if (layout && layout.y + layout.height <= limit) last = index;
 	}
 
 	return last;

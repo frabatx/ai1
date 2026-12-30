@@ -10,6 +10,7 @@ import {startDownload} from '../source/media/media-download.js';
 import {prepareMedia, type ViewOnceOptions} from '../source/chat/view-once.js';
 import {addViewNumbers, resolveViewable} from '../source/chat/viewable.js';
 import type {Message, ViewOnceMessage} from '../source/chat/types.js';
+import {CDN, replaceCdn} from './_instagram.js';
 
 const oldAddress = 'https://cdn.example/a.jpg';
 const viewOnce: ViewOnceMessage = {
@@ -295,12 +296,11 @@ test('all of it is here, and can be shown, before the sender is told', async t =
 		server.listen(0, '127.0.0.1', resolve);
 	});
 	const {port} = server.address() as AddressInfo;
+	replaceCdn(t, `http://127.0.0.1:${port}/`);
 	const prepare = async (name: string, signal = new AbortController().signal) =>
 		prepareMedia(
 			{kind: 'photo', file: {ref: name}, title: ''},
-			startDownload(stopped =>
-				fetchMedia(`http://127.0.0.1:${port}/${name}`, stopped),
-			),
+			startDownload(stopped => fetchMedia(`${CDN}${name}`, stopped)),
 			signal,
 		);
 

@@ -40,7 +40,7 @@ test('the files go where the XDG variables say', t => {
 test.serial('only what was changed is written, for its owner', async t => {
 	const config = ConfigManager.getInstance();
 	await config.initialize();
-	t.is(config.get('chat.previews', 'small'), 'small');
+	t.is(config.get('chat.previews'), undefined);
 	t.is(config.getDownloadDir(), path.join(dataDir, 'downloads'));
 
 	await Promise.all([
@@ -48,7 +48,7 @@ test.serial('only what was changed is written, for its owner', async t => {
 		config.set('advanced.downloadDir', '~/photos'),
 		config.set('chat.reels', false),
 	]);
-	t.is(config.get('chat.previews', 'small'), 'large');
+	t.is(config.get('chat.previews'), 'large');
 	t.regex(config.getDownloadDir(), /^\/.*\/photos$/);
 	const {mode} = await fs.stat(configFile);
 	t.is(mode & 0o777, 0o600);
@@ -57,8 +57,40 @@ test.serial('only what was changed is written, for its owner', async t => {
 	await config.set('chat.reels', undefined);
 	t.is(await fs.readFile(configFile, 'utf8'), 'chat:\n  previews: large\n');
 	// Not something that every object has
-	t.is(config.get('chat.constructor', 'none'), 'none');
+	t.is(config.get('chat.constructor'), undefined);
 	await t.throwsAsync(config.set('previews', 1), {message: /section.name/});
+});
+
+test.serial('what another window has changed stays', async t => {
+	const config = ConfigManager.getInstance();
+	await fs.mkdir(path.dirname(configFile), {recursive: true});
+	await fs.writeFile(configFile, 'instagram:\n  username: alice\n');
+	await config.initialize();
+	// Logged out, and something of a newer version of the app
+	await fs.writeFile(configFile, 'version: 2\nchat:\n  sound: false\n');
+	await config.set('chat.reels', false);
+	t.is(
+		await fs.readFile(configFile, 'utf8'),
+		'version: 2\nchat:\n  sound: false\n  reels: false\n',
+	);
+
+	// Broken in the meantime: it is not written over
+	await fs.writeFile(configFile, 'chat: {');
+	await t.throwsAsync(config.set('chat.reels', true), {
+		message: /^Cannot read/,
+	});
+	t.is(await fs.readFile(configFile, 'utf8'), 'chat: {');
+
+	// Kept somewhere else, with only a link here
+	const elsewhere = path.join(dataDir, 'my-settings.yaml');
+	await fs.mkdir(dataDir, {recursive: true});
+	await fs.writeFile(elsewhere, '');
+	await fs.rm(configFile);
+	await fs.symlink(elsewhere, configFile);
+	await config.set('chat.reels', false);
+	t.is(await fs.readFile(elsewhere, 'utf8'), 'chat:\n  reels: false\n');
+	await fs.rm(configFile);
+	t.deepEqual(await fs.readdir(path.dirname(configFile)), []);
 });
 
 test.serial('a file that cannot be read is not written over', async t => {

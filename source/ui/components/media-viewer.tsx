@@ -10,6 +10,7 @@ import {
 	getVideoLayout,
 	startPlayback,
 } from '../../media/video-player.js';
+import {noBrowserMessage} from '../../utils/error-text.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import type {MediaDownload} from '../../media/media-download.js';
 import {useConnector} from '../context/connector-context.js';
@@ -118,7 +119,7 @@ export default function MediaViewer({
 				}
 			},
 			onError(message) {
-				logger.error(`Playback failed: ${message}`);
+				logger.error('Playback failed');
 				// Playing it again starts over
 				forgetDownload();
 				seek(0, false);
@@ -152,7 +153,9 @@ export default function MediaViewer({
 		if (key.escape || input === 'q') {
 			onClose();
 		} else if (input === 'o' && webAddress) {
-			void open(webAddress);
+			open(webAddress).catch(() => {
+				setError(noBrowserMessage);
+			});
 		} else if (!isPlayable || !canPlay) {
 			// The keys below only make sense for something that plays
 		} else if (input === ' ') {

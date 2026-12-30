@@ -1,14 +1,8 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import {fileTypeFromFile} from 'file-type';
 import {normalizeDroppedPath, resolveUserPath} from '../utils/path-utils.js';
 import {getEmojiByName} from '../utils/emoji.js';
-import {describeError} from '../utils/error-text.js';
-import {createContextualLogger} from '../utils/logger.js';
 import {readPhoto} from '../media/photo.js';
 import type {Connector} from './connector.js';
-
-const logger = createContextualLogger('preprocessMessage');
 
 type PreprocessContext = {
 	readonly connector: Pick<Connector, 'sendPhoto'>;
@@ -29,103 +23,73 @@ const expandEmojis = (text: string) =>
 		(tag, emojiName: string) => getEmojiByName(emojiName) ?? tag,
 	);
 
-/**
- * The files named in a message, as #<path>.
- * Supports: #"path with spaces", #'path with spaces', #/unquoted/path
- */
-function findFiles(text: string): Array<{tag: string; filePath: string}> {
-	const filePathRegex =
-		/(#"([^#"]*[./~][^#"]*)")|(#'([^#']*[./~][^#']*)')|(#([^\s#]*[./~][^\s#]*))/g;
-	return [...text.matchAll(filePathRegex)]
-		.map(([tag]) => ({
-			tag,
-			name: tag
-				.slice(1)
-				.replaceAll(/^["'(<]+/g, '')
-				.replaceAll(/[)"'>.,!?]*$/g, ''),
-		}))
-		.filter(({name}) => name.length > 0)
-		.map(({tag, name}) => ({tag, filePath: resolveUserPath(name)}));
+// #path, #"path with spaces" or #'path with spaces', but not the part of a web
+// address after its #
+const FILE_TAG =
+	/(?<=^|[\s(])#(?:"([^"#]*[./~][^"#]*)"|'([^'#]*[./~][^'#]*)'|([^\s#"']*[./~][^\s#"']*))/g;
+
+type NamedFile = {
+	readonly tag: string;
+	readonly filePath: string;
+	readonly isPhoto: boolean;
+};
+
+/** The files named in a text that are really there. */
+async function findFiles(text: string): Promise<NamedFile[]> {
+	const files = await Promise.all(
+		[...text.matchAll(FILE_TAG)].map(
+			async ([tag, inDouble, inSingle, plain = '']) => {
+				// What comes after a path in a sentence is not part of it
+				const name = inDouble ?? inSingle ?? plain.replace(/[)>.,!?]+$/, '');
+				const filePath = resolveUserPath(name);
+				try {
+					const type = await fileTypeFromFile(filePath);
+					const isPhoto = type?.mime.startsWith('image/') ?? false;
+					return {tag, filePath, isPhoto};
+				} catch {
+					// Only a # in a text
+					return undefined;
+				}
+			},
+		),
+	);
+	return files.filter(file => file !== undefined);
 }
 
 /** Whether sending this text would send a photo from a file. */
 export async function hasPhotoPath(text: string): Promise<boolean> {
-	const files = findFiles(expandEmojis(await normalizeDroppedPath(text)));
-	const types = await Promise.all(
-		files.map(async ({filePath}) =>
-			fileTypeFromFile(filePath).catch(() => undefined),
-		),
-	);
-	return types.some(type => type?.mime.startsWith('image/'));
+	const files = await findFiles(await normalizeDroppedPath(text));
+	return files.some(({isPhoto}) => isPhoto);
 }
 
 /**
- * Preprocesses a message to handle special syntax for file embedding and emojis.
- * @param text The raw message text.
- * @param context The context containing the connector and thread ID.
- * @returns The processed message text to be sent.
+ * Sends the photos named in a text, and returns the rest of it, with the emojis
+ * in place of their names. No other file is read: a text can come from anywhere.
  */
 export async function preprocessMessage(
 	text: string,
-	context: PreprocessContext,
+	{connector, threadId, hasPhoto, onPhotoSent}: PreprocessContext,
 ): Promise<string> {
-	// A message that is only a drag-and-dropped file path becomes #"path".
-	// 1. Emoji Handling
-	let processedText = expandEmojis(await normalizeDroppedPath(text));
-	const textContents: string[] = [];
-
-	// 2. File Path Handling: Find #<path> patterns with file indicators.
-	for (const {tag, filePath: absolutePath} of findFiles(processedText)) {
-		let imagePath: string | undefined;
-
-		try {
-			// eslint-disable-next-line no-await-in-loop
-			const fileType = await fileTypeFromFile(absolutePath);
-
-			if (fileType?.mime.startsWith('image/')) {
-				// It's an image: upload it below and remove the tag from the text
-				imagePath = absolutePath;
-			} else {
-				// Assume it could be a text file if not identified as a known binary type that isn't an image.
-				// We'll read it and check for binary content.
-				// eslint-disable-next-line no-await-in-loop
-				const content = await fs.readFile(absolutePath, 'utf8');
-
-				// Simple check for binary content by looking for the null character.
-				if (content.includes('\u0000')) {
-					// This is likely a binary file we don't handle, so do nothing.
-					continue;
-				}
-
-				// It's a text file. Queue its content for appending.
-				// The @<path> tag will be preserved in the main message body.
-				const formattedContent = `\n--- ${path.basename(
-					absolutePath,
-				)} ---\n${content}`;
-				textContents.push(formattedContent);
-			}
-		} catch (error) {
-			// The #<path> stays in the message, for the user to see
-			logger.warn(`A file was not read: ${describeError(error)}`);
-		}
-
-		if (imagePath) {
-			// It would stay in the chat, whatever was chosen for the other one
-			if (context.hasPhoto) throw new Error(onePhotoMessage);
-			// Not caught: a failed upload must not send the path as a message
-			// eslint-disable-next-line no-await-in-loop
-			const photo = await readPhoto(imagePath);
-			// eslint-disable-next-line no-await-in-loop
-			await context.connector.sendPhoto(context.threadId, photo, 'keep');
-			processedText = processedText.replace(tag, ''); // Remove the #<path> part
-			context.onPhotoSent?.(processedText.trim());
-		}
+	// A text that is only the path of a file is that file, dropped here
+	let rest = await normalizeDroppedPath(text);
+	const files = await findFiles(rest);
+	if (files.some(({isPhoto}) => !isPhoto)) {
+		throw new Error('With # only photos can be sent, and videos with :upload');
 	}
 
-	// 3. Append all collected text file contents at the very end
-	if (textContents.length > 0) {
-		processedText += textContents.join('');
+	// It would stay in the chat, whatever was chosen for the other one
+	if (hasPhoto && files.length > 0) throw new Error(onePhotoMessage);
+
+	for (const {tag, filePath} of files) {
+		// eslint-disable-next-line no-await-in-loop -- in the order they are written
+		const photo = await readPhoto(filePath);
+		// eslint-disable-next-line no-await-in-loop -- in the order they are written
+		await connector.sendPhoto(threadId, photo, 'keep');
+		// Not with two spaces where it was
+		const isSpaced = rest.includes(`${tag} `);
+		rest = rest.replace(isSpaced ? `${tag} ` : tag, () => '');
+		onPhotoSent?.(rest.trim());
 	}
 
-	return processedText.trim();
+	return expandEmojis(rest).trim();
 }

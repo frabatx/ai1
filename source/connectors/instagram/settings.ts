@@ -1,5 +1,9 @@
 import {ConfigManager} from '../../config.js';
-import {onOff, type AppSetting} from '../../utils/app-settings.js';
+import {
+	getSettingValue,
+	onOff,
+	type AppSetting,
+} from '../../utils/app-settings.js';
 
 const gifs: AppSetting = {
 	key: 'instagram.gifs',
@@ -20,6 +24,7 @@ const backgroundLimit: AppSetting = {
 		{value: 40, label: '40 per hour'},
 		{value: 0, label: 'no limit'},
 	],
+	range: [1, 1000],
 };
 
 const strictConnection: AppSetting = {
@@ -33,18 +38,20 @@ const strictConnection: AppSetting = {
 /** What can be changed only for Instagram */
 export const instagramSettings = [gifs, backgroundLimit, strictConnection];
 
-const read = <T>({key, defaultValue}: AppSetting) =>
-	ConfigManager.getInstance().get<T>(key, defaultValue as T);
-
-export const areGifsShown = () => read<boolean>(gifs);
+export const areGifsShown = () => getSettingValue(gifs) === true;
 /** The most in an hour; 0 means no limit */
-export const getBackgroundLimit = () => read<number>(backgroundLimit);
-export const isStrictConnectionWanted = () => read<boolean>(strictConnection);
+export const getBackgroundLimit = () =>
+	getSettingValue(backgroundLimit) as number;
+export const isStrictConnectionWanted = () =>
+	getSettingValue(strictConnection) !== false;
 
 const usernameKey = 'instagram.username';
 
 /** Who has logged in on this computer */
-export const getSavedUsername = () =>
-	ConfigManager.getInstance().get<string | undefined>(usernameKey, undefined);
+export function getSavedUsername(): string | undefined {
+	const username = ConfigManager.getInstance().get(usernameKey);
+	return typeof username === 'string' && username ? username : undefined;
+}
+
 export const saveUsername = async (username: string | undefined) =>
 	ConfigManager.getInstance().set(usernameKey, username);

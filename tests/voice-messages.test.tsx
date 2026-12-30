@@ -363,3 +363,22 @@ test.serial('the next one starts on its own, also from elsewhere', async t => {
 	await delay(250);
 	t.is(connector.sounds.length, 4);
 });
+
+test.serial('one that was taken back does not start', async t => {
+	const connector = makeVoiceConnector([
+		makeVoice('alice', 'first'),
+		makeVoice('alice', 'second'),
+		makeMessage('alice', 'never mind'),
+	]);
+	const {waitFor, getFrame} = await listenToAlice(t, connector);
+	const [first, , last] = connector.messages['alice']!;
+	connector.messages['alice'] = [first!, last!];
+	connector.setStatus('disconnected');
+	await delay(100);
+	connector.setStatus('connected');
+	await waitFor(/^(?![^]*\[2] Voice)[^]*never mind/);
+	t.true(getFrame().includes('[1] Voice'));
+	connector.sounds[0]!.onEnd();
+	await delay(250);
+	t.is(connector.sounds.length, 1);
+});
