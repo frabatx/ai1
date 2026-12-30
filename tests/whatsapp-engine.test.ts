@@ -21,6 +21,7 @@ import {
 	settle,
 	skipWaits,
 	toBytes,
+	start,
 } from './_whatsapp.js';
 
 const page = {limit: 50, isNextPage: false};
@@ -514,7 +515,8 @@ test('the first time: the code, the yes of the phone, then its chats', async t =
 		Record<string, unknown>
 	>;
 	t.like(chats[0], {id: anna, last: {id: 'B'}});
-	t.true(Number(chats[0]!['lastIncoming']) > Number(chats[0]!['readUntil']));
+	// One, after the one that was already read
+	t.deepEqual(chats[0]!['unread'], [1, (start + 2) * 1000 - 1]);
 	t.false(JSON.stringify(chats).includes('Not kept'));
 	t.true(socket.calls.includes('destroy'));
 });

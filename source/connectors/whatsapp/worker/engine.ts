@@ -172,10 +172,11 @@ export class Engine implements WorkerMethods {
 			},
 			onChange: id => {
 				this.store.noteReach(id);
-				this.planSave();
 			},
 		});
-		this.store = new ChatStore(this.people, tell);
+		this.store = new ChatStore(this.people, tell, () => {
+			this.planSave();
+		});
 		this.history = new History(
 			this.store,
 			{
@@ -257,21 +258,24 @@ export class Engine implements WorkerMethods {
 		const chat = this.getChat(threadId);
 		const message = this.getStored(chat, messageId);
 		const unread = this.store.getUnread(chat, message);
-		if (unread.length === 0 && !chat.isMarkedUnread) return;
-
-		this.checkConnection();
 		if (unread.length > 0) {
+			this.checkConnection();
 			await this.socket.readMessages(this.toReceiptKeys(chat, unread));
 		}
 
-		if (chat.isMarkedUnread) await this.markRead(chat, true);
-		this.store.setRead(chat, message.time);
+		// At once: the others know it, also if what comes next goes wrong
+		this.store.setRead(chat, message);
+		if (!chat.isMarkedUnread) return;
+		this.checkConnection();
+		await this.markRead(chat, true, message.raw.key, message.time);
+		this.store.setMarkedUnread(chat, false);
 	}
 
 	public async markAsUnread(threadId: string): Promise<void> {
 		const chat = this.getChat(threadId);
 		this.checkConnection();
-		await this.markRead(chat, false);
+		const {last} = chat;
+		if (last) await this.markRead(chat, false, last, last.time);
 		this.store.setMarkedUnread(chat, true);
 	}
 
@@ -474,10 +478,13 @@ export class Engine implements WorkerMethods {
 		);
 	}
 
-	private async markRead(chat: Chat, isRead: boolean): Promise<void> {
-		const {last} = chat;
-		if (!last) return;
-		const {id, fromMe, participant, time} = last;
+	/** @param key - of the last message this is about */
+	private async markRead(
+		chat: Chat,
+		isRead: boolean,
+		{id, fromMe, participant}: WAMessageKey,
+		time: number,
+	): Promise<void> {
 		const remoteJid = this.store.getAddress(chat);
 		await this.socket.chatModify(
 			{
@@ -561,7 +568,6 @@ export class Engine implements WorkerMethods {
 
 	private addOwn(message: WAMessage): void {
 		this.store.tell(this.store.addMessages([message], 'own'));
-		this.planSave();
 	}
 
 	/** Over once the servers of WhatsApp have it. */
@@ -741,7 +747,6 @@ export class Engine implements WorkerMethods {
 		events.on('messages.upsert', ({messages, type, requestId}) => {
 			if (requestId) this.history.receiveAgain(messages);
 			else this.addNew(messages, type === 'append');
-			this.planSave();
 		});
 		events.on('messages.update', updates => {
 			for (const {key, update} of updates) {
@@ -749,8 +754,6 @@ export class Engine implements WorkerMethods {
 				if (isThere) this.confirmSent(key);
 				this.store.updateMessage(key, update);
 			}
-
-			this.planSave();
 		});
 		events.on('messages.reaction', reactions => {
 			for (const {key, reaction} of reactions) this.store.react(key, reaction);
@@ -776,8 +779,6 @@ export class Engine implements WorkerMethods {
 				const isRead = chat.unreadCount === 0 && !this.isCatchingUp;
 				if (isRead && chat.id) this.store.readAll(chat.id);
 			}
-
-			this.planSave();
 		};
 
 		events.on('chats.upsert', update);
@@ -788,8 +789,6 @@ export class Engine implements WorkerMethods {
 				if (this.isCatchingUp) this.deleted.add(this.people.getId(id));
 				else if (chat) this.store.removeChat(chat);
 			}
-
-			this.planSave();
 		});
 		events.on('contacts.upsert', contacts => {
 			this.learn(contacts);
@@ -841,17 +840,7 @@ export class Engine implements WorkerMethods {
 		}
 
 		this.store.addMessages(messages, 'history');
-		const byChat = new Map<string, WAMessage[]>();
-		for (const message of messages) {
-			const jid = message.key.remoteJid ?? '';
-			byChat.set(jid, [...(byChat.get(jid) ?? []), message]);
-		}
-
-		for (const chat of chats) {
-			this.store.addHistoryOf(chat, byChat.get(chat.id ?? '') ?? []);
-		}
-
-		this.planSave();
+		for (const chat of chats) this.store.addHistoryOf(chat);
 		if (chats.length > 0) this.planSettled(LAST_CHATS_TIMEOUT_MS);
 	}
 
@@ -889,7 +878,7 @@ export class Engine implements WorkerMethods {
 			await this.options.save({chats});
 		} catch {
 			// With the next change
-			this.store.markDirty();
+			this.store.giveBack();
 		}
 	}
 

@@ -95,7 +95,7 @@ export class History {
 	public async loadLast(chats: readonly Chat[]): Promise<Chat[]> {
 		const missing = chats.filter(
 			({id, last, messages}) =>
-				last && messages.length === 0 && !this.asked.has(id),
+				last && !last.isGone && messages.length === 0 && !this.asked.has(id),
 		);
 		if (missing.length === 0 || !this.phone.isConnected()) return [];
 
@@ -187,13 +187,13 @@ export class History {
 		const before = this.getOldest(chat);
 		if (!before) {
 			// Nothing was ever written there
-			chat.isWhole = true;
+			this.store.setWhole(chat);
 			return undefined;
 		}
 
 		if (!this.phone.isConnected()) return 'not-connected';
 		// It gives what comes before a message, not that message
-		const isUnknown = chat.messages.length === 0;
+		const isUnknown = this.store.isMissing(chat);
 		try {
 			if (isUnknown) await this.askLast([chat]);
 			const id = await inTime(
@@ -220,7 +220,10 @@ export class History {
 			// They were asked together, but the last one may be no longer there
 			const hasLast =
 				!isUnknown ||
-				(await this.waitFor(() => this.hasLast(chat, before), LAST_TIMEOUT_MS));
+				(await this.waitFor(
+					() => !this.store.isMissing(chat),
+					LAST_TIMEOUT_MS,
+				));
 			if (!hasLast) this.late.add(chat.id);
 			return undefined;
 		} catch {
@@ -241,11 +244,7 @@ export class History {
 		const isEnd = answer.chats.some(({endOfHistoryTransferType}) =>
 			nothingElse.has(endOfHistoryTransferType),
 		);
-		if (!isFurther || isEnd) chat.isWhole = true;
-	}
-
-	private hasLast({messages}: Chat, last: Anchor): boolean {
-		return messages.some(({id}) => id === last.id);
+		if (!isFurther || isEnd) this.store.setWhole(chat);
 	}
 
 	/** @returns whether the question left */

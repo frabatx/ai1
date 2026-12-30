@@ -398,7 +398,7 @@ test('on the disk: which chats and until when, never names or texts', async t =>
 	>;
 	t.deepEqual(
 		Object.keys(chats[0]!).sort(),
-		['address', 'id', 'jids', 'last', 'lastIncoming', 'readUntil'].sort(),
+		['address', 'id', 'jids', 'last', 'unread'].sort(),
 	);
 });
 

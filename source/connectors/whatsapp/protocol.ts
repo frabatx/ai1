@@ -162,6 +162,7 @@ const thread = zod.object({
 	isReadOnly: zod.boolean().optional(),
 	isGroup: zod.boolean().optional(),
 	seenAt: zod.date().optional(),
+	seenId: id.optional(),
 	personId: id.optional(),
 });
 const threads = zod.array(thread).max(100_000);

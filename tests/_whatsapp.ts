@@ -224,8 +224,6 @@ export const makeSavedChat = (
 	jids: [id],
 	address: id,
 	last: {id: lastId, fromMe: false, time: (start + seconds) * 1000},
-	lastIncoming: (start + seconds) * 1000,
-	readUntil: (start + seconds) * 1000,
 	...rest,
 });
 

@@ -43,6 +43,13 @@ const anchor = zod.object({
 });
 export type Anchor = zod.infer<typeof anchor>;
 
+const lastMessage = anchor.extend({
+	/** When it disappears on its own */
+	expiresAt: zod.number().optional(),
+	/** Deleted, or taken back: it is only to know until when the chat goes */
+	isGone: zod.boolean().optional(),
+});
+
 /**
  * What is kept of a chat when the app closes: which one, and until when. No
  * names and no texts: those come again from WhatsApp and from the phone.
@@ -53,9 +60,9 @@ const savedChats = zod.array(
 		/** How to reach who it is with, or none if nobody knows it anymore */
 		jids: zod.array(zod.string()),
 		address: zod.string(),
-		last: anchor,
-		lastIncoming: zod.number(),
-		readUntil: zod.number(),
+		last: lastMessage,
+		/** How many are to read, and after when */
+		unread: zod.tuple([zod.number(), zod.number()]).optional(),
 		isMarkedUnread: zod.boolean().optional(),
 		/** For how many seconds messages stay, and since when */
 		timer: zod.tuple([zod.number(), zod.number()]).optional(),
@@ -73,12 +80,24 @@ export type StoredMessage = {
 	readonly order: number;
 	/** Whether it is something someone wrote, and not that they joined */
 	readonly isWritten: boolean;
+	/** Whether it was already there when it came here */
+	readonly isPast: boolean;
 	readonly reactions: Map<string, string>;
 	readonly readers: Set<string>;
 	readonly expiresAt: number | undefined;
+	/** Always, for what is not to read */
+	isRead: boolean;
 	isEdited: boolean;
 	/** View-once media, or a voice that was heard */
 	isOpened: boolean;
+};
+
+/** What is to read among what is not in memory, which comes before the rest */
+type Unread = {
+	/** How many at most: it can be known that there are, and not which */
+	readonly count: number;
+	/** Those until then were read, in milliseconds */
+	readonly after: number;
 };
 
 export type Chat = {
@@ -87,18 +106,19 @@ export type Chat = {
 	/** How the last message that came called it */
 	address: string;
 	messages: StoredMessage[];
-	last?: Anchor;
-	/** When the others last wrote, and until when it was read */
-	lastIncoming: number;
-	readUntil: number;
+	last?: zod.infer<typeof lastMessage>;
+	unread: Unread;
 	isMarkedUnread: boolean;
 	mutedUntil: number;
 	pinnedAt: number;
 	isArchived: boolean;
 	timer?: readonly [seconds: number, since: number];
-	seenAt?: number;
+	/** The last one the others have seen */
+	seen?: Pick<StoredMessage, 'id' | 'time' | 'order'>;
 	/** Whether the phone has nothing older */
 	isWhole: boolean;
+	/** Whether the phone, just linked, has said how many were to read */
+	isCounted: boolean;
 	/** Only of a group */
 	subject?: string;
 	members?: Map<string, {isAdmin: boolean}>;
@@ -122,6 +142,14 @@ export type GroupInfo = {
 	}>;
 };
 
+const toLast = ({raw, id, fromMe, time, expiresAt}: StoredMessage) => ({
+	id,
+	fromMe,
+	participant: raw.key.participant ?? undefined,
+	time,
+	expiresAt,
+});
+
 /** Where a message comes from: only the first two are news */
 export type Origin = 'live' | 'queue' | 'history' | 'own';
 
@@ -132,6 +160,7 @@ const SEPARATOR = '/';
 /** `setTimeout` cannot wait for longer */
 const MAX_WAIT_MS = 24 * 60 * 60_000;
 const FOREVER = Infinity;
+const nothingUnread: Unread = {count: 0, after: 0};
 
 const toMs = (seconds: unknown): number =>
 	(toNumber(seconds as number) || 0) * SECOND;
@@ -141,6 +170,24 @@ const isPlayed = (
 	fromMe: boolean,
 	status: Maybe<proto.WebMessageInfo.Status>,
 ): boolean => !fromMe && status === Status.PLAYED;
+
+const addUnread = (...all: readonly Unread[]): Unread => {
+	const some = all.filter(({count}) => count > 0);
+	return some.length === 0
+		? nothingUnread
+		: {
+				count: some.reduce((sum, {count}) => sum + count, 0),
+				after: Math.min(...some.map(({after}) => after)),
+			};
+};
+
+/** What is to read of some messages, for when they will not be in memory */
+const toUnread = (messages: readonly StoredMessage[]): Unread =>
+	addUnread(
+		...messages
+			.filter(({isRead}) => !isRead)
+			.map(({time}) => ({count: 1, after: time - 1})),
+	);
 
 /** The id of a message has that of its chat before: together they have to fit */
 const isShortId = (id: string): boolean =>
@@ -164,6 +211,7 @@ export function readRef(ref: string): [string, string, FilePart] | undefined {
 export class ChatStore {
 	private readonly people: People;
 	private readonly emit: Emit;
+	private readonly onDirty: () => void;
 	private readonly chats = new Map<string, Chat>();
 	/** What was said of each chat the last time, to say only what changes */
 	private readonly told = new Map<string, string>();
@@ -174,18 +222,29 @@ export class ChatStore {
 	private expiry: NodeJS.Timeout | undefined;
 	private isDirty = false;
 
-	constructor(people: People, emit: Emit) {
+	/** @param onDirty - there is something to keep on the disk */
+	constructor(people: People, emit: Emit, onDirty: () => void) {
 		this.people = people;
 		this.emit = emit;
+		this.onDirty = onDirty;
 	}
 
 	// What is kept on the disk
 
 	public restore(text: string): void {
 		for (const saved of savedChats.parse(JSON.parse(text || '[]'))) {
-			const {id, jids, isMarkedUnread = false, ...rest} = saved;
+			const {id, jids, isMarkedUnread = false, unread, ...rest} = saved;
+			const [count, after] = unread ?? [0, 0];
 			if (!isGroupJid(id)) this.people.restore(id, jids);
-			this.chats.set(id, {...this.makeChat(id), ...rest, isMarkedUnread});
+			const chat: Chat = {
+				...this.makeChat(id),
+				...rest,
+				unread: {count, after},
+				isMarkedUnread,
+			};
+			this.chats.set(id, chat);
+			// While the app was closed
+			if (Number(chat.last?.expiresAt) <= Date.now()) this.loseLast(chat);
 		}
 	}
 
@@ -195,15 +254,15 @@ export class ChatStore {
 		this.isDirty = false;
 		const saved: zod.infer<typeof savedChats> = [];
 		for (const chat of this.chats.values()) {
-			const {id, address, last, lastIncoming, readUntil, timer} = chat;
+			const {id, address, last, timer} = chat;
 			if (!last) continue;
+			const {count, after} = this.getAllUnread(chat);
 			saved.push({
 				id,
 				jids: chat.isGroup ? [] : this.people.getJids(id),
 				address,
 				last,
-				lastIncoming,
-				readUntil,
+				unread: count > 0 ? [count, after] : undefined,
 				isMarkedUnread: chat.isMarkedUnread || undefined,
 				timer: timer && [...timer],
 			});
@@ -212,8 +271,8 @@ export class ChatStore {
 		return JSON.stringify(saved);
 	}
 
-	/** To be told again, if it could not be kept. */
-	public markDirty(): void {
+	/** What was taken could not be kept: it goes with the next change. */
+	public giveBack(): void {
 		this.isDirty = true;
 	}
 
@@ -350,11 +409,11 @@ export class ChatStore {
 		return changed;
 	}
 
-	/** What the phone knows of its chats, when this computer is linked. */
-	public addHistoryOf(
-		conversation: proto.IConversation,
-		messages: readonly WAMessage[],
-	): void {
+	/**
+	 * What the phone knows of a chat, when this computer is linked: its messages
+	 * are already here.
+	 */
+	public addHistoryOf(conversation: proto.IConversation): void {
 		const jid = normalizeJid(conversation.id);
 		if (!isChatJid(jid)) return;
 
@@ -367,20 +426,18 @@ export class ChatStore {
 		if (chat.isGroup) chat.subject ??= name ?? displayName ?? undefined;
 		this.updateChat(conversation);
 
-		// Those to read are the last ones, but they may not all be here
-		const written = messages.filter(({key}) => !key.fromMe);
-		const times = written
-			.map(({messageTimestamp}) => toMs(messageTimestamp))
-			.sort((a, b) => b - a);
-		const unread = unreadCount ?? 0;
-		if (unread > 0 && times.length > 0) {
-			const first = times[Math.min(unread, times.length) - 1]!;
-			chat.readUntil = Math.min(chat.readUntil, first - 1);
-		} else {
-			chat.readUntil = Math.max(chat.readUntil, times[0] ?? 0);
-		}
-
+		// It comes in pieces, and something can have been read in the meantime
+		if (chat.isCounted) return;
+		chat.isCounted = true;
 		chat.isMarkedUnread = markedAsUnread === true;
+		// Those to read are the last ones, but they may not all be here
+		const past = chat.messages
+			.filter(stored => stored.isPast && this.isToRead(stored))
+			.reverse();
+		const count = unreadCount ?? 0;
+		for (const [index, stored] of past.entries())
+			stored.isRead = index >= count;
+		chat.unread = {count: Math.max(count - past.length, 0), after: 0};
 		this.change(chat);
 	}
 
@@ -393,6 +450,10 @@ export class ChatStore {
 		const stored = chat && this.findMessage(chat, key.id ?? '');
 		if (!chat) return;
 		if (!stored) {
+			this.updateMissing(chat, key, {
+				isRemoved,
+				isRead: !key.fromMe && (update.status ?? 0) >= Status.READ,
+			});
 			// It can be on the screen, from before this process started
 			if (isRemoved || edited) {
 				this.emit({type: 'live', name: 'incomplete', value: chat.id});
@@ -418,7 +479,7 @@ export class ChatStore {
 		}
 
 		if (stored.fromMe) this.setSeen(chat, stored);
-		else this.setRead(chat, stored.time);
+		else this.setReadElsewhere(chat, stored);
 	}
 
 	/** Someone, in a group, has read a message; or the user has, elsewhere. */
@@ -428,13 +489,14 @@ export class ChatStore {
 	): void {
 		const chat = this.findChatOf(key);
 		const stored = chat && this.findMessage(chat, key.id ?? '');
-		if (!chat || !stored || !toNumber(readTimestamp)) return;
+		if (!chat || !toNumber(readTimestamp)) return;
 		if (this.people.isMe(userJid)) {
-			this.setRead(chat, stored.time);
+			if (stored) this.setReadElsewhere(chat, stored);
+			else this.updateMissing(chat, key, {isRead: true});
 			return;
 		}
 
-		if (!chat.isGroup || !stored.fromMe) return;
+		if (!chat.isGroup || !stored?.fromMe) return;
 		stored.readers.add(this.people.getId(userJid));
 		// As on the phone: only once all of them have
 		const others = [...(chat.members?.keys() ?? [])].filter(
@@ -480,13 +542,16 @@ export class ChatStore {
 			const chat = this.findChatOf(key);
 			const stored = chat && this.findMessage(chat, key.id ?? '');
 			if (chat && stored) this.remove(chat, [stored]);
+			else if (chat && this.isLast(chat, key)) this.loseLast(chat);
 		}
 	}
 
 	/** The user emptied a chat on the phone. */
 	public empty(jid: string): void {
 		const chat = this.findByJid(jid);
-		if (chat) this.remove(chat, chat.messages);
+		if (!chat) return;
+		chat.unread = nothingUnread;
+		this.remove(chat, chat.messages);
 	}
 
 	/** What the phone changed of a chat: pinned, muted, archived or read. */
@@ -530,7 +595,7 @@ export class ChatStore {
 	/** The phone says that a chat was read until now. */
 	public readAll(jid: string): void {
 		const chat = this.findByJid(jid);
-		if (chat) this.setRead(chat, chat.lastIncoming);
+		if (chat) this.setReadElsewhere(chat);
 	}
 
 	public setUnarchives(value: boolean): void {
@@ -539,7 +604,7 @@ export class ChatStore {
 
 	public removeChat(chat: Chat): void {
 		this.chats.delete(chat.id);
-		this.isDirty = true;
+		this.markDirty();
 		if (this.told.delete(chat.id)) {
 			this.emit({type: 'live', name: 'incomplete', value: chat.id});
 		}
@@ -619,7 +684,7 @@ export class ChatStore {
 
 	/** How to reach someone changed: it is kept with their chat. */
 	public noteReach(personId: string): void {
-		if (this.chats.has(personId)) this.isDirty = true;
+		if (this.chats.has(personId)) this.markDirty();
 	}
 
 	/** Two chats turned out to be with the same person. */
@@ -628,7 +693,7 @@ export class ChatStore {
 		if (!other) return;
 
 		this.chats.delete(dropped);
-		this.isDirty = true;
+		this.markDirty();
 		const chat = this.chats.get(kept);
 		if (!chat) {
 			// Nothing was there: it only takes the other name
@@ -650,13 +715,15 @@ export class ChatStore {
 			chat.address = other.address;
 		}
 
-		chat.lastIncoming = Math.max(chat.lastIncoming, other.lastIncoming);
-		chat.readUntil = Math.min(
-			...[chat, other]
-				.filter(({lastIncoming}) => lastIncoming > 0)
-				.map(({readUntil}) => readUntil),
-			chat.lastIncoming,
-		);
+		chat.unread = addUnread(chat.unread, other.unread);
+		chat.isMarkedUnread ||= other.isMarkedUnread;
+		chat.timer ??= other.timer;
+		if ((other.seen?.order ?? 0) > (chat.seen?.order ?? 0)) {
+			chat.seen = other.seen;
+		}
+
+		// Each had only a part of what is before
+		chat.isWhole = false;
 		chat.pinnedAt = Math.max(chat.pinnedAt, other.pinnedAt);
 		chat.mutedUntil = Math.max(chat.mutedUntil, other.mutedUntil);
 		chat.isArchived &&= other.isArchived;
@@ -669,17 +736,42 @@ export class ChatStore {
 	/** Those that were not read yet, until one of them. */
 	public getUnread(chat: Chat, until: StoredMessage): StoredMessage[] {
 		return chat.messages.filter(
-			({fromMe, isWritten, time, order}) =>
-				!fromMe && isWritten && time > chat.readUntil && order <= until.order,
+			({isRead, order}) => !isRead && order <= until.order,
 		);
 	}
 
-	public setRead(chat: Chat, time: number): void {
-		// Something newer is still to read
-		if (time < chat.lastIncoming && time <= chat.readUntil) return;
-		chat.readUntil = Math.max(chat.readUntil, time);
-		if (chat.readUntil >= chat.lastIncoming) chat.isMarkedUnread = false;
+	/** @param until - the last one that was seen, or none for all of them */
+	public setRead(chat: Chat, until?: StoredMessage): void {
+		if (!this.isUnread(chat)) return;
+		for (const stored of chat.messages) {
+			if (!until || stored.order <= until.order) stored.isRead = true;
+		}
+
+		const {last, unread} = chat;
+		if (until && last && this.isMissing(chat)) {
+			// That one is after what was seen, also if in the same second
+			const after = Math.min(until.time, last.time - 1);
+			chat.unread = {...unread, after: Math.max(unread.after, after)};
+		} else {
+			chat.unread = nothingUnread;
+		}
+
 		this.change(chat);
+	}
+
+	/** The phone has nothing older than what was asked for. */
+	public setWhole(chat: Chat): void {
+		chat.isWhole = true;
+		if (chat.unread.count === 0 || this.isMissing(chat)) return;
+		// Then what was still to read is no longer there
+		chat.unread = nothingUnread;
+		this.change(chat);
+	}
+
+	/** Whether the last message is still to be asked for. */
+	public isMissing(chat: Chat): boolean {
+		const {last} = chat;
+		return Boolean(last && !last.isGone && !this.findMessage(chat, last.id));
 	}
 
 	public setMarkedUnread(chat: Chat, isMarked: boolean): void {
@@ -703,10 +795,70 @@ export class ChatStore {
 
 	private isArchived(chat: Chat): boolean {
 		// With this setting of the phone, whoever writes brings the chat back
-		return (
-			chat.isArchived &&
-			!(this.unarchives && chat.lastIncoming > chat.readUntil)
-		);
+		return chat.isArchived && !(this.unarchives && this.isUnread(chat));
+	}
+
+	private getAllUnread(chat: Chat): Unread {
+		return addUnread(chat.unread, toUnread(chat.messages));
+	}
+
+	private isUnread(chat: Chat): boolean {
+		return this.getAllUnread(chat).count > 0;
+	}
+
+	private isToRead({
+		fromMe,
+		isWritten,
+	}: Pick<StoredMessage, 'fromMe' | 'isWritten'>): boolean {
+		return !fromMe && isWritten;
+	}
+
+	/** On the phone, or on another computer. */
+	private setReadElsewhere(chat: Chat, until?: StoredMessage): void {
+		this.setRead(chat, until);
+		if (this.isUnread(chat) || !chat.isMarkedUnread) return;
+		chat.isMarkedUnread = false;
+		this.change(chat);
+	}
+
+	/** Something is told of a message that is not here: the last one is known. */
+	private updateMissing(
+		chat: Chat,
+		key: WAMessageKey,
+		{isRemoved = false, isRead = false},
+	): void {
+		if (!this.isLast(chat, key)) return;
+		if (isRead) this.setReadElsewhere(chat);
+		if (!isRemoved) return;
+		const {fromMe, participant} = chat.last!;
+		const remoteJid = this.getChatJid(key);
+		const senderId = this.getSender({remoteJid, fromMe, participant});
+		if (this.canRemove(chat, {senderId}, key)) this.loseLast(chat);
+	}
+
+	private isLast({last}: Chat, {id, fromMe}: WAMessageKey): boolean {
+		return last?.id === id && last?.fromMe === (fromMe === true);
+	}
+
+	/** The last message is gone, and it never came here. */
+	private loseLast(chat: Chat): void {
+		const {last, unread} = chat;
+		if (!last || last.isGone) return;
+		chat.last = {...last, isGone: true};
+		const wasToRead = !last.fromMe && last.time > unread.after;
+		if (wasToRead) this.takeUnread(chat);
+		this.change(chat);
+	}
+
+	/** One of those to read is no longer among what is not in memory. */
+	private takeUnread(chat: Chat): void {
+		const {count, after} = chat.unread;
+		chat.unread = count > 1 ? {count: count - 1, after} : nothingUnread;
+	}
+
+	private markDirty(): void {
+		this.isDirty = true;
+		this.onDirty();
 	}
 
 	private makeChat(id: string): Chat {
@@ -715,13 +867,13 @@ export class ChatStore {
 			isGroup: isGroupJid(id),
 			address: id,
 			messages: [],
-			lastIncoming: 0,
-			readUntil: 0,
+			unread: nothingUnread,
 			isMarkedUnread: false,
 			mutedUntil: 0,
 			pinnedAt: 0,
 			isArchived: false,
 			isWhole: false,
+			isCounted: false,
 			isAnnouncement: false,
 			hasLeft: false,
 			isCommunity: false,
@@ -755,7 +907,7 @@ export class ChatStore {
 	}
 
 	private describe(chat: Chat): Thread {
-		const {id, isGroup, last, messages, members} = chat;
+		const {id, isGroup, last, messages, members, seen} = chat;
 		const latest = messages.at(-1);
 		const me = [...(members ?? [])].find(([member]) =>
 			this.people.isMe(member),
@@ -772,25 +924,26 @@ export class ChatStore {
 			}),
 			lastMessage: latest && this.toMessage(chat, latest),
 			lastActivity: new Date(last?.time ?? 0),
-			unread: chat.isMarkedUnread || chat.lastIncoming > chat.readUntil,
+			unread: chat.isMarkedUnread || this.isUnread(chat),
 			isMarkedUnread: chat.isMarkedUnread || undefined,
 			muted: chat.mutedUntil > Date.now(),
 			isPinned: chat.pinnedAt > 0 || undefined,
 			isReadOnly:
 				chat.hasLeft || (chat.isAnnouncement && !me?.[1].isAdmin) || undefined,
 			isGroup: isGroup || undefined,
-			seenAt: chat.seenAt === undefined ? undefined : new Date(chat.seenAt),
+			seenAt: seen && new Date(seen.time),
+			seenId: seen && this.toShownId(chat, seen.id),
 		};
 	}
 
 	private getSignature({lastActivity, users, seenAt, ...rest}: Thread): string {
-		const {lastMessage, ...thread} = rest;
+		const {lastMessage, seenId, ...thread} = rest;
 		return JSON.stringify([thread, lastMessage?.id]);
 	}
 
 	/** Takes note of a change, and tells it if the screen knows the chat. */
 	private change(chat: Chat, isKept = true): void {
-		if (isKept) this.isDirty = true;
+		if (isKept) this.markDirty();
 		const before = this.told.get(chat.id);
 		if (before === undefined) return;
 
@@ -878,6 +1031,11 @@ export class ChatStore {
 		const isPast = origin === 'history';
 		const position = isPast ? --this.oldest : ++this.newest;
 		const type = raw.messageStubType ?? 0;
+		const isWritten = type === 0 || type === Stub.CIPHERTEXT;
+		const isToRead = this.isToRead({fromMe, isWritten});
+		const wasToRead = chat.unread.count > 0 && time > chat.unread.after;
+		// It was already known that there was one more
+		if (isPast && isToRead && wasToRead) this.takeUnread(chat);
 		const stored: StoredMessage = {
 			raw,
 			content,
@@ -886,7 +1044,9 @@ export class ChatStore {
 			senderId,
 			time,
 			order: time * 1000 + 500_000 + position,
-			isWritten: type === 0 || type === Stub.CIPHERTEXT,
+			isWritten,
+			isPast,
+			isRead: !isToRead || (isPast && !wasToRead),
 			reactions: new Map(),
 			readers: new Set(),
 			expiresAt,
@@ -902,7 +1062,7 @@ export class ChatStore {
 
 		if (stored.isOpened) this.setOpened(chat, stored);
 		this.insert(chat, stored);
-		this.noteLatest(chat, stored, origin);
+		this.noteLatest(chat, stored);
 		if (origin === 'live' || origin === 'queue') {
 			this.emit({
 				type: 'live',
@@ -925,36 +1085,23 @@ export class ChatStore {
 		messages.splice(index, 0, stored);
 	}
 
-	private noteLatest(chat: Chat, stored: StoredMessage, origin: Origin): void {
-		const {raw, id, fromMe, time, isWritten} = stored;
-		const status = raw.status ?? 0;
-		if (fromMe && !chat.isGroup && status >= Status.READ) {
-			chat.seenAt = Math.max(chat.seenAt ?? 0, time);
-		}
-
-		if (time >= (chat.last?.time ?? 0)) {
-			const {participant} = raw.key;
-			chat.last = {id, fromMe, participant: participant ?? undefined, time};
+	private noteLatest(chat: Chat, stored: StoredMessage): void {
+		const {raw, id, fromMe, time, order, isPast} = stored;
+		const isSeen = fromMe && !chat.isGroup && (raw.status ?? 0) >= Status.READ;
+		if (isSeen && order > (chat.seen?.order ?? 0)) chat.seen = stored;
+		// The past comes from the newest: one of the same second is before it
+		const {last} = chat;
+		const isLatest = isPast
+			? time > (last?.time ?? 0) || id === last?.id
+			: time >= (last?.time ?? 0);
+		if (isLatest) {
+			chat.last = toLast(stored);
 			if (!chat.isGroup) chat.address = normalizeJid(raw.key.remoteJid);
 			// What was written to a list comes from there
 			if (!isChatJid(chat.address)) chat.address = chat.id;
 		}
 
-		if (fromMe) {
-			// Who writes has read what was there
-			if (origin !== 'history') {
-				chat.readUntil = Math.max(chat.readUntil, time);
-				chat.isMarkedUnread = false;
-			}
-		} else if (isWritten) {
-			chat.lastIncoming = Math.max(chat.lastIncoming, time);
-			// Two can come in the same second, one read and the other not
-			if (origin === 'live' && time <= chat.readUntil) {
-				chat.readUntil = time - 1;
-			}
-		}
-
-		this.isDirty = true;
+		this.markDirty();
 	}
 
 	private parse(chat: Chat, raw: WAMessage): Content | undefined;
@@ -999,7 +1146,10 @@ export class ChatStore {
 	}
 
 	/** Only who wrote it can correct it. */
-	private isAuthor({senderId}: StoredMessage, key: WAMessageKey): boolean {
+	private isAuthor(
+		{senderId}: Pick<StoredMessage, 'senderId'>,
+		key: WAMessageKey,
+	): boolean {
 		return (
 			senderId === this.getSender({...key, remoteJid: this.getChatJid(key)})
 		);
@@ -1007,7 +1157,7 @@ export class ChatStore {
 
 	private canRemove(
 		chat: Chat,
-		stored: StoredMessage,
+		stored: Pick<StoredMessage, 'senderId'>,
 		key: WAMessageKey,
 	): boolean {
 		if (this.isAuthor(stored, key)) return true;
@@ -1062,9 +1212,14 @@ export class ChatStore {
 				messageIds: removed.map(({id}) => this.toShownId(chat, id)),
 			},
 		});
-		if (this.told.has(chat.id)) {
-			this.told.set(chat.id, this.getSignature(this.describe(chat)));
+		const {last} = chat;
+		if (last && removed.some(({id}) => id === last.id)) {
+			const latest = chat.messages.at(-1);
+			chat.last = latest ? toLast(latest) : {...last, isGone: true};
 		}
+
+		// It can have been the only one to read
+		this.change(chat);
 	}
 
 	private tellChange(chat: Chat, stored: StoredMessage): void {
@@ -1076,8 +1231,8 @@ export class ChatStore {
 	}
 
 	private setSeen(chat: Chat, stored: StoredMessage): void {
-		if (stored.time <= (chat.seenAt ?? 0)) return;
-		chat.seenAt = stored.time;
+		if (stored.order <= (chat.seen?.order ?? 0)) return;
+		chat.seen = stored;
 		this.emit({
 			type: 'live',
 			name: 'seen',
