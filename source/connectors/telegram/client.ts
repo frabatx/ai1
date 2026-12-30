@@ -18,6 +18,7 @@ import type {
 	Thread,
 	ThreadPage,
 } from '../../chat/types.js';
+import {alreadyOpenedMessage} from '../../chat/view-once.js';
 import type {MediaDownload} from '../../media/media-download.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {createContextualLogger} from '../../utils/logger.js';
@@ -35,7 +36,7 @@ import {loadHistory} from './history.js';
 import {makeLibrary} from './library.js';
 import {LiveUpdates} from './live-updates.js';
 import {Memory, toChannel} from './memory.js';
-import {getNumber, toOpened} from './message-parser.js';
+import {getNumber, toOpened, wasOpened} from './message-parser.js';
 import {isChannelId, toChannelId} from './people.js';
 import {RequestGuard, RequestLimitError} from './request-guard.js';
 import {
@@ -336,6 +337,16 @@ export class TelegramClient
 		isReplay: boolean,
 	): Promise<void> {
 		const {library, memory} = this.access;
+		const message = memory.getMessage(messageId);
+		if (message && wasOpened(message)) {
+			// Perhaps from another device: who said yes here did not know it yet
+			if (message.itemType === 'view_once') {
+				throw new Error(alreadyOpenedMessage);
+			}
+
+			return;
+		}
+
 		// Telegram tells it once
 		if (isReplay) return;
 		await this.attempt('mark as opened', async () => {

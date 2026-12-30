@@ -150,6 +150,37 @@ test('who sent it knows that it was opened only when told', async t => {
 	t.deepEqual(asked!['id'], [11]);
 });
 
+test('what was opened stays so, and is not told again', async t => {
+	const app = await openUnread(t);
+	const {client, server, getEvents} = app;
+	const once = {...photoMedia, ttlSeconds: 0x7f_ff_ff_ff};
+	const {raw, message} = await receivePhoto(app, once);
+	await client.markAsOpened(alice, message.id, false);
+	// Telegram can take a while to know it
+	answerAgain(server, raw);
+	const again = await client.getMessage(alice, message.id);
+	t.like(again, {itemType: 'view_once', openCount: 1, isOver: true});
+	await t.throwsAsync(client.markAsOpened(alice, message.id, false), {
+		message: 'Already opened.',
+	});
+	t.is(server.getAsked('messages.readMessageContents').length, 1);
+
+	// Opened on the phone while here someone was being asked
+	const other = makeMessage(12, ALICE, {message: '', media: once});
+	server.pushMessage(other);
+	await until(() => getEvents('message').length === 2);
+	server.push({
+		_: 'updateReadMessagesContents',
+		messages: [12],
+		...server.count(),
+	});
+	await until(() => getEvents('change').length === 1);
+	await t.throwsAsync(client.markAsOpened(alice, `${alice}/12`, false), {
+		message: 'Already opened.',
+	});
+	t.is(server.getAsked('messages.readMessageContents').length, 1);
+});
+
 const voice: tl.RawMessageMediaDocument = {
 	_: 'messageMediaDocument',
 	voice: true,
@@ -213,6 +244,24 @@ test('a voice message is to hear until someone listens to it', async t => {
 	});
 	await until(() => getEvents('change').length === 2);
 	t.false(isUnheard(getEvents('change')[1]));
+});
+
+test('a voice message that was heard stays so', async t => {
+	const {client, server, getEvents} = await openUnread(t);
+	const raw = makeMessage(11, ALICE, {
+		message: '',
+		media: voice,
+		mediaUnread: true,
+	});
+	server.pushMessage(raw);
+	await until(() => getEvents('message').length === 1);
+	await client.markAsOpened(alice, `${alice}/11`, false);
+	answerAgain(server, raw);
+	const again = await client.getMessage(alice, `${alice}/11`);
+	t.is(again?.itemType, 'voice');
+	t.false('isUnheard' in again!);
+	await client.markAsOpened(alice, `${alice}/11`, false);
+	t.is(server.getAsked('messages.readMessageContents').length, 1);
 });
 
 test('in a big group too a voice heard on the phone is heard here', async t => {

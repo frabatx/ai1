@@ -9,7 +9,9 @@ import {
 	getNumber,
 	parseMessage,
 	toMessageId,
+	toOpened,
 	toThreadId,
+	wasOpened,
 } from './message-parser.js';
 import {isChannelId, People} from './people.js';
 
@@ -209,11 +211,14 @@ export class Memory {
 		});
 	}
 
+	/** What was opened stays so, also if Telegram does not know it yet. */
 	private store(message: Message): Message {
 		const {id, threadId} = message;
 		const known = this.messages.get(threadId) ?? new Map<string, Message>();
 		this.messages.set(threadId, known);
-		remember(known, id, message);
-		return message;
+		const before = known.get(id);
+		const current = before && wasOpened(before) ? toOpened(message) : message;
+		remember(known, id, current);
+		return current;
 	}
 }

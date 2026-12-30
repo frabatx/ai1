@@ -444,7 +444,7 @@ export const getThreadId = ({
 	String(getMarkedPeerId(peerId));
 
 /** Whether a voice message was heard, or what can be opened once was opened */
-const wasOpened = (message: Message): boolean =>
+export const wasOpened = (message: Message): boolean =>
 	message.itemType === 'view_once'
 		? message.isOver === true
 		: message.itemType === 'voice' && !message.isUnheard;
