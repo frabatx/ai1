@@ -1,0 +1,270 @@
+import {proto, toNumber, type WAMessage, type WAMessageKey} from 'baileys';
+import {remember} from '../../../utils/remember.js';
+import type {ProblemCode} from '../protocol.js';
+import type {Anchor, Chat, ChatStore, StoredMessage} from './chat-store.js';
+import {Problem} from './problem.js';
+import type {Maybe} from './maybe.js';
+
+/** What the phone can be asked for: only there the old messages still are */
+export type Phone = {
+	readonly isConnected: () => boolean;
+	/** @returns the id that its answer will have */
+	readonly askOlder: (
+		before: WAMessageKey,
+		time: number,
+		count: number,
+	) => Promise<string>;
+	/** Asks once more for messages that are known by their id */
+	readonly askAgain: (keys: WAMessageKey[]) => Promise<void>;
+};
+
+type OlderMessages = {
+	readonly id?: Maybe<string>;
+	readonly chats: readonly proto.IConversation[];
+	readonly messages: readonly WAMessage[];
+};
+
+/** It never gives more than these at a time */
+const MESSAGES_PER_REQUEST = 50;
+const MAX_REQUESTS_PER_PAGE = 10;
+/** A page with nothing in it cannot be shown before, a list can */
+const PAGE_TIMEOUT_MS = 10_000;
+const LIST_TIMEOUT_MS = 3000;
+/** Once it did not answer it is likely off: the others do not wait as much */
+const SILENT_TIMEOUT_MS = 3000;
+const SILENCE_MS = 60_000;
+
+const {EndOfHistoryTransferType: End} = proto.Conversation;
+const nothingElse = new Set<unknown>([
+	End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+	End.COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS,
+]);
+
+const toAnchor = ({key, messageTimestamp}: WAMessage): Anchor => ({
+	id: key.id ?? '',
+	fromMe: key.fromMe === true,
+	participant: key.participant ?? undefined,
+	time: toNumber(messageTimestamp) * 1000,
+});
+
+/**
+ * The messages from before the app was opened. WhatsApp does not have them: they
+ * are asked to the phone when the user looks at them, and stay in memory.
+ */
+export class History {
+	private readonly store: ChatStore;
+	private readonly phone: Phone;
+	/** Tells that a chat has more to show than what was given */
+	private readonly tellIncomplete: (chatId: string) => void;
+	private readonly answers = new Map<string, OlderMessages>();
+	/** Where the phone got to, also with messages that are not shown */
+	private readonly reached = new Map<string, Anchor>();
+	/** The chats whose last message was already asked for */
+	private readonly asked = new Set<string>();
+	/** Those that were given without waiting any longer */
+	private readonly late = new Set<string>();
+	private readonly checks = new Set<() => void>();
+	private silentUntil = 0;
+
+	constructor(
+		store: ChatStore,
+		phone: Phone,
+		tellIncomplete: (chatId: string) => void,
+	) {
+		this.store = store;
+		this.phone = phone;
+		this.tellIncomplete = tellIncomplete;
+	}
+
+	/**
+	 * The last message of each chat, for the list: only once.
+	 *
+	 * @returns the chats that the phone does not have, as far as it says
+	 */
+	public async loadLast(chats: readonly Chat[]): Promise<Chat[]> {
+		const missing = chats.filter(
+			({id, last, messages}) =>
+				last && messages.length === 0 && !this.asked.has(id),
+		);
+		if (missing.length === 0 || !this.phone.isConnected()) return [];
+
+		const isSilent = Date.now() < this.silentUntil;
+		await this.askLast(missing, isSilent ? 0 : LIST_TIMEOUT_MS);
+		const without = missing.filter(({messages}) => messages.length === 0);
+		if (without.length < missing.length) return without;
+		this.silentUntil = Date.now() + SILENCE_MS;
+		return [];
+	}
+
+	/** @throws if there is nothing to show because the phone does not answer */
+	public async getPage(
+		chatId: string,
+		{limit, cursor}: {readonly limit: number; readonly cursor?: string},
+	): Promise<{messages: StoredMessage[]; cursor: string | undefined}> {
+		let problem: ProblemCode | undefined;
+		for (let request = 0; request < MAX_REQUESTS_PER_PAGE; request++) {
+			// Again each time: it can become another one while it waits
+			const chat = this.getChat(chatId);
+			const isEnough = this.getBefore(chat, cursor).length >= limit;
+			if (isEnough || chat.isWhole || problem !== undefined) break;
+			// eslint-disable-next-line no-await-in-loop -- each starts where the last one got to
+			problem = await this.loadOlder(chat);
+		}
+
+		const chat = this.getChat(chatId);
+		const older = this.getBefore(chat, cursor);
+		if (older.length === 0 && problem) throw new Problem(problem);
+
+		const messages = older.slice(-limit);
+		const hasMore = older.length > messages.length || !chat.isWhole;
+		return {messages, cursor: hasMore ? messages[0]?.id : undefined};
+	}
+
+	/** Some older messages came: those asked for, or too late for that. */
+	public receiveOlder(answer: OlderMessages): void {
+		this.silentUntil = 0;
+		if (answer.id) remember(this.answers, answer.id, answer, 100);
+		this.add(answer.messages);
+	}
+
+	/** Messages that were known only by their id. */
+	public receiveAgain(messages: readonly WAMessage[]): void {
+		this.silentUntil = 0;
+		this.add(messages);
+	}
+
+	private getChat(chatId: string): Chat {
+		const chat = this.store.lookUp(chatId);
+		if (!chat) throw new Problem('gone');
+		return chat;
+	}
+
+	private getBefore({messages}: Chat, cursor?: string): StoredMessage[] {
+		if (cursor === undefined) return messages;
+		const index = messages.findIndex(({id}) => id === cursor);
+		if (index === -1) throw new Problem('gone');
+		return messages.slice(0, index);
+	}
+
+	private getOldest(chat: Chat): Anchor | undefined {
+		const [first] = chat.messages;
+		const known = first ? toAnchor(first.raw) : chat.last;
+		const reached = this.reached.get(chat.id);
+		return reached && known && reached.time <= known.time ? reached : known;
+	}
+
+	/** @returns what went wrong */
+	private async loadOlder(chat: Chat): Promise<ProblemCode | undefined> {
+		const before = this.getOldest(chat);
+		if (!before) {
+			// Nothing was ever written there
+			chat.isWhole = true;
+			return undefined;
+		}
+
+		if (!this.phone.isConnected()) return 'not-connected';
+		// It gives what comes before a message, not that message
+		const isUnknown = chat.messages.length === 0;
+		try {
+			const [id, hasLast] = await Promise.all([
+				this.phone.askOlder(
+					this.toKey(chat, before),
+					before.time,
+					MESSAGES_PER_REQUEST,
+				),
+				!isUnknown || this.askLast([chat], this.getTimeout()),
+			]);
+			if (!hasLast) this.late.add(chat.id);
+			const hasCome = await this.waitFor(
+				() => this.answers.has(id) || this.getOldest(chat)?.id !== before.id,
+				this.getTimeout(),
+			);
+			if (!hasCome) {
+				this.silentUntil = Date.now() + SILENCE_MS;
+				this.late.add(chat.id);
+				return 'phone-silent';
+			}
+
+			this.noteEnd(chat, before, this.answers.get(id));
+			this.answers.delete(id);
+			return undefined;
+		} catch {
+			return this.phone.isConnected() ? 'not-told' : 'not-connected';
+		}
+	}
+
+	private noteEnd(chat: Chat, before: Anchor, answer?: OlderMessages): void {
+		if (!answer) return;
+		const oldest = answer.messages
+			.map(message => toAnchor(message))
+			.sort((a, b) => a.time - b.time)[0];
+		const isFurther =
+			oldest && oldest.id !== before.id && oldest.time <= before.time;
+		if (isFurther) this.reached.set(chat.id, oldest);
+		const isEnd = answer.chats.some(({endOfHistoryTransferType}) =>
+			nothingElse.has(endOfHistoryTransferType),
+		);
+		if (!isFurther || isEnd) chat.isWhole = true;
+	}
+
+	/** @returns whether they all came in time */
+	private async askLast(
+		chats: readonly Chat[],
+		timeout: number,
+	): Promise<boolean> {
+		for (const {id} of chats) this.asked.add(id);
+		try {
+			await this.phone.askAgain(
+				chats.map(chat => this.toKey(chat, chat.last!)),
+			);
+		} catch {
+			// The next time the list is looked at
+			for (const {id} of chats) this.asked.delete(id);
+			return false;
+		}
+
+		return this.waitFor(
+			() => chats.every(({messages}) => messages.length > 0),
+			timeout,
+		);
+	}
+
+	private toKey(chat: Chat, {id, fromMe, participant}: Anchor): WAMessageKey {
+		return {remoteJid: this.store.getAddress(chat), id, fromMe, participant};
+	}
+
+	private add(messages: readonly WAMessage[]): void {
+		const changed = this.store.addMessages(messages, 'history');
+		for (const check of this.checks) check();
+		this.store.tell(changed);
+		for (const id of changed) {
+			if (this.late.delete(id)) this.tellIncomplete(id);
+		}
+	}
+
+	private getTimeout(): number {
+		return Date.now() < this.silentUntil ? SILENT_TIMEOUT_MS : PAGE_TIMEOUT_MS;
+	}
+
+	/** @returns whether it happened in time */
+	private async waitFor(
+		hasHappened: () => boolean,
+		timeout: number,
+	): Promise<boolean> {
+		if (hasHappened()) return true;
+		return new Promise(resolve => {
+			const finish = (isDone: boolean) => {
+				clearTimeout(timer);
+				this.checks.delete(check);
+				resolve(isDone);
+			};
+
+			const check = () => {
+				if (hasHappened()) finish(true);
+			};
+
+			const timer = setTimeout(finish, timeout, false);
+			this.checks.add(check);
+		});
+	}
+}
