@@ -196,6 +196,7 @@ const answers = {
 	markAsSeen: nothing,
 	markAsUnread: nothing,
 	getMessages: zod.object({
+		isIncomplete: zod.boolean().optional(),
 		messages: zod.array(message).max(100_000),
 		cursor: zod
 			.string()

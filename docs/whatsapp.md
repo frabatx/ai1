@@ -60,8 +60,14 @@ The screen can still have a draft or a search result after the process starts ag
 So when the app opens:
 
 1. what arrived while it was closed comes from WhatsApp, with names, groups and the pinned, muted and archived chats;
-2. the last message of the chats in the list is asked to the phone, once, whether it answers or not;
-3. opening a chat asks the phone for the messages before.
+2. the phone is asked for the latest message of each listed chat. A missing preview can be requested again after a minute;
+3. opening a chat asks for the earlier messages, and retries the latest one separately if it has not arrived.
+
+After an interruption the next delivery can be on the other side of a gap. When the chat is opened or refreshed, AI1 checks back from the new deliveries to the last message before the break, even if a whole page is already in memory. It asks for missing unread messages inside the page by id. These checks use the same time and request limits as loading older messages. A late answer for one break cannot close a gap from another.
+
+Baileys can ask the phone to recover a new message before AI1 sees any sign of it. These replies count as incoming messages. Replies to AI1's own history requests stay in the history and do not produce new message notifications.
+
+If a check is still pending, the chat shows “Some messages may be missing” and automatic read receipts wait. Open the chat again to retry immediately. The phone can omit a message without saying so. In that case there may be no way to detect the gap.
 
 If the phone is off or doesn't answer, the app says that they are only there. The phone may also not give the ones older than some weeks.
 

@@ -273,7 +273,8 @@ export default function ChatView({
 		messageRows > 0 &&
 		(isAtEnd || messages.length === 0) &&
 		currentThread !== undefined &&
-		!currentThread.isRequest;
+		!currentThread.isRequest &&
+		!history.isIncomplete(currentThread.id);
 	const isReadingRef = useRef(isReading);
 	isReadingRef.current = isReading;
 
@@ -1049,7 +1050,9 @@ export default function ChatView({
 							<Text dimColor>
 								{chatStatus === 'failed' &&
 									`This chat could not be loaded: ${chat.problem}\n`}
-								{emptyChatTexts[chatStatus]}
+								{history.isIncomplete(thread.id)
+									? 'Waiting for messages...'
+									: emptyChatTexts[chatStatus]}
 							</Text>
 						</Box>
 					)
@@ -1075,6 +1078,11 @@ export default function ChatView({
 	const getProblem = () => {
 		const liveProblem = getLiveProblem();
 		if (!currentThread) return list.problem ?? liveProblem;
+
+		if (history.isIncomplete(currentThread.id)) {
+			return 'Some messages may be missing. Reopen this chat to retry.';
+		}
+
 		// Something may have arrived all the same: then the text is not there
 		const isPartial = messages.length > 0;
 		if (isPartial && chatStatus === 'lost') return emptyChatTexts.lost;

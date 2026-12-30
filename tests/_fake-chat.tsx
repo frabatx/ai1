@@ -18,6 +18,7 @@ import type {
 import type {
 	MediaFile,
 	Message,
+	MessagePage,
 	Thread,
 	ViewOnceMessage,
 } from '../source/chat/types.js';
@@ -295,7 +296,10 @@ export class FakeConnector
 		return {threads, hasMore: false};
 	}
 
-	async getMessages(threadId: string, {cursor}: {cursor?: string}) {
+	async getMessages(
+		threadId: string,
+		{cursor}: {cursor?: string},
+	): Promise<MessagePage> {
 		if (cursor) {
 			this.calls.push(['older', threadId]);
 			return {messages: this.older, cursor: undefined};

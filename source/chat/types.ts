@@ -140,6 +140,8 @@ export type Message =
 	| VoiceMessage;
 
 export type MessagePage = {
+	/** Some messages may be missing inside the latest page. Try again before marking it read. */
+	readonly isIncomplete?: boolean;
 	/** Oldest first */
 	readonly messages: Message[];
 	/** Where the older ones start; missing when there are no more */

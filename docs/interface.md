@@ -56,6 +56,8 @@ The messages of the chats opened so far stay in `History`, outside of React, and
 
 It is asked for again only when something may be missing: after an interruption, after an event that did not say everything (`incomplete`), when the list tells of something newer that is not here, or half an hour after it was loaded, because not everything that changes is told live and the addresses of the photos expire. Meanwhile what is there can be read. If more than a page is missing, the chat starts again from the latest one, so there is never a hole in the middle. What comes live after an interruption, or right before an `incomplete` event, does not count for this (`loose`): it says nothing of what was sent before it.
 
+A partial latest page (`isIncomplete`) adds what did arrive, keeps the messages already shown and warns that some may be missing. Automatic read receipts wait for a complete page. The chat is checked again when it is opened, if the connection returns or when a late answer is announced.
+
 If a whole page was taken back, the app follows its cursor for up to three pages in a row. This also applies to the first page, when there is nothing to scroll yet.
 
 A page can be on its way while something in it is corrected or taken back. `History.edit` keeps those changes and makes them again on the page when it comes, and `Inbox` does the same for the last message in the list, so a late answer never undoes what the screen already showed.

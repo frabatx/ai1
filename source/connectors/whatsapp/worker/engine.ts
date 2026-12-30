@@ -301,11 +301,15 @@ export class Engine implements WorkerMethods {
 	): Promise<MessagePage> {
 		// From now on it is the one in use, and keeps what comes
 		this.getChat(threadId);
-		const {messages, cursor} = await this.history.getPage(threadId, options);
+		const {messages, cursor, isIncomplete} = await this.history.getPage(
+			threadId,
+			options,
+		);
 		const chat = this.getChat(threadId);
 		return {
 			messages: messages.map(stored => this.store.toMessage(chat, stored)),
 			cursor,
+			...(isIncomplete ? {isIncomplete} : {}),
 		};
 	}
 
@@ -649,9 +653,9 @@ export class Engine implements WorkerMethods {
 		}
 	}
 
-	private async askAgain(keys: WAMessageKey[]): Promise<void> {
+	private async askAgain(keys: WAMessageKey[]): Promise<string> {
 		const type = proto.Message.PeerDataOperationRequestType;
-		await this.socket.sendPeerDataOperationMessage({
+		return this.socket.sendPeerDataOperationMessage({
 			placeholderMessageResendRequest: keys.map(messageKey => ({messageKey})),
 			peerDataOperationRequestType: type.PLACEHOLDER_MESSAGE_RESEND,
 		});
@@ -736,6 +740,7 @@ export class Engine implements WorkerMethods {
 		if (isNewLogin) tell({type: 'linked'});
 		if (!connection || this.isClosed) return;
 
+		if (this.isConnected && connection !== 'open') this.store.interrupt();
 		this.isConnected = connection === 'open';
 		if (connection === 'open') {
 			this.connectedAt = Date.now();
@@ -801,8 +806,15 @@ export class Engine implements WorkerMethods {
 			if (isLast) this.settle();
 		});
 		events.on('messages.upsert', ({messages, type, requestId}) => {
-			if (requestId) this.history.receiveAgain(messages);
-			else this.addNew(messages, type === 'append');
+			if (!requestId) {
+				this.addNew(messages, type === 'append');
+				return;
+			}
+
+			// Baileys can recover an incoming message before it even tells us
+			// about the placeholder. Only our own requests are old messages.
+			const recovered = this.history.receiveAgain(requestId, messages);
+			if (recovered.length > 0) this.addNew(recovered, true);
 		});
 		events.on('messages.update', updates => {
 			for (const {key, update} of updates) {
@@ -907,8 +919,18 @@ export class Engine implements WorkerMethods {
 			return;
 		}
 
-		this.store.addMessages(messages, 'history');
+		const changed = this.store.addMessages(messages, 'history');
 		for (const chat of chats) this.store.addHistoryOf(chat);
+		if (!this.isNew) {
+			// A delayed sync can fill the middle without changing the preview.
+			this.store.tell(changed);
+			for (const value of changed) {
+				if (this.store.lookUp(value)?.usedAt) {
+					this.options.tell({type: 'live', name: 'incomplete', value});
+				}
+			}
+		}
+
 		if (chats.length > 0) this.planSettled(LAST_CHATS_TIMEOUT_MS);
 	}
 

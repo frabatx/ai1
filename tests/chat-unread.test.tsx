@@ -702,3 +702,35 @@ test.serial(
 		answerNext();
 	},
 );
+
+test.serial(
+	'an incomplete page warns, keeps the chat unread and tries again on opening',
+	async t => {
+		const connector = makeConnector();
+		const first = makeMessage('alice', 'First line');
+		const middle = makeMessage('alice', 'Middle line');
+		const last = makeMessage('alice', 'Last line');
+		connector.threads['primary'] = [makeThread('alice', {lastMessage: last})];
+		let incomplete = true;
+		connector.getMessages = async () => ({
+			messages: incomplete ? [first, last] : [first, middle, last],
+			cursor: undefined,
+			isIncomplete: incomplete,
+		});
+		const {waitFor, press, getFrame} = await open(t, connector);
+		await waitFor(/>\* +alice/);
+		await press(ENTER);
+		await waitFor('First line');
+		await waitFor('Some messages may be missing');
+		t.true(getFrame().includes('Last line'));
+		await delay(700);
+		t.deepEqual(connector.names(), []);
+		await press(ESCAPE);
+		await waitFor(/>\* +alice/);
+		incomplete = false;
+		await press(ENTER);
+		await waitFor('Middle line');
+		t.false(getFrame().includes('Some messages may be missing'));
+		await connector.waitForCall('seen alice alice:Last line');
+	},
+);

@@ -32,6 +32,8 @@ type Chat = {
 	readonly loadedAt: number;
 	/** Whether it was opened after too long: a new page takes its place */
 	readonly isOld?: boolean;
+	/** This page could be shown, but not verified in full. */
+	readonly isIncomplete?: boolean;
 	/** Those that came live while others before them could be missing */
 	readonly loose?: ReadonlySet<string>;
 };
@@ -72,11 +74,16 @@ export class History {
 		return this.chats.get(threadId)?.askedAt !== undefined;
 	}
 
+	public isIncomplete(threadId: string): boolean {
+		return this.chats.get(threadId)?.isIncomplete === true;
+	}
+
 	/** Whether something may be missing that nobody will tell. */
 	public isBehind(threadId: string): boolean {
 		const {messages = [], isOld = false} = this.chats.get(threadId) ?? {};
 		return (
 			isOld ||
+			this.isIncomplete(threadId) ||
 			this.inbox.readState.isBehind(threadId, messageId =>
 				messages.some(({id}) => id === messageId),
 			)
@@ -144,7 +151,7 @@ export class History {
 		let page = await this.ask(threadId);
 		// With nothing on screen nobody can scroll to ask for the next page
 		for (let count = 1; count < MAX_EMPTY_PAGES; count++) {
-			if (page.messages.length > 0 || !page.cursor) break;
+			if (page.messages.length > 0 || !page.cursor || page.isIncomplete) break;
 			// eslint-disable-next-line no-await-in-loop -- each page says where to start
 			const older = await this.ask(threadId, page.cursor);
 			page = {
@@ -159,16 +166,38 @@ export class History {
 		// An earlier question can be answered after a later one
 		if (!chat || (chat.askedAt ?? 0) > askedAt) return false;
 
-		this.inbox.addPage(threadId, page, askedAt);
 		const {messages: latest, cursor} = page;
 		const known = new Set(chat.messages.map(({id}) => id));
+		if (page.isIncomplete) {
+			// A partial answer neither proves a deletion nor settles a read receipt.
+			this.inbox.readState.noteIncomplete(threadId);
+			this.update(
+				{
+					...chat,
+					askedAt,
+					isIncomplete: true,
+					cursor: chat.cursor ?? cursor,
+					loadedAt: chat.loadedAt || Date.now(),
+				},
+				threadId,
+				mergeMessages(chat.messages, latest),
+			);
+			return latest.some(({id}) => !known.has(id));
+		}
+
+		this.inbox.addPage(threadId, page, askedAt);
 		const {messages, hasGap} = catchUpMessages(chat.messages, latest, {
 			before,
 			loose: chat.loose,
 			isWhole: !cursor,
 		});
 		const inPage = new Set(latest.map(({id}) => id));
-		if (hasGap || chat.askedAt === undefined || chat.isOld) {
+		if (
+			hasGap ||
+			chat.askedAt === undefined ||
+			chat.isOld === true ||
+			chat.isIncomplete === true
+		) {
 			// It starts again from this page
 			const start = messages.findIndex(({id}) => inPage.has(id));
 			const renewed = messages.slice(Math.max(0, start));
@@ -180,7 +209,7 @@ export class History {
 				loadedAt: Date.now(),
 			});
 		} else {
-			this.update({...chat, askedAt}, threadId, messages);
+			this.update({...chat, askedAt, isIncomplete: false}, threadId, messages);
 		}
 
 		// All that is before the end of the page is here now

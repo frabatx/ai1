@@ -95,6 +95,10 @@ export type Chat = {
 	isWhole: boolean;
 	/** Where the phone got to, also with messages that are not shown */
 	reached?: Anchor;
+	/** The next delivery can have a gap before it, even in a full chat. */
+	wasInterrupted?: boolean;
+	/** Check back from the new deliveries to the last one before the break. */
+	recheck?: {readonly before: Anchor; readonly through: number};
 	/** Goes up each time the user does something there */
 	usedAt: number;
 	/** Whether the phone, just linked, has said how many were to read */
@@ -285,6 +289,7 @@ export class ChatStore {
 
 			const chat: Chat = {
 				...this.makeChat(id),
+				wasInterrupted: true,
 				...rest,
 				unread: {count, after},
 				isMarkedUnread,
@@ -522,6 +527,11 @@ export class ChatStore {
 		return changed;
 	}
 
+	/** A page from before the interruption cannot vouch for later deliveries. */
+	public interrupt(): void {
+		for (const chat of this.chats.values()) chat.wasInterrupted = true;
+	}
+
 	/** The user is looking at this chat, or doing something there. */
 	public noteUse(chat: Chat): void {
 		const isNew = !chat.last && chat.usedAt === 0;
@@ -647,6 +657,8 @@ export class ChatStore {
 
 	/** The user emptied a chat on the phone. */
 	public empty(chat: Chat): void {
+		chat.recheck = undefined;
+		chat.wasInterrupted = false;
 		for (const {id} of chat.missed.values()) {
 			this.noteRemoved(chat, {id, fromMe: false});
 		}
@@ -837,6 +849,17 @@ export class ChatStore {
 		// Each had only a part of what is before
 		chat.isWhole = false;
 		chat.reached = undefined;
+		if (other.wasInterrupted) chat.wasInterrupted = true;
+		if (other.recheck && chat.last) {
+			chat.recheck = {
+				before: chat.last,
+				through: Math.min(
+					chat.recheck?.through ?? Infinity,
+					other.recheck.through,
+				),
+			};
+		}
+
 		chat.usedAt = Math.max(chat.usedAt, other.usedAt);
 		chat.pinnedAt = Math.max(chat.pinnedAt, other.pinnedAt);
 		chat.mutedUntil = Math.max(chat.mutedUntil, other.mutedUntil);
@@ -895,8 +918,12 @@ export class ChatStore {
 		chat.isWhole = true;
 		if (this.isMissing(chat)) return;
 		if (chat.unread.count === 0 && chat.missed.size === 0) return;
-		// Then what was still to read is no longer there
-		chat.missed.clear();
+		// The answer says nothing about a hole between two known messages.
+		const first = chat.messages[0]?.time ?? Infinity;
+		for (const [id, missed] of chat.missed) {
+			if (missed.time < first) chat.missed.delete(id);
+		}
+
 		chat.unread = nothingUnread;
 		this.change(chat);
 	}
@@ -1491,9 +1518,25 @@ export class ChatStore {
 			}
 		}
 
+		const previous = chat.last;
+		const check =
+			origin === 'queue' ||
+			chat.recheck !== undefined ||
+			(chat.wasInterrupted && previous !== undefined);
 		this.insert(chat, stored);
 		if (stored.isOpened) this.setOpened(chat, id);
 		this.noteLatest(chat, stored);
+		if (!isPast) {
+			chat.wasInterrupted = false;
+			if (check && chat.last && !chat.last.isGone) {
+				const through = chat.recheck?.through ?? previous?.time ?? stored.time;
+				chat.recheck = {before: chat.last, through};
+				if (chat.usedAt > 0) {
+					this.emit({type: 'live', name: 'incomplete', value: chat.id});
+				}
+			}
+		}
+
 		if (origin === 'live' || origin === 'queue') {
 			this.emit({
 				type: 'live',

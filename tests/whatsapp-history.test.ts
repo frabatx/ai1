@@ -3,7 +3,13 @@
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 
 import test from 'ava';
-import {proto, WAMessageStubType, type WAMessage} from 'baileys';
+import {
+	makeEventBuffer,
+	proto,
+	WAMessageStubType,
+	type WAMessage,
+} from 'baileys';
+import {socketConfig} from '../source/connectors/whatsapp/worker/library.js';
 import {
 	anna,
 	bruno,
@@ -381,5 +387,338 @@ test.serial(
 			threads.find(({id}) => id === anna)?.lastMessage?.id,
 			inChat(anna, 'NEW'),
 		);
+	},
+);
+
+test.serial(
+	'a message recovered while connecting can be its only live copy',
+	async t => {
+		const {engine, socket, getLive} = await openWithPhone(3);
+		await engine.getThreads('chats', {limit: 20, isNextPage: false});
+		await engine.getMessages(anna, {limit: 20});
+
+		const events = makeEventBuffer(socketConfig.logger);
+		t.teardown(() => {
+			events.destroy();
+		});
+		events.on('messages.upsert', update => {
+			socket.emit('messages.upsert', update);
+		});
+		events.buffer();
+		const key = {id: 'RECOVERED'};
+		events.emit('messages.upsert', {
+			type: 'append',
+			messages: [
+				makeMessage(key, undefined, 7, {
+					messageStubType: WAMessageStubType.CIPHERTEXT,
+				}),
+			],
+		});
+		const recovered = makeMessage(key, 'While away', 7);
+		events.emit('messages.upsert', {
+			messages: [recovered],
+			type: 'notify',
+			requestId: 'auto',
+		});
+		events.flush();
+		t.deepEqual(getIds(getLive('message')), ['RECOVERED']);
+		const {threads} = await engine.getThreads('chats', {
+			limit: 20,
+			isNextPage: false,
+		});
+		t.true(threads[0]!.unread);
+		socket.emit('messages.upsert', {
+			messages: [recovered],
+			type: 'notify',
+			requestId: 'again',
+		});
+		t.deepEqual(getIds(getLive('message')), ['RECOVERED']);
+	},
+);
+
+test.serial(
+	'the last message can still be fetched after all older ones came',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, answer, messages, getLive} = await openWithPhone(4);
+		const respond = socket.onLastAsked;
+		socket.onLastAsked = undefined;
+		socket.onOlderAsked = id => {
+			answer(
+				id,
+				messages.slice(0, 3),
+				End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+			);
+		};
+
+		const first = await engine.getMessages(anna, {limit: 10});
+		t.deepEqual(getIds(first.messages), ['M0', 'M1', 'M2']);
+		t.true(first.isIncomplete);
+		socket.onLastAsked = respond;
+		const next = await engine.getMessages(anna, {limit: 2});
+		t.deepEqual(getIds(next.messages), ['M2', 'M3']);
+		t.is(socket.olderAsked.length, 1);
+		t.deepEqual(getLive('message'), []);
+	},
+);
+
+for (const type of ['append', 'notify'] as const) {
+	test.serial(
+		`after waking up a full chat still checks the messages in between (${type})`,
+		async t => {
+			const {engine, socket, connect, answer, getLive} = await openWithPhone(3);
+			await engine.getMessages(anna, {limit: 10});
+			const calls = socket.olderAsked.length;
+			socket.emit('connection.update', {connection: 'close'});
+			await connect();
+			// The screen may refresh before the queue is delivered.
+			await engine.getMessages(anna, {limit: 2});
+			socket.emit('messages.upsert', {
+				type,
+				messages: [makeMessage({id: 'M4'}, 'After', 4)],
+			});
+			socket.onOlderAsked = (id, key) => {
+				answer(
+					id,
+					key.id === 'M4'
+						? [
+								makeMessage({id: 'M2'}, 'Before', 2),
+								makeMessage({id: 'M3'}, 'Middle', 3),
+							]
+						: [],
+				);
+			};
+
+			const shown = await engine.getMessages(anna, {limit: 3});
+			t.deepEqual(getIds(shown.messages), ['M2', 'M3', 'M4']);
+			t.true(getLive('incomplete').includes(anna));
+			t.deepEqual(getIds(getLive('message')), ['M4']);
+			await engine.getMessages(anna, {limit: 3});
+			t.is(socket.olderAsked.length, calls + 1);
+		},
+	);
+}
+
+test.serial(
+	'on startup the preview can arrive before two queued messages with a gap',
+	async t => {
+		const {engine, socket, messages, getLive} = await openWithPhone(2);
+		await engine.getThreads('chats', {limit: 20, isNextPage: false});
+		messages.push(
+			makeMessage({id: 'M2'}, 'First', 2),
+			makeMessage({id: 'M3'}, 'Middle', 3),
+			makeMessage({id: 'M4'}, 'Last', 4),
+		);
+		socket.emit('messages.upsert', {
+			type: 'append',
+			messages: [messages[2]!, messages[4]!],
+		});
+		const shown = await engine.getMessages(anna, {limit: 5});
+		t.deepEqual(getIds(shown.messages), ['M0', 'M1', 'M2', 'M3', 'M4']);
+		t.deepEqual(getIds(getLive('message')), ['M2', 'M4']);
+	},
+);
+
+test.serial(
+	'a missing unread in the middle is asked for by id even when the phone says it reached the start',
+	async t => {
+		const missed = [{id: 'M1', time: (start + 1) * 1000}];
+		const {engine, getSocket} = await openEngine({
+			chats: [makeSavedChat(anna, 'M2', 2, {missed})],
+		});
+		const socket = getSocket();
+		socket.onLastAsked = keys => {
+			socket.emit('messages.upsert', {
+				type: 'notify',
+				requestId: 'last',
+				messages: keys.map(key =>
+					makeMessage({id: key.id!}, 'Recovered', key.id === 'M1' ? 1 : 2),
+				),
+			});
+		};
+
+		socket.onOlderAsked = id => {
+			socket.emit('messaging-history.set', {
+				chats: [
+					{
+						id: anna,
+						endOfHistoryTransferType:
+							End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+					},
+				],
+				contacts: [],
+				messages: [makeMessage({id: 'M0'}, 'First', 0)],
+				syncType: ON_DEMAND,
+				peerDataRequestSessionId: id,
+			});
+		};
+
+		const shown = await engine.getMessages(anna, {limit: 5});
+		t.deepEqual(getIds(shown.messages), ['M0', 'M1', 'M2']);
+		const {threads} = await engine.getThreads('chats', {
+			limit: 20,
+			isNextPage: false,
+		});
+		t.true(threads[0]!.unread);
+	},
+);
+
+test.serial(
+	'a slow reply to a gap check updates the open chat even after the timeout',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, answer, getLive} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 10});
+		let request = '';
+		socket.onOlderAsked = id => {
+			request = id;
+		};
+
+		socket.emit('messages.upsert', {
+			type: 'append',
+			messages: [makeMessage({id: 'M4'}, 'After', 4)],
+		});
+		const partial = await engine.getMessages(anna, {limit: 3});
+		t.true(partial.isIncomplete);
+		const notices = getLive('incomplete').length;
+		answer(request, [
+			makeMessage({id: 'M2'}, 'Before', 2),
+			makeMessage({id: 'M3'}, 'Middle', 3),
+		]);
+		t.is(getLive('incomplete').length, notices + 1);
+		const full = await engine.getMessages(anna, {limit: 3});
+		t.deepEqual(getIds(full.messages), ['M2', 'M3', 'M4']);
+		t.falsy(full.isIncomplete);
+	},
+);
+
+test.serial(
+	'a long break is checked in pages without asking for the same things again',
+	async t => {
+		const {engine, socket, messages, connect} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 10});
+		const before = socket.olderAsked.length;
+		socket.emit('connection.update', {connection: 'connecting'});
+		await connect();
+		messages.push(
+			...Array.from({length: 100}, (_, i) =>
+				makeMessage({id: `M${i + 3}`}, 'Text', i + 3),
+			),
+		);
+		socket.emit('messages.upsert', {
+			type: 'notify',
+			messages: [messages[3]!, messages.at(-1)!],
+		});
+		const shown = await engine.getMessages(anna, {limit: 120});
+		t.deepEqual(
+			getIds(shown.messages),
+			messages.map(message => message.key.id!),
+		);
+		t.deepEqual(
+			socket.olderAsked.slice(before).map(({key}) => key.id),
+			['M102', 'M52'],
+		);
+		t.falsy(shown.isIncomplete);
+	},
+);
+
+test.serial(
+	'a late answer for an earlier break cannot clear a newer gap',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, answer} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 10});
+		let request = '';
+		socket.onOlderAsked = id => {
+			request = id;
+		};
+
+		const queued = (n: number) => {
+			socket.emit('messages.upsert', {
+				type: 'append',
+				messages: [makeMessage({id: `M${n}`}, 'New', n)],
+			});
+		};
+
+		queued(4);
+		await engine.getMessages(anna, {limit: 4});
+		queued(6);
+		answer(request, [
+			makeMessage({id: 'M2'}, 'Before', 2),
+			makeMessage({id: 'M3'}, 'First gap', 3),
+		]);
+		socket.onOlderAsked = (id, key) => {
+			if (key.id === 'M6')
+				answer(id, [
+					makeMessage({id: 'M2'}, 'Before', 2),
+					makeMessage({id: 'M5'}, 'Second gap', 5),
+				]);
+		};
+
+		const shown = await engine.getMessages(anna, {limit: 5});
+		t.deepEqual(getIds(shown.messages), ['M2', 'M3', 'M4', 'M5', 'M6']);
+		t.falsy(shown.isIncomplete);
+	},
+);
+
+test.serial(
+	'even before the preview, a batch on restart can omit a message',
+	async t => {
+		const {engine, socket, messages} = await openWithPhone(2);
+		messages.push(
+			makeMessage({id: 'M2'}, 'First', 2),
+			makeMessage({id: 'M3'}, 'Middle', 3),
+			makeMessage({id: 'M4'}, 'After', 4),
+		);
+		socket.emit('messages.upsert', {
+			type: 'notify',
+			messages: [messages[2]!, messages[4]!],
+		});
+		const shown = await engine.getMessages(anna, {limit: 3});
+		t.deepEqual(getIds(shown.messages), ['M2', 'M3', 'M4']);
+		t.falsy(shown.isIncomplete);
+	},
+);
+
+test.serial(
+	'a recent history sync arriving after a chat opened refreshes the middle too',
+	async t => {
+		const {engine, socket, getLive} = await openWithPhone(2);
+		await engine.getThreads('chats', {limit: 20, isNextPage: false});
+		await engine.getMessages(anna, {limit: 20});
+		socket.emit('messaging-history.set', {
+			chats: [{id: anna}],
+			contacts: [],
+			messages: [makeMessage({id: 'MID'}, 'In between', 0)],
+			syncType: proto.HistorySync.HistorySyncType.RECENT,
+		});
+		t.deepEqual(getLive('incomplete'), [anna]);
+		t.deepEqual(getLive('message'), []);
+	},
+);
+
+test.serial(
+	'an empty reply with more history cannot confirm the gap is closed',
+	async t => {
+		const {engine, socket, answer, messages} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 10});
+		const calls = socket.olderAsked.length;
+		messages.push(
+			makeMessage({id: 'M3'}, 'Middle', 3),
+			makeMessage({id: 'M4'}, 'After', 4),
+		);
+		socket.emit('messages.upsert', {type: 'append', messages: [messages[4]!]});
+		const respond = socket.onOlderAsked;
+		socket.onOlderAsked = id => {
+			answer(id, []);
+		};
+
+		const partial = await engine.getMessages(anna, {limit: 3});
+		t.true(partial.isIncomplete);
+		t.is(socket.olderAsked.length, calls + 1);
+		socket.onOlderAsked = respond;
+		const full = await engine.getMessages(anna, {limit: 3});
+		t.deepEqual(getIds(full.messages), ['M2', 'M3', 'M4']);
+		t.falsy(full.isIncomplete);
 	},
 );
