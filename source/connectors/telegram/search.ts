@@ -20,13 +20,14 @@ type Found = {
 
 /** Asks Telegram who and what has a name like this one. */
 async function ask({library, memory}: Access, query: string): Promise<Found> {
+	const askedAt = performance.now();
 	try {
 		const {myResults, results, users, chats} = await library.call({
 			_: 'contacts.search',
 			q: query,
 			limit: ASKED,
 		});
-		memory.people.learn({users, chats});
+		memory.people.learn({users, chats}, askedAt);
 		return {
 			own: myResults.map(peer => toId(peer)),
 			others: results.map(peer => toId(peer)),

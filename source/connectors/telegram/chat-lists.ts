@@ -15,6 +15,7 @@ import {
 	type FolderRules,
 	type FoldersUpdate,
 } from './folders.js';
+import {Journal} from './journal.js';
 import {toId} from './people.js';
 import {getPeer, type Access} from './requests.js';
 
@@ -246,6 +247,9 @@ export class ChatLists {
 	public folders: readonly Folder[] = [everything, archive];
 	/** Those the user made, as Telegram tells them */
 	private filters: readonly tl.TypeDialogFilter[] = [];
+	private readonly journal = new Journal<readonly tl.TypeDialogFilter[]>();
+	/** When the last answer about them was asked for */
+	private filtersAskedAt = 0;
 	private rules = new Map<string, FolderRules>();
 	private readonly pagers = new Map<string, Pager>();
 	/** The one on screen */
@@ -261,22 +265,25 @@ export class ChatLists {
 
 	/** Asks for the folders the user made. */
 	public async loadFolders(): Promise<void> {
+		const askedAt = performance.now();
 		const {filters} = await this.access.library.call({
 			_: 'messages.getDialogFilters',
 		});
-		this.setFilters(filters);
+		if (askedAt < this.filtersAskedAt) return;
+		this.filtersAskedAt = askedAt;
+		this.setFilters(this.journal.replay('', askedAt, filters) ?? filters);
 	}
 
 	/** Takes note of what the user changed on another device. */
 	public async changeFolders(update: FoldersUpdate): Promise<void> {
 		switch (update._) {
 			case 'updateDialogFilter': {
-				this.setFilters(changeFilter(this.filters, update));
+				this.editFilters(filters => changeFilter(filters, update));
 				break;
 			}
 
 			case 'updateDialogFilterOrder': {
-				this.setFilters(orderFilters(this.filters, update));
+				this.editFilters(filters => orderFilters(filters, update));
 				break;
 			}
 
@@ -315,6 +322,15 @@ export class ChatLists {
 			peer => getPeerId(peer, this.access.memory) === id,
 		);
 		return {...thread, isPinned};
+	}
+
+	private editFilters(
+		change: (
+			filters: readonly tl.TypeDialogFilter[],
+		) => readonly tl.TypeDialogFilter[],
+	): void {
+		this.journal.note('', change);
+		this.setFilters(change(this.filters));
 	}
 
 	private setFilters(filters: readonly tl.TypeDialogFilter[]): void {

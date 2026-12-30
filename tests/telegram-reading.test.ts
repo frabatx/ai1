@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
+/* eslint-disable @typescript-eslint/no-unsafe-return */
+/* eslint-disable @typescript-eslint/no-unsafe-argument */
 
 import test, {type ExecutionContext} from 'ava';
 import {Long, type tl} from '@mtcute/core';
@@ -92,6 +94,169 @@ test('a chat that could not be read stays to read', async t => {
 	server.answer('messages.readHistory', () => refuse(400, 'PEER_ID_INVALID'));
 	await t.throwsAsync(client.markAsSeen(alice, `${alice}/10`));
 	t.true(await isUnread(client, alice));
+});
+
+const openGroup = async (
+	t: ExecutionContext,
+	dialog: Partial<tl.RawDialog>,
+	last: tl.RawMessage,
+) => {
+	const app = await openWith(
+		t,
+		[makeDialog(GROUP, last.id, dialog)],
+		[last, makeMessage(5, GROUP)],
+	);
+	app.server.answer('messages.readHistory', () => ({
+		_: 'messages.affectedMessages',
+		...app.server.count(),
+	}));
+	return app;
+};
+
+const loadGroup = async (
+	{client, server}: Awaited<ReturnType<typeof openGroup>>,
+	...numbers: number[]
+) => {
+	server.answer('messages.getHistory', () => ({
+		_: 'messages.messagesSlice',
+		count: 1000,
+		messages: numbers.map(number => makeMessage(number, GROUP)),
+		topics: [],
+		users,
+		chats,
+	}));
+	await client.getMessages(group, {limit: numbers.length});
+};
+
+test('what is not loaded here stays to read, until the end is read', async t => {
+	const {client} = await openGroup(
+		t,
+		{readInboxMaxId: 5, unreadCount: 3},
+		makeMessage(10, GROUP, {out: true}),
+	);
+	// Three others wrote between these two, and nobody has seen them here
+	await client.markAsSeen(group, `${group}/6`);
+	t.true(await isUnread(client, group));
+	await client.markAsSeen(group, `${group}/10`);
+	t.false(await isUnread(client, group));
+});
+
+test('reading what is before a message taken back is not reading it all', async t => {
+	const app = await openGroup(
+		t,
+		{readInboxMaxId: 5, unreadCount: 3},
+		makeMessage(10, GROUP),
+	);
+	const {client, server, getEvents} = app;
+	server.push({
+		_: 'updateDeleteMessages',
+		messages: [10],
+		...server.count(),
+	});
+	await until(() => getEvents('removal').length === 1);
+	t.is(getEvents('thread').at(-1)?.lastMessage?.id, `${group}/5`);
+	await client.markAsSeen(group, `${group}/5`);
+	t.true(await isUnread(client, group));
+
+	// Now they are here, and the last one is known again
+	await loadGroup(app, 8, 7, 5);
+	await client.markAsSeen(group, `${group}/7`);
+	t.true(await isUnread(client, group));
+	await client.markAsSeen(group, `${group}/8`);
+	t.false(await isUnread(client, group));
+});
+
+test('a busy group is read when its last message is, also after a removal', async t => {
+	const app = await openGroup(
+		t,
+		{readInboxMaxId: 5, unreadCount: 80},
+		makeMessage(100, GROUP),
+	);
+	const {client, server, getEvents} = app;
+	server.push({
+		_: 'updateDeleteMessages',
+		messages: [100],
+		...server.count(),
+	});
+	await until(() => getEvents('removal').length === 1);
+	await loadGroup(app, 90, 89, 88);
+	await client.markAsSeen(group, `${group}/90`);
+	t.false(await isUnread(client, group));
+});
+
+test('when the last message is taken back the chat ends with the one before', async t => {
+	const app = await openGroup(
+		t,
+		{readInboxMaxId: 5, unreadCount: 80},
+		makeMessage(100, GROUP),
+	);
+	const {client, server, getEvents} = app;
+	await loadGroup(app, 100, 99, 98);
+	server.push({
+		_: 'updateDeleteMessages',
+		messages: [100],
+		...server.count(),
+	});
+	await until(() => getEvents('removal').length === 1);
+	await client.markAsSeen(group, `${group}/98`);
+	t.true(await isUnread(client, group));
+	await client.markAsSeen(group, `${group}/99`);
+	t.false(await isUnread(client, group));
+});
+
+test('who wrote what is not known here can be the user', async t => {
+	const {client, server, getEvents} = await openWith(
+		t,
+		[makeDialog(BIG_GROUP, 9, {readInboxMaxId: 5, unreadCount: 1, pts: 50})],
+		[makeMessage(9, BIG_GROUP, {out: true})],
+	);
+	server.push({
+		_: 'updateDeleteChannelMessages',
+		channelId: BIG_GROUP,
+		messages: [7],
+		pts: 51,
+		ptsCount: 1,
+	});
+	await until(() => getEvents('removal').length === 1);
+	t.true(await isUnread(client, bigGroup));
+});
+
+/** What Telegram says when the chat with Alice is read on another device */
+const readOnPhone = (
+	maxId: number,
+	pts: number,
+): tl.RawUpdateReadHistoryInbox => ({
+	_: 'updateReadHistoryInbox',
+	peer: toPeer(ALICE),
+	maxId,
+	stillUnreadCount: 0,
+	pts,
+	ptsCount: 0,
+});
+
+test('what came after a reading on the phone is still to read', async t => {
+	const {client, server, getEvents} = await openUnread(t);
+	const {pts} = server.count();
+	server.answer('updates.getDifference', () => ({
+		_: 'updates.difference',
+		// Telegram gives the messages first, also when they came later
+		newMessages: [makeMessage(11, ALICE)],
+		newEncryptedMessages: [],
+		otherUpdates: [readOnPhone(10, pts)],
+		users,
+		chats,
+		state: {_: 'updates.state', pts, qts: 0, date: 1, seq: 0, unreadCount: 1},
+	}));
+	server.goDown();
+	await until(() => client.getStatus() === 'connecting');
+	server.goUp();
+	await until(() => getEvents('thread').length > 0);
+	t.is(getEvents('message').length, 1);
+	t.true(await isUnread(client, alice));
+
+	server.push(readOnPhone(11, pts));
+	await until(() => getEvents('thread').at(-1)?.unread === false);
+	t.false(await isUnread(client, alice));
 });
 
 /** What Telegram says of a text sent to Alice */

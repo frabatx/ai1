@@ -90,7 +90,7 @@ export class LiveUpdates {
 	/** Chats that come with news, or on their own when too much was missed. */
 	public learn(peers: Parameters<Memory['people']['learn']>[0]): void {
 		const {memory, emit} = this.options;
-		for (const id of memory.people.learn(peers)) {
+		for (const id of memory.people.learn(peers, performance.now())) {
 			if (!memory.chats.has(id)) continue;
 			// The list no longer has it
 			if (memory.people.get(id)?.isLeft) emit('incomplete', id);
@@ -117,18 +117,12 @@ export class LiveUpdates {
 		const {memory, emit} = this.options;
 		switch (update._) {
 			case 'updateReadHistoryInbox': {
-				this.changeChat(toId(update.peer), {
-					readByMe: update.maxId,
-					unreadCount: update.stillUnreadCount,
-				});
+				this.noteRead(toId(update.peer), update);
 				break;
 			}
 
 			case 'updateReadChannelInbox': {
-				this.changeChat(toChannelId(update.channelId), {
-					readByMe: update.maxId,
-					unreadCount: update.stillUnreadCount,
-				});
+				this.noteRead(toChannelId(update.channelId), update);
 				break;
 			}
 
@@ -214,12 +208,23 @@ export class LiveUpdates {
 
 	private noteSeen(threadId: string, number: number): void {
 		const {memory, emit} = this.options;
-		memory.chats.change(threadId, {readByOthers: number});
+		memory.chats.noteSeen(threadId, number);
 		// In a group it says that someone has read, but not who
 		const {kind} = memory.people.get(threadId) ?? {};
 		if (kind !== 'person' && kind !== 'bot') return;
 		const seen = memory.getLatest(threadId, number);
 		if (seen) emit('seen', {threadId, messageId: seen.id});
+	}
+
+	private noteRead(
+		id: string,
+		{
+			maxId,
+			stillUnreadCount,
+		}: Pick<tl.RawUpdateReadHistoryInbox, 'maxId' | 'stillUnreadCount'>,
+	): void {
+		const {chats} = this.options.memory;
+		if (chats.readElsewhere(id, maxId, stillUnreadCount)) this.tellThread(id);
 	}
 
 	private changeChat(

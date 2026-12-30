@@ -65,7 +65,7 @@ export async function loadHistory(
 		if (answer._ === 'messages.messagesNotModified') break;
 
 		const {messages, users, chats} = answer;
-		access.memory.people.learn({users, chats});
+		access.memory.people.learn({users, chats}, askedAt);
 		found.push(...messages.filter(({_: kind}) => kind !== 'messageEmpty'));
 		offsetId = Math.min(...messages.map(({id}) => id));
 		// Only an empty answer says for sure that nothing comes before
@@ -76,11 +76,14 @@ export async function loadHistory(
 	}
 
 	await loadReplied(access, threadId, found);
+	const {memory} = access;
+	const page = memory.addMessages(
+		{messages: found, users: [], chats: []},
+		askedAt,
+	);
+	if (!cursor) memory.chats.noteLatest(threadId);
 	return {
-		messages: access.memory.addMessages(
-			{messages: found, users: [], chats: []},
-			askedAt,
-		),
+		messages: page,
 		cursor: isOver ? undefined : String(offsetId),
 	};
 }

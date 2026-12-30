@@ -25,6 +25,12 @@ type Answer = {
 	readonly chats: tl.TypeChat[];
 };
 
+type Known = {
+	readonly message: Message;
+	/** When the answer it comes from was asked for, or when it came on its own */
+	readonly askedAt: number;
+};
+
 /**
  * Where the numbers of a chat are counted: each channel on its own, and people
  * and small groups all together. Of these Telegram often says only the number,
@@ -53,40 +59,38 @@ export class Memory {
 	});
 
 	/** By chat, so that a busy one does not make the others be forgotten */
-	private readonly messages = new Map<string, Map<string, Message>>();
+	private readonly messages = new Map<string, Map<string, Known>>();
 	private readonly files = new Map<string, FileToGet>();
 	private readonly journal = new Journal<Message>();
 
 	/**
-	 * Takes note of some messages that were asked for.
+	 * Takes note of some messages that were asked for. Of two answers the one
+	 * asked last counts, whichever comes first.
 	 *
 	 * @param askedAt - From `performance.now()`, before asking for them
 	 * @returns the messages as they are now, oldest first
 	 */
-	public addMessages(
-		{messages, ...others}: Answer,
-		askedAt: number,
-	): Message[] {
-		this.people.learn(others);
-		return (
-			[...messages]
-				// What a reply answers comes before it
-				.sort((a, b) => a.id - b.id)
-				.map(raw => {
-					const message = this.parse(raw);
-					if (!message) return undefined;
-					const key = toKey(toChannel(message.threadId), raw.id);
-					const current = this.journal.replay(key, askedAt, message);
-					return current && this.store(current);
-				})
-				.filter(message => message !== undefined)
-		);
+	public addMessages(answer: Answer, askedAt: number): Message[] {
+		return this.takeIn(answer, askedAt).here;
 	}
 
 	/** Takes note of a message that has just arrived. */
 	public addMessage(raw: tl.TypeMessage): Message | undefined {
 		const message = this.parse(raw);
-		return message && this.store(message);
+		return message && this.store(message, performance.now());
+	}
+
+	/**
+	 * Takes note that some messages no longer exist: an answer asked before can
+	 * still bring them.
+	 */
+	public noteMissing(
+		channel: string | undefined,
+		numbers: readonly number[],
+	): void {
+		for (const number of numbers) {
+			this.journal.note(toKey(channel, number), () => undefined);
+		}
 	}
 
 	/** Takes note of what someone wrote in the place of what there was. */
@@ -119,7 +123,9 @@ export class Memory {
 
 		return this.findMessages(channel, numbers).flatMap(message => {
 			const changed = change(message);
-			return changed === message ? [] : [this.store(changed)];
+			// All the rest is still as old as it was
+			const {askedAt} = this.getKnown(message.id)!;
+			return changed === message ? [] : [this.store(changed, askedAt)];
 		});
 	}
 
@@ -128,15 +134,22 @@ export class Memory {
 		{dialogs, ...answer}: Answer & {readonly dialogs: readonly tl.TypeDialog[]},
 		askedAt: number,
 	): string[] {
-		this.addMessages(answer, askedAt);
-		return dialogs
+		const {gone} = this.takeIn(answer, askedAt);
+		const ids = dialogs
 			.filter(dialog => dialog._ === 'dialog')
-			.map(dialog => this.chats.learn(dialog, askedAt))
-			.filter(id => !this.people.get(id)?.isReplaced);
+			.map(dialog => this.chats.learn(dialog, askedAt));
+		// When they were taken back nobody could say which chat they were in
+		for (const {id, threadId, isOutgoing} of gone) {
+			if (this.chats.isLast(threadId, id)) {
+				this.chats.forget(threadId, [id], isOutgoing ? [] : [id]);
+			}
+		}
+
+		return ids.filter(id => !this.people.get(id)?.isReplaced);
 	}
 
 	public getMessage(id: string): Message | undefined {
-		return this.messages.get(toThreadId(id))?.get(id);
+		return this.getKnown(id)?.message;
 	}
 
 	/** The latest message of a chat, among those not after a number. */
@@ -145,7 +158,7 @@ export class Memory {
 		maxNumber = Infinity,
 	): Message | undefined {
 		let latest: Message | undefined;
-		for (const message of this.messages.get(threadId)?.values() ?? []) {
+		for (const {message} of this.messages.get(threadId)?.values() ?? []) {
 			const number = getNumber(message.id);
 			if (number > maxNumber) continue;
 			if (!latest || number > getNumber(latest.id)) latest = message;
@@ -174,13 +187,10 @@ export class Memory {
 		channel: string | undefined,
 		numbers: readonly number[],
 	): Array<ConnectorEvents['removal'][0]> {
-		for (const number of numbers) {
-			this.journal.note(toKey(channel, number), () => undefined);
-		}
-
+		this.noteMissing(channel, numbers);
 		const known = this.findMessages(channel, numbers);
-		const own = new Set(
-			known.filter(({isOutgoing}) => isOutgoing).map(({id}) => id),
+		const received = new Set(
+			known.filter(({isOutgoing}) => !isOutgoing).map(({id}) => id),
 		);
 		const threadIds = channel
 			? [channel]
@@ -193,7 +203,7 @@ export class Memory {
 			this.chats.forget(
 				threadId,
 				messageIds,
-				messageIds.filter(id => !own.has(id)),
+				messageIds.filter(id => received.has(id)),
 			);
 			return {threadId, messageIds};
 		});
@@ -201,6 +211,33 @@ export class Memory {
 
 	public getFile(ref: string): FileToGet | undefined {
 		return this.files.get(ref);
+	}
+
+	/** What an answer brings: what is still there, and what no longer is */
+	private takeIn(
+		{messages, ...others}: Answer,
+		askedAt: number,
+	): {here: Message[]; gone: Message[]} {
+		this.people.learn(others, askedAt);
+		const here: Message[] = [];
+		const gone: Message[] = [];
+		// What a reply answers comes before it
+		for (const raw of [...messages].sort((a, b) => a.id - b.id)) {
+			const message = this.parse(raw);
+			if (!message) continue;
+			const key = toKey(toChannel(message.threadId), raw.id);
+			const current = this.journal.replay(key, askedAt, message);
+			const known = this.getKnown(message.id);
+			if (!current) gone.push(message);
+			else if (known && known.askedAt > askedAt) here.push(known.message);
+			else here.push(this.store(current, askedAt));
+		}
+
+		return {here, gone};
+	}
+
+	private getKnown(id: string): Known | undefined {
+		return this.messages.get(toThreadId(id))?.get(id);
 	}
 
 	private parse(raw: tl.TypeMessage): Message | undefined {
@@ -214,13 +251,13 @@ export class Memory {
 	}
 
 	/** What was opened stays so, also if Telegram does not know it yet. */
-	private store(message: Message): Message {
+	private store(message: Message, askedAt: number): Message {
 		const {id, threadId} = message;
-		const known = this.messages.get(threadId) ?? new Map<string, Message>();
+		const known = this.messages.get(threadId) ?? new Map<string, Known>();
 		this.messages.set(threadId, known);
-		const before = known.get(id);
+		const before = known.get(id)?.message;
 		const current = before && wasOpened(before) ? toOpened(message) : message;
-		remember(known, id, current);
+		remember(known, id, {message: current, askedAt});
 		return current;
 	}
 
@@ -231,7 +268,7 @@ export class Memory {
 		until = Infinity,
 	): number {
 		return [...(this.messages.get(threadId)?.values() ?? [])].filter(
-			({id, isOutgoing}) =>
+			({message: {id, isOutgoing}}) =>
 				!isOutgoing && getNumber(id) > after && getNumber(id) <= until,
 		).length;
 	}
