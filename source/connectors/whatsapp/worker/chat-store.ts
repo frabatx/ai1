@@ -14,6 +14,7 @@ import type {
 	RepliedToMessage,
 	Thread,
 } from '../../../chat/types.js';
+import {remember} from '../../../utils/remember.js';
 import {isSafeId, limits, type LiveEvent} from '../protocol.js';
 import {
 	isChatJid,
@@ -117,6 +118,10 @@ export type Chat = {
 	seen?: Pick<StoredMessage, 'id' | 'time' | 'order'>;
 	/** Whether the phone has nothing older */
 	isWhole: boolean;
+	/** Where the phone got to, also with messages that are not shown */
+	reached?: Anchor;
+	/** Goes up each time the user does something there */
+	usedAt: number;
 	/** Whether the phone, just linked, has said how many were to read */
 	isCounted: boolean;
 	/** Only of a group */
@@ -160,6 +165,12 @@ const SEPARATOR = '/';
 /** `setTimeout` cannot wait for longer */
 const MAX_WAIT_MS = 24 * 60 * 60_000;
 const FOREVER = Infinity;
+/** In all the chats together: the older ones come again from the phone */
+const MAX_MESSAGES = 5000;
+/** Not to do it at every message */
+const MESSAGES_LEFT = 4000;
+/** How many are left in a chat, and in the end only what the list shows */
+const LEFT_IN_CHAT = [50, 1];
 const nothingUnread: Unread = {count: 0, after: 0};
 
 const toMs = (seconds: unknown): number =>
@@ -219,6 +230,9 @@ export class ChatStore {
 	/** Goes up for what comes now, and down for what comes from the past */
 	private newest = 0;
 	private oldest = 0;
+	private uses = 0;
+	/** What was opened stays so, also if it comes again from the phone */
+	private readonly opened = new Map<string, true>();
 	private expiry: NodeJS.Timeout | undefined;
 	private isDirty = false;
 
@@ -405,8 +419,14 @@ export class ChatStore {
 			if (chat) changed.add(chat.id);
 		}
 
+		this.letGo(origin);
 		this.planExpiry();
 		return changed;
+	}
+
+	/** The user is looking at this chat, or doing something there. */
+	public noteUse(chat: Chat): void {
+		chat.usedAt = ++this.uses;
 	}
 
 	/**
@@ -724,6 +744,8 @@ export class ChatStore {
 
 		// Each had only a part of what is before
 		chat.isWhole = false;
+		chat.reached = undefined;
+		chat.usedAt = Math.max(chat.usedAt, other.usedAt);
 		chat.pinnedAt = Math.max(chat.pinnedAt, other.pinnedAt);
 		chat.mutedUntil = Math.max(chat.mutedUntil, other.mutedUntil);
 		chat.isArchived &&= other.isArchived;
@@ -782,6 +804,7 @@ export class ChatStore {
 	/** A voice was heard, or view-once media opened: that does not open again. */
 	public setOpened(chat: Chat, stored: StoredMessage): void {
 		stored.isOpened = true;
+		remember(this.opened, this.toShownId(chat, stored.id), true);
 		if (stored.content.itemType !== 'view_once') return;
 		// Not even by mistake: here there is no longer a way to get it
 		const message = emptyViewOnce(unwrap(stored.raw).content);
@@ -791,6 +814,39 @@ export class ChatStore {
 
 	public close(): void {
 		clearTimeout(this.expiry);
+	}
+
+	/** Forgets the oldest messages, first of the chats used the longest ago. */
+	private letGo(origin: Origin): void {
+		const chats = [...this.chats.values()];
+		let count = chats.reduce((sum, {messages}) => sum + messages.length, 0);
+		if (count <= MAX_MESSAGES) return;
+
+		chats.sort(
+			(a, b) =>
+				a.usedAt - b.usedAt || (a.last?.time ?? 0) - (b.last?.time ?? 0),
+		);
+		// Going back in a chat would never end, if what comes went away at once
+		const isGoingBack = origin === 'history' && this.uses > 0;
+		if (isGoingBack) chats.pop();
+		for (const left of LEFT_IN_CHAT) {
+			for (const chat of chats) {
+				if (count <= MESSAGES_LEFT) return;
+				count -= this.shorten(chat, left);
+			}
+		}
+	}
+
+	/** @returns how many messages are no longer in memory */
+	private shorten(chat: Chat, left: number): number {
+		const dropped = chat.messages.slice(0, -left);
+		if (dropped.length === 0) return 0;
+		chat.messages = chat.messages.slice(-left);
+		chat.unread = addUnread(chat.unread, toUnread(dropped));
+		// The phone has them, and is asked again
+		chat.isWhole = false;
+		chat.reached = undefined;
+		return dropped.length;
 	}
 
 	private isArchived(chat: Chat): boolean {
@@ -873,6 +929,7 @@ export class ChatStore {
 			pinnedAt: 0,
 			isArchived: false,
 			isWhole: false,
+			usedAt: 0,
 			isCounted: false,
 			isAnnouncement: false,
 			hasLeft: false,
@@ -1051,7 +1108,9 @@ export class ChatStore {
 			readers: new Set(),
 			expiresAt,
 			isEdited: Boolean(raw.message?.editedMessage),
-			isOpened: isPlayed(fromMe, raw.status),
+			isOpened:
+				isPlayed(fromMe, raw.status) ||
+				this.opened.has(this.toShownId(chat, id)),
 		};
 		for (const {text, key: from} of raw.reactions ?? []) {
 			if (text && from) {
@@ -1080,7 +1139,8 @@ export class ChatStore {
 
 	private insert(chat: Chat, stored: StoredMessage): void {
 		const {messages} = chat;
-		let index = messages.length;
+		const isOldest = stored.order < (messages[0]?.order ?? 0);
+		let index = isOldest ? 0 : messages.length;
 		while (index > 0 && messages[index - 1]!.order > stored.order) index--;
 		messages.splice(index, 0, stored);
 	}

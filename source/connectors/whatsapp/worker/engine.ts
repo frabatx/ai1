@@ -283,6 +283,8 @@ export class Engine implements WorkerMethods {
 		threadId: string,
 		options: {limit: number; cursor?: string},
 	): Promise<MessagePage> {
+		// From now on it is the one in use, and keeps what comes
+		this.getChat(threadId);
 		const {messages, cursor} = await this.history.getPage(threadId, options);
 		const chat = this.getChat(threadId);
 		return {
@@ -433,13 +435,16 @@ export class Engine implements WorkerMethods {
 		await Promise.race([this.socket.destroy(), wait(CLOSE_TIMEOUT_MS)]);
 	}
 
+	/** The chat where the user is doing something. */
 	private getChat(threadId: string): Chat {
-		const chat = this.store.lookUp(threadId);
-		if (chat) return chat;
 		const isPerson = isPhoneJid(threadId) || isHiddenJid(threadId);
-		if (!isPerson) throw new Problem('gone');
-		// Someone nobody has written to yet
-		return this.store.openPerson(threadId);
+		const chat =
+			this.store.lookUp(threadId) ??
+			// Someone nobody has written to yet
+			(isPerson ? this.store.openPerson(threadId) : undefined);
+		if (!chat) throw new Problem('gone');
+		this.store.noteUse(chat);
+		return chat;
 	}
 
 	private getStored(chat: Chat, messageId: string): StoredMessage {

@@ -1,8 +1,9 @@
+/* eslint-disable @typescript-eslint/no-unsafe-argument */
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 
 import test from 'ava';
-import {proto, type WAMessage} from 'baileys';
+import {proto, WAMessageStubType, type WAMessage} from 'baileys';
 import {
 	anna,
 	bruno,
@@ -80,6 +81,36 @@ test.serial('the list asks once for the last message of each chat', async t => {
 	// It is not news: it was there before
 	t.is(getLive('message').length, 0);
 	t.is(socket.olderAsked.length, 0);
+});
+
+test.serial('no message is skipped going back, whatever its id is', async t => {
+	const {engine, socket, receive} = await openWithPhone(1, -100);
+	socket.onOlderAsked = undefined;
+	// The phone of who writes chooses the id, and all in the same second
+	const ids = ['A/1', 'A/2', 'A/3', 'A/4'];
+	receive(...ids.map(id => makeMessage({id}, id)));
+	const first = await engine.getMessages(anna, {limit: 2});
+	const getShown = (messages: ReadonlyArray<{id: string}>) =>
+		messages.map(({id}) => id.slice(anna.length + 1));
+	t.deepEqual(getShown(first.messages), ['A/3', 'A/4']);
+	const second = await engine.getMessages(anna, {
+		limit: 2,
+		cursor: first.cursor,
+	});
+	t.deepEqual(getShown(second.messages), ['A/1', 'A/2']);
+
+	// The first of a page is taken back before the next one is asked
+	socket.emit('messages.update', [
+		{
+			key: {id: 'A/3', remoteJid: anna, fromMe: false},
+			update: {message: null, messageStubType: WAMessageStubType.REVOKE},
+		},
+	]);
+	const again = await engine.getMessages(anna, {
+		limit: 3,
+		cursor: first.cursor,
+	});
+	t.true(['A/1', 'A/2'].every(id => getShown(again.messages).includes(id)));
 });
 
 test.serial('a chat asks the phone only for what is missing', async t => {
