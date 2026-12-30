@@ -10,6 +10,8 @@ const problemTexts: Readonly<Record<ProblemCode, string>> = {
 	refused: 'WhatsApp refused it',
 	restricted:
 		'WhatsApp does not let this number write to new people for now: the phone says until when',
+	unclear:
+		'Not sent: this number may be of someone else now, and it is not clear who would get it. Write to them from your phone',
 	'phone-silent':
 		'These messages are only on your phone, and it did not answer: check that it is on and connected, then open the chat again',
 	gone: 'This message is no longer here: open the chat again',

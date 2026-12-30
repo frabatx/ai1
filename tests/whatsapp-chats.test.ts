@@ -398,7 +398,7 @@ test('on the disk: which chats and until when, never names or texts', async t =>
 	>;
 	t.deepEqual(
 		Object.keys(chats[0]!).sort(),
-		['address', 'id', 'last', 'lastIncoming', 'readUntil'].sort(),
+		['address', 'id', 'jids', 'last', 'lastIncoming', 'readUntil'].sort(),
 	);
 });
 
@@ -430,7 +430,7 @@ test('a chat found again has the same things to read', async t => {
 
 test('someone called in two ways is still one after the app is closed', async t => {
 	const {engine, receive} = await openEngine({
-		chats: [makeSavedChat(anna, 'OLD', 0, {address: annaHidden})],
+		chats: [makeSavedChat(anna, 'OLD', 0, {jids: [anna, annaHidden]})],
 	});
 	receive(makeMessage({id: 'B', remoteJid: annaHidden}, 'Again', 2));
 	const {threads} = await engine.getThreads('chats', page);

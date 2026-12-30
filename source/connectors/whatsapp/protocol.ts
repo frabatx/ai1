@@ -23,6 +23,7 @@ const problemCodes = [
 	'uncertain',
 	'refused',
 	'restricted',
+	'unclear',
 	'phone-silent',
 	'gone',
 	'media-gone',

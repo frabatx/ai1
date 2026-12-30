@@ -15,7 +15,13 @@ import type {
 	Thread,
 } from '../../../chat/types.js';
 import {isSafeId, limits, type LiveEvent} from '../protocol.js';
-import {isChatJid, isGroupJid, normalizeJid} from './jid.js';
+import {
+	isChatJid,
+	isGroupJid,
+	isHiddenJid,
+	isPhoneJid,
+	normalizeJid,
+} from './jid.js';
 import {
 	getContextInfo,
 	getDownloadable,
@@ -43,6 +49,8 @@ export type Anchor = zod.infer<typeof anchor>;
 const savedChats = zod.array(
 	zod.object({
 		id: zod.string(),
+		/** How to reach who it is with, or none if nobody knows it anymore */
+		jids: zod.array(zod.string()),
 		address: zod.string(),
 		last: anchor,
 		lastIncoming: zod.number(),
@@ -75,7 +83,7 @@ export type StoredMessage = {
 export type Chat = {
 	readonly id: string;
 	readonly isGroup: boolean;
-	/** Where to write: as it was in the last message that came */
+	/** How the last message that came called it */
 	address: string;
 	messages: StoredMessage[];
 	last?: Anchor;
@@ -174,11 +182,8 @@ export class ChatStore {
 
 	public restore(text: string): void {
 		for (const saved of savedChats.parse(JSON.parse(text || '[]'))) {
-			const {id, isMarkedUnread = false, ...rest} = saved;
-			// Who it is with can be called in both ways
-			this.people.getId(id);
-			this.people.link(id, rest.address);
-			this.people.link(rest.address, id);
+			const {id, jids, isMarkedUnread = false, ...rest} = saved;
+			if (!isGroupJid(id)) this.people.restore(id, jids);
 			this.chats.set(id, {...this.makeChat(id), ...rest, isMarkedUnread});
 		}
 	}
@@ -193,6 +198,7 @@ export class ChatStore {
 			if (!last) continue;
 			saved.push({
 				id,
+				jids: chat.isGroup ? [] : this.people.getJids(id),
 				address,
 				last,
 				lastIncoming,
@@ -223,22 +229,45 @@ export class ChatStore {
 			.sort((a, b) => b.pinnedAt - a.pinnedAt || b.last!.time - a.last!.time);
 	}
 
+	/** @param chatId - any that was given to the screen */
 	public lookUp(chatId: string): Chat | undefined {
-		return this.chats.get(chatId) ?? this.chats.get(this.people.getId(chatId));
+		return this.chats.get(chatId) ?? this.chats.get(this.toPersonId(chatId));
+	}
+
+	/** The chat that WhatsApp calls this way now: it can be of someone else. */
+	public findByJid(jid: Maybe<string>): Chat | undefined {
+		return this.chats.get(this.people.getId(jid));
 	}
 
 	/** The chat with someone, also if nothing was ever written there. */
 	public openPerson(personId: string): Chat {
-		const id = this.people.getId(personId);
+		const id = this.toPersonId(personId);
 		if (!isChatJid(id)) throw new Error('This is not a person');
-		return this.getChat(id);
+		return this.getChatOf(id);
 	}
 
-	/** Where to write in a chat: never to who took over an old number. */
+	/**
+	 * Who to write to: the person, and not who took over their number.
+	 *
+	 * @returns nothing when it is not clear who that is
+	 */
+	public getRecipient(chat: Chat): string | undefined {
+		return chat.isGroup ? chat.id : this.people.getJids(chat.id)[0];
+	}
+
+	/** How the phone calls a chat, as far as it is known. */
 	public getAddress(chat: Chat): string {
 		if (chat.isGroup) return chat.id;
 		const jids = this.people.getJids(chat.id);
-		return jids.includes(chat.address) ? chat.address : jids.at(-1)!;
+		const isKnown = jids.length === 0 || jids.includes(chat.address);
+		return isKnown ? chat.address : jids[0]!;
+	}
+
+	/** Whether a message that came from there can be answered there. */
+	public isStillOf(chat: Chat, jid: Maybe<string>): boolean {
+		const known = normalizeJid(jid);
+		const isPerson = isPhoneJid(known) || isHiddenJid(known);
+		return !isPerson || this.people.getJids(chat.id).includes(known);
 	}
 
 	/** @param id - as WhatsApp calls it */
@@ -256,13 +285,10 @@ export class ChatStore {
 
 	/** @param shownId - as the screen calls it: of another chat it finds nothing */
 	public findShown(chat: Chat, shownId: string): StoredMessage | undefined {
+		const end = shownId.indexOf(SEPARATOR);
 		// It can have been given before it was known who the chat is with
-		const prefix = [chat.id, ...this.people.getJids(chat.id)]
-			.map(jid => `${jid}${SEPARATOR}`)
-			.find(start => shownId.startsWith(start));
-		return prefix === undefined
-			? undefined
-			: this.findMessage(chat, shownId.slice(prefix.length));
+		const isHere = end > 0 && this.lookUp(shownId.slice(0, end)) === chat;
+		return isHere ? this.findMessage(chat, shownId.slice(end + 1)) : undefined;
 	}
 
 	public search(query: string): Chat[] {
@@ -457,8 +483,8 @@ export class ChatStore {
 	}
 
 	/** The user emptied a chat on the phone. */
-	public empty(chatId: string): void {
-		const chat = this.lookUp(normalizeJid(chatId));
+	public empty(jid: string): void {
+		const chat = this.findByJid(jid);
 		if (chat) this.remove(chat, chat.messages);
 	}
 
@@ -501,8 +527,8 @@ export class ChatStore {
 	}
 
 	/** The phone says that a chat was read until now. */
-	public readAll(chatId: string): void {
-		const chat = this.lookUp(normalizeJid(chatId));
+	public readAll(jid: string): void {
+		const chat = this.findByJid(jid);
 		if (chat) this.setRead(chat, chat.lastIncoming);
 	}
 
@@ -510,9 +536,7 @@ export class ChatStore {
 		this.unarchives = value;
 	}
 
-	public removeChat(chatId: string): void {
-		const chat = this.lookUp(normalizeJid(chatId));
-		if (!chat) return;
+	public removeChat(chat: Chat): void {
 		this.chats.delete(chat.id);
 		this.isDirty = true;
 		if (this.told.delete(chat.id)) {
@@ -590,6 +614,11 @@ export class ChatStore {
 			const chat = this.chats.get(id);
 			if (chat) this.change(chat, false);
 		}
+	}
+
+	/** How to reach someone changed: it is kept with their chat. */
+	public noteReach(personId: string): void {
+		if (this.chats.has(personId)) this.isDirty = true;
 	}
 
 	/** Two chats turned out to be with the same person. */
@@ -694,7 +723,10 @@ export class ChatStore {
 	}
 
 	private getChat(jid: string): Chat {
-		const id = isGroupJid(jid) ? jid : this.people.getId(jid);
+		return this.getChatOf(this.people.getId(jid));
+	}
+
+	private getChatOf(id: string): Chat {
 		const known = this.chats.get(id);
 		if (known) return known;
 		const chat = this.makeChat(id);
@@ -702,8 +734,12 @@ export class ChatStore {
 		return chat;
 	}
 
-	private getName(jid: string): string {
-		return this.people.getName(jid).slice(0, limits.name);
+	private toPersonId(id: string): string {
+		return this.people.findId(id) ?? this.people.getId(id);
+	}
+
+	private getName(personId: string): string {
+		return this.people.getName(personId).slice(0, limits.name);
 	}
 
 	private getTitle(chat: Chat): string {
@@ -760,7 +796,7 @@ export class ChatStore {
 	}
 
 	private findChatOf(key: WAMessageKey): Chat | undefined {
-		return this.lookUp(this.getChatJid(key));
+		return this.findByJid(this.getChatJid(key));
 	}
 
 	/** What is written to a list of people is in the chat of who wrote it. */
@@ -811,7 +847,7 @@ export class ChatStore {
 		const fromMe = key.fromMe === true;
 		const senderId = this.getSender({...key, remoteJid: jid});
 		if (raw.pushName && !fromMe) {
-			this.people.learn({id: senderId, notify: raw.pushName});
+			this.people.setOwnName(senderId, raw.pushName);
 		}
 
 		const chat = this.getChat(jid);
@@ -923,7 +959,7 @@ export class ChatStore {
 		// Again each time: the names in it can have changed
 		return (
 			parseContent(raw, {
-				getName: jid => this.people.getName(jid),
+				getName: jid => this.people.getNameOf(jid),
 				makeRef: part => makeRef(chat.id, raw.key.id ?? '', part),
 			}) ?? known
 		);

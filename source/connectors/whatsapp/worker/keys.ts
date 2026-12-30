@@ -12,6 +12,7 @@ import {remember} from '../../../utils/remember.js';
 import type {AccountChange, SavedAccount} from '../protocol.js';
 
 type KeyType = keyof SignalDataTypeMap;
+type Link = (hidden: string, phone: string) => void;
 
 /**
  * Never on the disk: the first ones say who wrote each message, and starting
@@ -37,12 +38,16 @@ export class Keys {
 	private readonly kept = new Map<string, string>();
 	private readonly temporary = new Map<string, string>();
 	private readonly save: (change: AccountChange) => Promise<void>;
+	private readonly onLink: Link;
 
+	/** @param onLink - told as soon as the library finds out who has a number */
 	constructor(
 		account: SavedAccount | undefined,
 		save: (change: AccountChange) => Promise<void>,
+		onLink: Link = () => {},
 	) {
 		this.save = save;
+		this.onLink = onLink;
 		for (const [name, value] of account?.keys ?? []) this.kept.set(name, value);
 		this.state = {
 			creds: account
@@ -55,6 +60,20 @@ export class Keys {
 	/** @returns once they are on the disk */
 	public async saveCredentials(): Promise<void> {
 		await this.save({credentials: write(this.state.creds)});
+	}
+
+	/** Tells who had each number when the app was closed. */
+	public tellLinks(): void {
+		for (const [name, text] of this.kept) this.tellLink(name, text);
+	}
+
+	private tellLink(name: string, text: string): void {
+		const [type, user = ''] = name.split('/');
+		// Each is there twice, once the other way round
+		if (type !== 'lid-mapping' || !/^\d+$/.test(user)) return;
+		const hidden = read(text);
+		if (typeof hidden !== 'string') return;
+		this.onLink(`${hidden}@lid`, `${user}@s.whatsapp.net`);
 	}
 
 	private makeStore(): SignalKeyStore {
@@ -101,6 +120,7 @@ export class Keys {
 		for (const [name, text] of changes) {
 			if (text === null) this.kept.delete(name);
 			else this.kept.set(name, text);
+			if (text !== null) this.tellLink(name, text);
 		}
 	}
 }
