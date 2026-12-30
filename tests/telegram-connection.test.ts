@@ -5,11 +5,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import test from 'ava';
+import type {tl} from '@mtcute/core';
 import {isConnectionProblem, isOffline} from '../source/utils/error-text.js';
 import {
 	aMoment,
 	alice,
 	ALICE,
+	bigGroup,
+	BIG_GROUP,
+	channel,
+	CHANNEL,
 	chats,
 	FakeServer,
 	makeDialog,
@@ -74,6 +79,78 @@ test('after an interruption what was missed comes, once', async t => {
 		name === 'status' ? value : name,
 	);
 	t.true(names.indexOf('message') < names.indexOf('connected'));
+});
+
+test('of many channels only what is opened is asked for again', async t => {
+	const {client, server, getEvents} = await openAlice(t);
+	const makeDifference = (
+		otherUpdates: tl.TypeUpdate[],
+	): tl.updates.RawDifference => ({
+		_: 'updates.difference',
+		newMessages: [],
+		newEncryptedMessages: [],
+		otherUpdates,
+		users: [],
+		chats,
+		state: {
+			_: 'updates.state',
+			pts: 100,
+			qts: 0,
+			date: 1,
+			seq: 0,
+			unreadCount: 0,
+		},
+	});
+	// Something of this one had already come: it can go on from there
+	server.push({
+		_: 'updateNewChannelMessage',
+		message: makeMessage(5, CHANNEL, {fromId: undefined}),
+		pts: 50,
+		ptsCount: 1,
+	});
+	await until(() => getEvents('message').length === 1);
+	server.answer('updates.getDifference', () =>
+		makeDifference(
+			[CHANNEL, BIG_GROUP].map(channelId => ({
+				_: 'updateChannelTooLong',
+				channelId,
+				pts: 60,
+			})),
+		),
+	);
+	server.answer('updates.getChannelDifference', () => ({
+		_: 'updates.channelDifference',
+		final: true,
+		pts: 60,
+		newMessages: [makeMessage(6, CHANNEL, {fromId: undefined})],
+		otherUpdates: [],
+		users: [],
+		chats,
+	}));
+	server.goDown();
+	server.goUp();
+	await until(() => getEvents('message').length === 2);
+	await until(() => client.getStatus() === 'connected');
+	t.is(getEvents('message')[1]?.id, `${channel}/6`);
+	t.deepEqual(getEvents('incomplete'), [bigGroup]);
+	t.deepEqual(
+		server
+			.getAsked('updates.getChannelDifference')
+			.map(one => [one['channel'].channelId, one['pts']]),
+		[[CHANNEL, 50]],
+	);
+});
+
+test('when too much was missed every chat may be old', async t => {
+	const {client, server, getEvents} = await openAlice(t);
+	server.answer('updates.getDifference', () => ({
+		_: 'updates.differenceTooLong',
+		pts: 9000,
+	}));
+	server.goDown();
+	server.goUp();
+	await until(() => client.getStatus() === 'connected');
+	t.deepEqual(getEvents('incomplete'), [alice]);
 });
 
 test('a key that Telegram no longer knows stops everything', async t => {

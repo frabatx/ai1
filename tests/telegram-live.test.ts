@@ -320,7 +320,8 @@ test('a channel with too much to tell loads again', async t => {
 		chats,
 	}));
 	server.push({_: 'updateChannelTooLong', channelId: CHANNEL, pts: 5000});
-	await until(() => getEvents('incomplete').includes(channel));
+	await until(() => getEvents('thread').length > 0);
+	t.true(getEvents('incomplete').includes(channel));
 	const thread = getEvents('thread').at(-1);
 	t.is(thread?.id, channel);
 	t.is(thread?.lastMessage?.id, `${channel}/900`);

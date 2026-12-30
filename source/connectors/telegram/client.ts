@@ -31,7 +31,7 @@ import {makeLibrary} from './library.js';
 import {LiveUpdates} from './live-updates.js';
 import {Memory} from './memory.js';
 import {getNumber} from './message-parser.js';
-import {isChannelId} from './people.js';
+import {isChannelId, toChannelId} from './people.js';
 import {RequestGuard, RequestLimitError} from './request-guard.js';
 import {
 	askMessages,
@@ -103,6 +103,16 @@ export class TelegramClient
 			} satisfies UpdatesManagerParams,
 			onDrop: reason => {
 				this.connection.noteProblem(reason);
+			},
+			missed: {
+				onChannel: channelId => {
+					this.emit('incomplete', toChannelId(channelId));
+				},
+				onEverything: () => {
+					for (const id of this.access.memory.chats.getIds()) {
+						if (!isChannelId(id)) this.emit('incomplete', id);
+					}
+				},
 			},
 		});
 		const memory = new Memory();

@@ -23,6 +23,9 @@ export type Contact = {
 export const toId = (peer: tl.TypePeer | tl.TypeInputPeer): string =>
 	String(getMarkedPeerId(peer));
 
+export const toChannelId = (id: number): string =>
+	String(getMarkedPeerId(id, 'channel'));
+
 /** The opposite of `toId` */
 export function toPeer(id: string): tl.TypePeer {
 	const [kind, number] = parseMarkedPeerId(Number(id));

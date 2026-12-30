@@ -1,12 +1,11 @@
 import type {PeersIndex, tl} from '@mtcute/core';
-import {getMarkedPeerId} from '@mtcute/core/utils.js';
 import type {ConnectorEvents} from '../../chat/connector.js';
 import type {Message, Thread} from '../../chat/types.js';
 import {withOpenCount} from '../../chat/view-once.js';
 import {ARCHIVE, type ChatGroup} from './chats.js';
 import type {Memory} from './memory.js';
 import {parseReactions, toMessageId} from './message-parser.js';
-import {toId} from './people.js';
+import {toChannelId, toId} from './people.js';
 
 type LiveOptions = {
 	readonly memory: Memory;
@@ -19,8 +18,6 @@ type LiveOptions = {
 	/** Which message became what was sent with a number made here */
 	readonly onSent: (randomId: string, number: number) => void;
 };
-
-const toChannelId = (id: number) => String(getMarkedPeerId(id, 'channel'));
 
 /** Tells the screen what happens, once and in order as the library gives it. */
 export class LiveUpdates {

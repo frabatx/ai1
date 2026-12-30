@@ -4,6 +4,11 @@ import {
 	type UpdatesManagerParams,
 } from '@mtcute/core';
 import {BaseTelegramClient} from '@mtcute/core/client.js';
+import {
+	makeMissedMiddleware,
+	watchMissed,
+	type MissedHandlers,
+} from './missed-updates.js';
 import {nodeParts} from './platform.js';
 import type {RequestGuard} from './request-guard.js';
 import type {AppCodes} from './session.js';
@@ -21,6 +26,8 @@ type LibraryOptions = {
 	readonly updates?: UpdatesManagerParams | false;
 	/** Why there is no connection, each time it is lost or does not open */
 	readonly onDrop?: (reason: unknown) => void;
+	/** What happened in the chats and will not be told */
+	readonly missed?: MissedHandlers;
 };
 
 /** Longer and longer, and never giving up */
@@ -33,9 +40,9 @@ export const getReconnectDelay = (failures: number): number =>
  */
 export function makeLibrary(
 	{apiId, apiHash}: AppCodes,
-	{guard, updates, onDrop}: LibraryOptions,
+	{guard, updates, onDrop, missed}: LibraryOptions,
 ): BaseTelegramClient {
-	return new BaseTelegramClient({
+	const library: BaseTelegramClient = new BaseTelegramClient({
 		...nodeParts,
 		apiId,
 		apiHash,
@@ -48,6 +55,7 @@ export function makeLibrary(
 		network: {
 			pingInterval: PING_EVERY_MS,
 			middlewares: [
+				...(missed ? [makeMissedMiddleware(() => library, missed)] : []),
 				guard.middleware,
 				...networkMiddlewares.basic({
 					// Short waits go by in silence
@@ -61,4 +69,6 @@ export function makeLibrary(
 			],
 		},
 	});
+	if (missed) watchMissed(library, missed);
+	return library;
 }
