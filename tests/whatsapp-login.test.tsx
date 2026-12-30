@@ -150,6 +150,55 @@ serial('a computer already linked does not link again', async t => {
 	t.true(await hasSavedAccount());
 });
 
+serial(
+	'an account linked by another window while this one asked is left there',
+	async t => {
+		const {answer, getFrame, processes} = open(t);
+		await until(() => getFrame().includes('Go on:'));
+		// The other one got there first, and it is over
+		await new AccountStore().save({credentials: 'of the other'});
+		await answer('yes');
+		await until(() => getFrame().includes('Not logged in'));
+		t.regex(getFrame(), /already linked/);
+		t.is(processes.length, 0);
+		const saved = await new AccountStore().load();
+		t.is(saved?.credentials, 'of the other');
+	},
+);
+
+serial('nor is one that another window is using now', async t => {
+	const {answer, getFrame, processes} = open(t);
+	await until(() => getFrame().includes('Go on:'));
+	const other = new WindowLock(windowFile);
+	await other.take();
+	await new AccountStore().save({credentials: 'of the other'});
+	await answer('yes');
+	await until(() => getFrame().includes('Not logged in'));
+	t.regex(getFrame(), /open in another window/);
+	t.is(processes.length, 0);
+	t.true(await hasSavedAccount());
+	await other.leave();
+});
+
+for (const reason of ['outdated', 'logged-out']) {
+	serial(
+		`a login that fails deletes only what it has written: ${reason}`,
+		async t => {
+			const {answer, getFrame, processes, getLast} = open(t);
+			await answer('yes');
+			await until(() => processes.length === 1);
+			getLast().say({type: 'code', text: 'https://wa.me/first'});
+			await until(() => getFrame().includes('█'));
+			// Written by something that does not look at the windows
+			await new AccountStore().save({credentials: 'of the other'});
+			getLast().say({type: 'over', reason});
+			await until(() => getFrame().includes('Not logged in'));
+			const saved = await new AccountStore().load();
+			t.is(saved?.credentials, 'of the other');
+		},
+	);
+}
+
 serial('leaving tells the phone, and forgets the keys', async t => {
 	await t.throwsAsync(logOut(), {message: 'Nobody is logged in to WhatsApp'});
 

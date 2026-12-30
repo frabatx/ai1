@@ -2,6 +2,7 @@ import type {LoginScreen} from '../../ui/components/qr-login.js';
 import {createContextualLogger} from '../../utils/logger.js';
 import {hasSavedAccount} from './account-store.js';
 import {
+	AlreadyLinkedError,
 	WhatsAppAccount,
 	type AccountNews,
 	type AccountOptions,
@@ -63,11 +64,7 @@ export async function logIn(
 	screen: LoginScreen,
 	options?: AccountOptions,
 ): Promise<string> {
-	if (await hasSavedAccount()) {
-		throw new Error(
-			'WhatsApp is already linked to this computer. To change number: ai1 logout whatsapp, then log in again',
-		);
-	}
+	if (await hasSavedAccount()) throw new AlreadyLinkedError();
 
 	const answer = await screen.ask({label: 'Go on', help: risk});
 	if (answer.trim().toLowerCase() !== 'yes') {
@@ -148,7 +145,7 @@ export async function logIn(
 	} catch (error) {
 		// Without the yes of the phone, or half way, the keys are of no use
 		if (keeping) await tellPhone(account);
-		await account.remove();
+		await account.discard();
 		throw error;
 	} finally {
 		clearTimeout(timer);
