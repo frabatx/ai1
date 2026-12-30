@@ -54,19 +54,59 @@ async function runApart(name: string, code: string): Promise<unknown> {
 	return answer;
 }
 
-test('the real process starts with only its own code to read', async t => {
-	// It connects only when it is told to start: here it never is
-	const child = startProcess({
-		entry: path.join(folder, WORKER, 'main.js'),
-		folders: [folder],
-	});
-	const [answer] = (await once(child, 'message')) as [unknown];
-	t.deepEqual(answer, {type: 'ready'});
-	// Without the app it ends too
-	const ended = once(child, 'exit');
-	child.disconnect();
-	t.deepEqual(await ended, [0, null]);
-});
+test.serial(
+	'the real process starts with only its own code to read',
+	async t => {
+		// It connects only when it is told to start: here it never is
+		const child = startProcess({
+			entry: path.join(folder, WORKER, 'main.js'),
+			folders: [folder],
+		});
+		const [answer] = (await once(child, 'message')) as [unknown];
+		t.deepEqual(answer, {type: 'ready'});
+		// Without the app it ends too
+		const ended = once(child, 'exit');
+		child.disconnect();
+		t.deepEqual(await ended, [0, null]);
+	},
+);
+
+test.serial(
+	'the library is there only once the network is guarded',
+	async t => {
+		// Wherever the pieces of the process are, this one is found first
+		const place = path.join(folder, 'node_modules/baileys');
+		await fs.mkdir(place, {recursive: true});
+		const real = import.meta.resolve('baileys');
+		await fs.writeFile(
+			path.join(place, 'package.json'),
+			JSON.stringify({type: 'module', exports: './index.js'}),
+		);
+		// As soon as it is loaded it tries to go somewhere else
+		await fs.writeFile(
+			path.join(place, 'index.js'),
+			`
+import net from 'node:net';
+export * from ${JSON.stringify(real)};
+const socket = net.connect(9, '127.0.0.1');
+socket.once('error', error => process.send({type: 'tried', code: error.code}));
+`,
+		);
+		t.teardown(async () => fs.rm(place, {recursive: true}));
+		const child = startProcess({
+			entry: path.join(folder, WORKER, 'main.js'),
+			folders: [folder],
+		});
+		const code = await new Promise(resolve => {
+			child.on('message', (message: {type: string; code?: string}) => {
+				if (message.type !== 'ready') resolve(message.code);
+			});
+			child.once('exit', resolve);
+		});
+		child.kill('SIGKILL');
+		t.is(code, 'ERR_UNKNOWN_SERVER');
+	},
+);
 
 test('it cannot read files, write, or start anything', async t => {
 	await fs.mkdir(dataDir, {recursive: true});
