@@ -4,6 +4,8 @@ import type {Maybe} from './maybe.js';
 type Person = {
 	/** The first way they were called here: it stays the same */
 	readonly id: string;
+	/** The ids of when it was not known yet that they were the same person */
+	readonly formerIds: string[];
 	/** Their number, for as long as nobody else has it */
 	phone?: string;
 	/** What WhatsApp calls them without the number: it never passes to others */
@@ -27,6 +29,15 @@ export type ContactInfo = {
 	readonly verifiedName?: Maybe<string>;
 };
 
+/** What to keep of someone, to know them again when the app opens */
+export type Known = {
+	readonly id: string;
+	readonly formerIds?: readonly string[];
+	/** How to reach them, or none if nobody knows it anymore */
+	readonly jids: readonly string[];
+	readonly formerPhone?: string;
+};
+
 /** Two ways of calling someone turned out to be the same person */
 export type Merge = {readonly kept: string; readonly dropped: string};
 
@@ -36,19 +47,26 @@ type PeopleEvents = {
 	readonly onChange?: (id: string) => void;
 };
 
+/** An id that looks like a number, but is not the one of who has it now */
+const makeOtherId = (jid: string, mark: number | string): string =>
+	jid.replace('@', `_${mark}@`);
+
 /**
  * Who is who: WhatsApp calls the same person by the phone number in some places
  * and by a number of its own in others, and each has a part of what is known.
  *
- * A phone number can pass to someone else, so what WhatsApp calls someone
- * (`jid`) is not enough to say who they are: that is their `id`, which is only of
- * this app. It looks the same, but is of one person forever.
+ * A phone number can pass to someone else, so there are two questions, and two
+ * places with the answer. Who has a number today (`byJid`) is only to find whose
+ * chat something new goes in. Who someone is (`byId`) is decided once: the `id`
+ * is only of this app, it looks like a number, but is of one person forever.
  */
 export class People {
-	/** Who is called in each way now */
+	/** Who is called in each way today */
 	private readonly byJid = new Map<string, Person>();
 	/** Who has each id that was given, also before two became one */
 	private readonly byId = new Map<string, Person>();
+	/** The numbers that were of more than one: only who writes says whose it is */
+	private readonly passed = new Set<string>();
 	private readonly own = new Set<string>();
 	private readonly events: PeopleEvents;
 
@@ -57,16 +75,28 @@ export class People {
 	}
 
 	/** Someone known since before the app was opened. */
-	public restore(id: string, jids: readonly string[]): void {
+	public restore({id, formerIds = [], jids, formerPhone}: Known): void {
 		const person: Person = {
 			id,
+			formerIds: [...formerIds],
 			phone: jids.find(jid => isPhoneJid(jid)),
 			hidden: jids.find(jid => isHiddenJid(jid)),
+			formerPhone,
 		};
-		this.byId.set(id, person);
-		// Also if it is not theirs anymore, until it is known who has it
-		if (!this.byJid.has(id)) this.byJid.set(id, person);
+		for (const known of [id, ...formerIds]) this.byId.set(known, person);
 		for (const jid of jids) this.byJid.set(jid, person);
+		if (formerPhone) this.passed.add(formerPhone);
+	}
+
+	/** What to keep of someone. */
+	public getKnown(id: string): Known {
+		const {formerIds = [], formerPhone} = this.byId.get(id) ?? {};
+		return {
+			id,
+			formerIds: formerIds.length > 0 ? formerIds : undefined,
+			jids: this.getJids(id),
+			formerPhone,
+		};
 	}
 
 	public setOwn(...jids: ReadonlyArray<Maybe<string>>): void {
@@ -75,6 +105,7 @@ export class People {
 		this.link(
 			own.find(jid => isHiddenJid(jid)),
 			own.find(jid => isPhoneJid(jid)),
+			true,
 		);
 	}
 
@@ -86,7 +117,7 @@ export class People {
 		return this.getId([...this.own][0]);
 	}
 
-	/** The id of who WhatsApp calls this way now. */
+	/** The id of who WhatsApp calls this way today. */
 	public getId(jid: Maybe<string>): string {
 		const known = normalizeJid(jid);
 		const isPerson = isPhoneJid(known) || isHiddenJid(known);
@@ -94,9 +125,53 @@ export class People {
 		return isPerson ? (this.byJid.get(known) ?? this.add(known)).id : known;
 	}
 
+	/** The id of who was called this way at some point, as far as it is clear. */
+	public getPastId(jid: Maybe<string>): string {
+		const phone = normalizeJid(jid);
+		if (!this.passed.has(phone)) return this.getId(phone);
+		// It can be of any of them: there is no way to write to who that was
+		const id = makeOtherId(phone, 'old');
+		const known = this.byId.get(id);
+		if (!known) this.byId.set(id, {id, formerIds: [], formerPhone: phone});
+		return id;
+	}
+
 	/** The id they have now, from any that was given for them. */
 	public findId(id: string): string | undefined {
-		return this.byId.get(id)?.id;
+		// What hides the number never passes to others
+		const other = isHiddenJid(id) ? this.byJid.get(id) : undefined;
+		return (this.byId.get(id) ?? other)?.id;
+	}
+
+	/** Whether two ids that were given are of the same person. */
+	public isSame(firstId: string, secondId: string): boolean {
+		return (
+			(this.findId(firstId) ?? firstId) === (this.findId(secondId) ?? secondId)
+		);
+	}
+
+	/**
+	 * As `findId`, also for an id given before the app was opened, of someone who
+	 * is not known anymore.
+	 *
+	 * @returns nothing if it could be of someone else than who has the number
+	 */
+	public recognize(id: string): string | undefined {
+		const known = this.findId(id);
+		if (known !== undefined || normalizeJid(id) !== id) return known;
+		const isTaken = this.byJid.has(id) || this.passed.has(id);
+		return isPhoneJid(id) && isTaken ? undefined : this.getId(id);
+	}
+
+	/** Whether someone is, or was, called this way. */
+	public wasCalled(id: string, jid: Maybe<string>): boolean {
+		const known = normalizeJid(jid);
+		const person = this.byId.get(id);
+		if (!person || !known) return false;
+		const {hidden, phone, formerPhone, formerIds} = person;
+		return [hidden, phone, formerPhone, person.id, ...formerIds].includes(
+			known,
+		);
 	}
 
 	/**
@@ -108,17 +183,27 @@ export class People {
 		return [hidden, phone].filter(value => value !== undefined);
 	}
 
-	/** Says that two ways of calling someone are the same person. */
-	public link(hiddenJid: Maybe<string>, phoneJid: Maybe<string>): void {
+	/**
+	 * Says that two ways of calling someone are the same person.
+	 *
+	 * @param isWriting - whether they have it now for sure, because they wrote from
+	 * there. The rest can be old: what the phone remembers, a contact, or what the
+	 * library knew. It cannot say who has a number that was of two people.
+	 */
+	public link(
+		hiddenJid: Maybe<string>,
+		phoneJid: Maybe<string>,
+		isWriting = false,
+	): void {
 		const hidden = normalizeJid(hiddenJid);
 		const phone = normalizeJid(phoneJid);
 		if (!isHiddenJid(hidden) || !isPhoneJid(phone)) return;
 
 		const known = this.byJid.get(hidden);
 		if (known?.phone === phone) return;
+		if (!isWriting && this.passed.has(phone)) return;
 
-		const last = this.byJid.get(phone);
-		const holder = last?.phone === phone ? last : undefined;
+		const holder = this.byJid.get(phone);
 		// Nothing says that they are two people
 		if (holder && !holder.hidden && !known?.phone) {
 			if (known) {
@@ -132,14 +217,12 @@ export class People {
 			return;
 		}
 
+		const isContested = holder !== undefined || known?.phone !== undefined;
 		// The number is of someone else now, and the chat is not
-		if (holder) {
-			holder.phone = undefined;
-			holder.formerPhone = phone;
-			this.events.onChange?.(holder.id);
-		}
-
+		if (holder) this.losePhone(holder);
+		if (isContested && !isWriting) return;
 		const person = known ?? this.add(hidden);
+		if (person.phone) this.losePhone(person);
 		person.phone = phone;
 		this.byJid.set(phone, person);
 		this.events.onChange?.(person.id);
@@ -155,11 +238,12 @@ export class People {
 		const jid = normalizeJid(anyJid);
 		if (!isHiddenJid(jid) && !isPhoneJid(jid)) return undefined;
 
-		this.link(
-			isHiddenJid(jid) ? jid : lid,
-			isPhoneJid(jid) ? jid : phoneNumber,
-		);
-		const person = this.byJid.get(jid) ?? this.add(jid);
+		const hidden = isHiddenJid(jid) ? jid : normalizeJid(lid);
+		this.link(hidden, isPhoneJid(jid) ? jid : phoneNumber);
+		const isSure = isHiddenJid(hidden);
+		// A name for a number that was of two people: it can be the one of the other
+		if (!isSure && this.passed.has(jid)) return undefined;
+		const person = this.byId.get(this.getId(isSure ? hidden : jid))!;
 		const before = this.getName(person.id);
 		// A name that was removed comes as nothing
 		if ('name' in names) person.contactName = names.name ?? undefined;
@@ -184,14 +268,15 @@ export class People {
 		if (person?.ownName) return `~${person.ownName}`;
 		if (person?.phone) return toPhoneNumber(person.phone);
 
-		const former = person?.formerPhone ?? (isPhoneJid(id) ? id : undefined);
+		const former =
+			person?.formerPhone ?? (isPhoneJid(id) ? normalizeJid(id) : undefined);
 		return former ? `${toPhoneNumber(former)} (old number)` : 'Unknown number';
 	}
 
-	/** The name of who WhatsApp calls this way now. */
+	/** The name of who WhatsApp calls this way: in a text, which can be old. */
 	public getNameOf(jid: Maybe<string>): string {
 		const known = normalizeJid(jid);
-		const person = this.byJid.get(known);
+		const person = this.passed.has(known) ? undefined : this.byJid.get(known);
 		if (person) return this.getName(person.id);
 		return isPhoneJid(known) ? toPhoneNumber(known) : 'Unknown number';
 	}
@@ -217,13 +302,28 @@ export class People {
 	}
 
 	private add(jid: string): Person {
+		let id = jid;
+		// The number was someone else's, who keeps the id
+		for (let count = 2; this.byId.has(id); count++)
+			id = makeOtherId(jid, count);
 		const person: Person = {
-			id: jid,
+			id,
+			formerIds: [],
 			...(isHiddenJid(jid) ? {hidden: jid} : {phone: jid}),
 		};
 		this.byJid.set(jid, person);
-		this.byId.set(jid, person);
+		this.byId.set(id, person);
 		return person;
+	}
+
+	/** Their number is of someone else, who may not be known yet. */
+	private losePhone(person: Person): void {
+		const phone = person.phone!;
+		this.passed.add(phone);
+		this.byJid.delete(phone);
+		person.formerPhone = phone;
+		person.phone = undefined;
+		this.events.onChange?.(person.id);
 	}
 
 	private merge(kept: Person, dropped: Person): void {
@@ -231,12 +331,9 @@ export class People {
 		kept.contactName ??= dropped.contactName;
 		kept.businessName ??= dropped.businessName;
 		kept.ownName ??= dropped.ownName;
-		for (const people of [this.byJid, this.byId]) {
-			for (const [key, person] of people) {
-				if (person === dropped) people.set(key, kept);
-			}
-		}
-
+		kept.formerIds.push(dropped.id, ...dropped.formerIds);
+		if (kept.phone) this.byJid.set(kept.phone, kept);
+		for (const id of kept.formerIds) this.byId.set(id, kept);
 		this.events.onMerge?.({kept: kept.id, dropped: dropped.id});
 		this.events.onChange?.(kept.id);
 	}

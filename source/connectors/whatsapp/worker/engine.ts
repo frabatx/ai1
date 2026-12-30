@@ -174,8 +174,8 @@ export class Engine implements WorkerMethods {
 				this.store.noteReach(id);
 			},
 		});
-		this.store = new ChatStore(this.people, tell, () => {
-			this.planSave();
+		this.store = new ChatStore(this.people, tell, isUrgent => {
+			this.planSave(isUrgent);
 		});
 		this.history = new History(
 			this.store,
@@ -247,11 +247,11 @@ export class Engine implements WorkerMethods {
 		return this.people
 			.search(query)
 			.slice(0, MAX_FOUND)
-			.map(id => this.store.toThread(this.store.openPerson(id)));
+			.map(id => this.store.toThread(this.getPerson(id)));
 	}
 
 	public async openPerson(personId: string): Promise<Thread> {
-		return this.store.toThread(this.store.openPerson(personId));
+		return this.store.toThread(this.getPerson(personId));
 	}
 
 	public async markAsSeen(threadId: string, messageId: string): Promise<void> {
@@ -441,9 +441,16 @@ export class Engine implements WorkerMethods {
 		const chat =
 			this.store.lookUp(threadId) ??
 			// Someone nobody has written to yet
-			(isPerson ? this.store.openPerson(threadId) : undefined);
+			(isPerson ? this.getPerson(threadId) : undefined);
 		if (!chat) throw new Problem('gone');
 		this.store.noteUse(chat);
+		return chat;
+	}
+
+	/** @throws rather than taking someone for who has their number now */
+	private getPerson(personId: string): Chat {
+		const chat = this.store.openPerson(personId);
+		if (!chat) throw new Problem('unclear');
 		return chat;
 	}
 
@@ -567,12 +574,8 @@ export class Engine implements WorkerMethods {
 		}
 
 		this.outbox.delete(sending);
-		this.addOwn(message);
-		return this.store.toShownId(chat, id);
-	}
-
-	private addOwn(message: WAMessage): void {
-		this.store.tell(this.store.addMessages([message], 'own'));
+		this.store.tell(this.store.addMessages([message], 'own', chat));
+		return this.store.toShownId(this.getChat(chat.id), id);
 	}
 
 	/** Over once the servers of WhatsApp have it. */
@@ -821,12 +824,11 @@ export class Engine implements WorkerMethods {
 	}
 
 	private addNew(messages: readonly WAMessage[], isQueue: boolean): void {
+		const origin = isQueue ? 'queue' : 'live';
 		// They were waiting for this computer, and one was deleted before them
-		for (const {key} of messages) {
-			this.deleted.delete(this.people.getId(key.remoteJid));
+		for (const id of this.store.addMessages(messages, origin)) {
+			this.deleted.delete(id);
 		}
-
-		this.store.addMessages(messages, isQueue ? 'queue' : 'live');
 	}
 
 	private addHistory({
@@ -850,9 +852,12 @@ export class Engine implements WorkerMethods {
 	}
 
 	/** Something is there, says who has it: it can be known before the answer. */
-	private confirmSent({id, remoteJid, fromMe}: WAMessageKey): void {
-		const chat = fromMe ? this.store.findByJid(remoteJid) : undefined;
-		const sending = chat && this.outbox.get(chat, id ?? '');
+	private confirmSent(key: WAMessageKey): void {
+		const chat = key.fromMe ? this.store.findByJid(key.remoteJid) : undefined;
+		const sending =
+			// The number it was sent to can have passed to someone else
+			this.outbox.getNamed(key) ??
+			(chat && this.outbox.get(chat, key.id ?? ''));
 		if (sending) this.confirm(sending);
 	}
 
@@ -863,12 +868,20 @@ export class Engine implements WorkerMethods {
 		sending.isUncertain = false;
 		this.outbox.delete(sending);
 		// The screen does not have it: it comes as from the phone
-		this.store.addMessages([sending.message], 'live');
+		this.store.addMessages([sending.message], 'live', sending.chat);
 	}
 
 	// What is kept on the disk
 
-	private planSave(): void {
+	private planSave(isUrgent: boolean): void {
+		if (isUrgent) {
+			// All together, if many are found out at once
+			queueMicrotask(() => {
+				void this.saveChats();
+			});
+			return;
+		}
+
 		this.saveTimer ??= setTimeout(() => {
 			void this.saveChats();
 		}, SAVE_CHATS_AFTER_MS);

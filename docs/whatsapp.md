@@ -48,7 +48,7 @@ Each message changes the keys that open the next ones, so an old copy of them is
 
 WhatsApp doesn't keep them on its servers: they are on the phone. The new ones come here too, while the old ones have to be asked to the phone.
 
-No message is ever on this computer's disk. In the encrypted file, next to the keys, there are only the chats: their ids (which can be phone numbers), the id and time of the last message, how many are to read, and how long messages last. No texts, no names.
+No message is ever on this computer's disk. In the encrypted file, next to the keys, there are only the chats: their ids (which can be phone numbers, also former ones), the id and time of the last message, how many are to read, and how long messages last. No texts, no names. Who a chat is with is saved as soon as it is known; the rest can wait 2 seconds.
 
 So when the app opens:
 
@@ -85,7 +85,10 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 
 ## Things to know
 
-- One person can have two ids: the phone number, and one that hides it (`@lid`). `People` keeps them together, so that there is one chat for each. A number can pass to someone else, the other id can't: the app writes to that one as soon as it is known, and if it isn't clear who has a number now it refuses to send, rather than writing to the wrong person.
+- One person can have two ids: the phone number, and one that hides it (`@lid`). `People` keeps them together, so that there is one chat for each. A number can pass to someone else, the other id can't. So there are two questions, kept apart:
+  - **Who is this chat with?** Decided once, saved at once, never changed. `ChatStore.getRecipient` is the only place that says who to write to: the hidden id if it is known, the number if it is still theirs, or nobody. Then the app refuses to send, rather than writing to the wrong person.
+  - **Who has this number today?** Only to find the chat of a new message. Contacts, history and what the library remembers can be old: they can say who has a number nobody else had, never move it from one person to another. If they disagree, the number is of nobody until someone writes from it.
+  - An old message goes in the chat it was asked for, or in the one of its hidden id. If it has only a number that was of two people, it goes in a chat you can read but not answer in.
 - The id of a message is unique only in its chat, and who writes chooses it. So the screen gets it with that of the chat before (`toShownId`), and in another chat it finds nothing.
 - The other services don't wait for this one: after 8 seconds the app opens anyway, and asks for the chats again once WhatsApp is connected. Every request ends within half a minute, also with the phone off. Only photos and videos can take longer, depending on their size.
 - If the answer to something sent is lost, it may have arrived. A text or a photo tried again has the same id (it comes from `sendingId`), so who already has it doesn't see it twice. Nothing is sent again on its own. If the yes of WhatsApp comes later, for that chat and that message, it appears in the chat; after a day it is no longer waited for.

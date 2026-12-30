@@ -85,6 +85,8 @@ export class FakeSocket {
 	};
 
 	public readonly options: SocketOptions;
+	/** Everything it was asked to send, also what then went wrong */
+	public readonly asked: Array<Sent['options']> = [];
 	public readonly sent: Sent[] = [];
 	/** The name of everything that was asked for, in order */
 	public readonly calls: string[] = [];
@@ -101,6 +103,8 @@ export class FakeSocket {
 		| undefined;
 
 	public onLastAsked: ((keys: WAMessageKey[]) => void) | undefined;
+	/** What happens while a message is leaving */
+	public onSend: (() => void) | undefined;
 
 	constructor(options: SocketOptions) {
 		this.options = options;
@@ -131,6 +135,8 @@ export class FakeSocket {
 		options: Sent['options'],
 	): Promise<string> {
 		this.calls.push('relayMessage');
+		this.asked.push(options);
+		this.onSend?.();
 		if (this.sendError) throw this.sendError;
 		this.sent.push({to, message, options});
 		return options.messageId ?? '';

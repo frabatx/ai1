@@ -1,5 +1,6 @@
-import type {WAMessage} from 'baileys';
+import type {WAMessage, WAMessageKey} from 'baileys';
 import type {Chat} from './chat-store.js';
+import {normalizeJid} from './jid.js';
 
 /** Who receives it can be without a network for a while, but not forever */
 const MAX_AGE_MS = 24 * 60 * 60_000;
@@ -67,6 +68,17 @@ export class Outbox {
 		return [...this.sendings].find(
 			sending =>
 				sending.message.key.id === id && this.isSame(sending.chat, chat),
+		);
+	}
+
+	/** What WhatsApp talks about: it calls the chat as when it was sent there. */
+	public getNamed({id, remoteJid, fromMe}: WAMessageKey): Sending | undefined {
+		if (!fromMe) return undefined;
+		this.forgetOld();
+		const address = normalizeJid(remoteJid);
+		return [...this.sendings].find(
+			({message: {key}}) =>
+				key.id === id && normalizeJid(key.remoteJid) === address,
 		);
 	}
 
