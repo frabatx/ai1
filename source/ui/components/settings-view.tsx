@@ -4,9 +4,11 @@ import {
 	appSettings,
 	changeSetting,
 	getSettingLabel,
+	type AppSetting,
 } from '../../utils/app-settings.js';
 import {getErrorText} from '../../utils/error-text.js';
 import {useHub} from '../context/hub-context.js';
+import FreeSpace from './free-space.js';
 import FullScreen from './full-screen.js';
 
 type SettingsViewProperties = {
@@ -45,6 +47,35 @@ export default function SettingsView({onClose}: SettingsViewProperties) {
 		}
 	});
 
+	/** Those that fit, with the selected one in the middle */
+	const getRange = (rows: number): [start: number, end: number] => {
+		const last = Math.max(0, settings.length - rows);
+		const start = Math.min(
+			last,
+			Math.max(0, selectedIndex - Math.floor(rows / 2)),
+		);
+		return [start, start + rows];
+	};
+
+	const renderSetting = (setting: AppSetting) => {
+		const isSelected = setting === selected;
+		return (
+			<Box key={setting.key} flexShrink={0}>
+				<Box width={labelWidth} flexShrink={0}>
+					<Text bold={isSelected} color={isSelected ? 'cyan' : undefined}>
+						{isSelected ? '❯ ' : '  '}
+						{setting.label}
+					</Text>
+				</Box>
+				<Text dimColor={!isSelected}>
+					{isSelected
+						? `‹ ${getSettingLabel(setting)} ›`
+						: `  ${getSettingLabel(setting)}`}
+				</Text>
+			</Box>
+		);
+	};
+
 	return (
 		<FullScreen>
 			<Box flexDirection="column" paddingX={1} width="100%">
@@ -53,32 +84,19 @@ export default function SettingsView({onClose}: SettingsViewProperties) {
 						Settings
 					</Text>
 				</Box>
-				<Box flexDirection="column" flexShrink={0} marginY={1}>
-					{settings.map((setting, index) => {
-						const isSelected = index === selectedIndex;
-						return (
-							<Box key={setting.key}>
-								<Box width={labelWidth} flexShrink={0}>
-									<Text
-										bold={isSelected}
-										color={isSelected ? 'cyan' : undefined}
-									>
-										{isSelected ? '❯ ' : '  '}
-										{setting.label}
-									</Text>
-								</Box>
-								<Text dimColor={!isSelected}>
-									{isSelected
-										? `‹ ${getSettingLabel(setting)} ›`
-										: `  ${getSettingLabel(setting)}`}
-								</Text>
-							</Box>
-						);
-					})}
+				<Box flexShrink={0} height={1} />
+				<FreeSpace maxRows={settings.length}>
+					{rows =>
+						settings
+							.slice(...getRange(rows))
+							.map(setting => renderSetting(setting))
+					}
+				</FreeSpace>
+				<Box flexDirection="column" flexShrink={0} marginTop={1}>
+					<Text>{selected.help}</Text>
+					{problem && <Text color="red">{problem}</Text>}
 				</Box>
-				<Text>{selected.help}</Text>
-				{problem && <Text color="red">{problem}</Text>}
-				<Box flexDirection="column" marginTop={1}>
+				<Box flexDirection="column" flexShrink={0} marginTop={1}>
 					{hub.getReport().map(({text, isWarning}) => (
 						<Text
 							key={text}
@@ -89,8 +107,11 @@ export default function SettingsView({onClose}: SettingsViewProperties) {
 						</Text>
 					))}
 				</Box>
-				<Box marginTop={1}>
-					<Text dimColor>↑/↓: choose, ←/→: change, Esc: close</Text>
+				<Box flexShrink={0} marginTop={1}>
+					<Text dimColor>
+						↑/↓: choose ({selectedIndex + 1} of {settings.length}), ←/→: change,
+						Esc: close
+					</Text>
 				</Box>
 			</Box>
 		</FullScreen>

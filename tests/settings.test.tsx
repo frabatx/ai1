@@ -87,6 +87,38 @@ test.serial('settings change with the arrows, and at once', async t => {
 	unmount();
 });
 
+test.serial(
+	'settings that do not fit scroll with the selected one',
+	async t => {
+		const connector = Object.assign(new FakeConnector(), {
+			settings: Array.from({length: 30}, (_, index) => ({
+				key: `service.number${index}`,
+				label: `Number ${index}`,
+				help: `About ${index}`,
+				defaultValue: true,
+				options: [{value: true, label: 'on'}],
+			})),
+		});
+		const {lastFrame, stdin, unmount} = render(
+			<HubContext.Provider value={makeHub(connector)}>
+				<SettingsView onClose={() => undefined} />
+			</HubContext.Provider>,
+		);
+		const getFrame = () => String(lastFrame());
+		await delay(100);
+		t.regex(getFrame(), /❯ Thumbnails/);
+		t.regex(getFrame(), /All is well/);
+		t.regex(getFrame(), /Esc: close/);
+		for (let count = 0; count < 60; count++) stdin.write('j');
+		await delay(200);
+		t.regex(getFrame(), /❯ Number 29/);
+		t.regex(getFrame(), /About 29/);
+		t.regex(getFrame(), /Esc: close/);
+		t.false(getFrame().includes('Thumbnails'));
+		unmount();
+	},
+);
+
 test.serial('the config command changes only what it knows', async t => {
 	const run = async (key?: string, value?: string) => {
 		const {lastFrame, unmount} = render(<Config args={[key, value]} />);
