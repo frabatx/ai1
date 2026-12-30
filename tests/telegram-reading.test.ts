@@ -371,6 +371,13 @@ test('what was opened stays so, and is not told again', async t => {
 	answerAgain(server, raw);
 	const again = await client.getMessage(alice, message.id);
 	t.like(again, {itemType: 'view_once', openCount: 1, isOver: true});
+	// Another answer can give the same photo without saying that it disappears
+	answerAgain(server, {...raw, media: photoMedia});
+	t.like(await client.getMessage(alice, message.id), {
+		itemType: 'view_once',
+		isOver: true,
+		media: undefined,
+	});
 	await t.throwsAsync(client.markAsOpened(alice, message.id, false), {
 		message: 'Already opened.',
 	});
