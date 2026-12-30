@@ -321,15 +321,17 @@ test('a process that says something else is stopped at once', async t => {
 	t.is(getGoneCount(), 1);
 });
 
-test('a process that crashes is told once, one that is stopped is not', t => {
+test('a process that crashes is told once, one that is stopped is not', async t => {
 	const crashed = open();
 	crashed.child.emit('error', new Error('Made up'));
 	crashed.child.exit();
 	t.is(crashed.getGoneCount(), 1);
 
 	const stopped = open();
-	stopped.worker.stop();
+	const stopping = stopped.worker.stop();
 	t.true(stopped.child.isKilled);
+	stopped.child.exit();
+	await stopping;
 	t.is(stopped.getGoneCount(), 0);
 });
 
