@@ -52,9 +52,11 @@ With more than one service the first number has the chats of all of them togethe
 
 ### Chats in memory
 
-The messages of the chats opened so far stay in `History`, outside of React, and what comes live goes there too, whichever chat is open. So a chat opened again shows its last messages (`chat.messagesAtOnce`) without asking for them, and the older ones come back while scrolling, first from memory and then from the service.
+The messages of the chats opened so far stay in `History`, outside of React, and what comes live goes there too, whichever chat is open. So a chat opened again shows its last messages (`chat.messagesAtOnce`) without asking for them, and the older ones come back while scrolling, first from memory and then from the service. The 50 chats opened last are kept; one with more than 500 messages starts again from its latest page the next time it is opened.
 
-It is asked for again only when something may be missing: after an interruption, after an event that did not say everything (`expire`), or half an hour after it was loaded, because not everything that changes is told live and the addresses of the photos expire. Meanwhile what is there can be read. If more than a page is missing, the chat starts again from the latest one, so there is never a hole in the middle.
+It is asked for again only when something may be missing: after an interruption, after an event that did not say everything (`incomplete`), when the list tells of something newer that is not here, or half an hour after it was loaded, because not everything that changes is told live and the addresses of the photos expire. Meanwhile what is there can be read. If more than a page is missing, the chat starts again from the latest one, so there is never a hole in the middle. What comes live after an interruption does not count for this (`loose`): it says nothing of what was sent before it.
+
+A page can be on its way while something in it is corrected or taken back. `History.edit` keeps those changes and makes them again on the page when it comes, and `Inbox` does the same for the last message in the list, so a late answer never undoes what the screen already showed.
 
 The first time, the list appears when all its chats are there (`chat.chatsAtOnce`): until then there is only `StartScreen`.
 
@@ -72,7 +74,7 @@ A like leaves the chat to read too, without being a message: `getMessages` and t
 The list, the pages of messages and the live connection tell the same things at different times, and each of them can be late. `Inbox` puts them together outside of React, for all the folders and for the chats found by searching. The screen reads it while drawing, and `showChanges` draws it again after each change. Inside it, `ReadState` knows which chats are to read and because of what:
 
 - every request and every event takes a number from a counter (`now()`), so that an answer never cancels what arrived after it was asked for, nor a newer answer;
-- the list tells only the last thing of a chat, and after an interruption something can be missing before what comes live. In both cases nothing is marked until a page of messages asked for later is on screen;
+- the list tells only the last thing of a chat, and after an interruption, or an `incomplete` event, something can be missing before what comes live. In both cases nothing is marked until a page of messages asked for later is on screen;
 - a message that is no longer in the page a minute later was taken back, and holds the others no more, unless the page is an old one, without what came after it either;
 - for a minute after something was marked or received, an answer that says the opposite is taken as old;
 - a receipt goes out once for each item, even when `u` and the open chat ask for it together, and is tried again if the connection was down. What arrives before it is answered stays to read.
@@ -90,8 +92,8 @@ The list, the pages of messages and the live connection tell the same things at 
 
 ### Texts are not lost
 
-- What is written in a chat stays there as a draft until the app is closed.
-- A message is shown at once as `Sending`. If it can't be sent it goes back to the composer of its own chat, even if another one is open.
+- What is written in a chat stays there as a draft until the app is closed, with the message it answers.
+- A message is shown at once as `Sending`. If it can't be sent it goes back to the composer of its own chat, even if another one is open. Sent again as it is, it keeps its `sendingId`, so a service that can tell takes it only once; changed, or written anew, it is another message.
 - Commands that could not be done also go back to the composer.
 
 ### Without a connection
@@ -104,7 +106,7 @@ When the live connection drops, the connector says why in plain words and the sc
 
 `useAttachments` keeps what waits above the composer, a list for each chat: photos and videos that were pasted, dropped on the terminal or copied in the Finder. `Tab` changes how long the other person can see them, the same for all; `Backspace` on an empty composer takes away the last one, and `Esc` all of them, before it does anything else. `Esc`, or leaving the chat, also stops what is still being prepared. If one of them can't be seen for the time that was chosen, it is not attached.
 
-`Enter` gives everything to `useOutbox`, and the composer is free at once: photos and videos first, then the text, each already in the chat as `Sending`. What is written meanwhile leaves later, in the same order. The outbox makes as many messages as needed, each with at most `maxMediaTogether` of the connector. If something fails, only what did not leave goes back above the composer, before what was added since, and with the shorter of the two times. Trying again sends the same `Photo`, so that the service can tell that it is not another one. Only a clear refusal counts as not sent: after a lost answer the screen says that it may have been sent. If something sent as view once comes back as a normal photo, the app says so. Quitting while something is leaving takes the same key twice.
+`Enter` gives everything to `useOutbox`, and the composer is free at once: photos and videos first, then the text, each already in the chat as `Sending`. What is written meanwhile leaves later, in the same order: the place in the queue is taken when `Enter` is pressed, also by what still has to be prepared, and kept until what was before it is over. The outbox makes as many messages as needed, each with at most `maxMediaTogether` of the connector. If something fails, only what did not leave goes back above the composer, before what was added since, and with the shorter of the two times. If those cannot all be seen for that long, such as a video on Instagram, what comes back waits for the others to leave first. Trying again sends the same `Photo`, so that the service can tell that it is not another one. Only a clear refusal counts as not sent: after a lost answer the screen says that it may have been sent. If something sent as view once comes back as a normal photo, the app says so. Quitting while something is leaving takes the same key twice.
 
 A big photo takes a second or two to prepare, so it is done on a thread of its own (`media/photo-worker.ts`), together with a small copy for the screen.
 
@@ -122,6 +124,7 @@ A big photo takes a second or two to prepare, so it is done on a thread of its o
 
 - Nothing can be sent to who wrote a request until it is accepted with `:accept`. The messages of a chat can tell that it is one (`isRequest` of `MessagePage`) when the list did not.
 - View-once media asks for a confirmation with `o`, so pressing `Enter` twice doesn't open it: the question stays there, with the key to press. The app first downloads all of it in memory and checks that this terminal can show it, asking for the message once more if its address is missing or has expired, and only then tells the sender (`chat/view-once.ts`). If it can't be shown, the screen and the logs say why; if it turns out to be something else, such as a video instead of a photo, it asks again. Leaving meanwhile stops everything, and the sender is not told.
+- Right before telling the sender the message is read again: if it was opened on the phone or taken back meanwhile, nobody is told and nothing is shown. The question goes away on its own for the same reasons.
 - What was opened here stays opened while the app is on, even if the service still gives it as new for a while.
 - When the live connection says too little about something new (`incomplete`), `useIncompleteNews` loads the chat, or the list, again, after what is already loading; if it fails it tries a few more times, waiting longer each time.
 - One sent from here is in the chat at once, and the one of the service takes its place when it comes.
