@@ -1,0 +1,351 @@
+/* eslint-disable @typescript-eslint/no-unsafe-argument */
+/* eslint-disable @typescript-eslint/no-unsafe-call */
+
+import {Buffer} from 'node:buffer';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import test from 'ava';
+import type {AccountChange} from '../source/connectors/whatsapp/protocol.js';
+import {dataDir} from './_temporary-home.js';
+import {makeStarter, until, type FakeProcess} from './_whatsapp-process.js';
+
+const {AccountStore, hasSavedAccount} =
+	await import('../source/connectors/whatsapp/account-store.js');
+const {WhatsAppAccount} =
+	await import('../source/connectors/whatsapp/account.js');
+const {WhatsAppClient} =
+	await import('../source/connectors/whatsapp/client.js');
+const {isUncertain} = await import('../source/chat/send-problem.js');
+const {getLogger} = await import('../source/utils/logger.js');
+
+const accountFile = path.join(dataDir, 'whatsapp/account');
+const windowFile = path.join(dataDir, 'whatsapp/window');
+const {serial} = test;
+
+test.before(async () => {
+	await getLogger().initialize();
+});
+
+test.beforeEach(async () => {
+	await fs.rm(path.join(dataDir, 'whatsapp'), {recursive: true, force: true});
+});
+
+const exists = async (file: string) =>
+	fs.access(file).then(
+		() => true,
+		() => false,
+	);
+
+/** Leaves an account on the disk, as after a login */
+async function save(...keys: Array<[string, string]>): Promise<void> {
+	await new AccountStore().save({credentials: 'made up', chats: '[]', keys});
+}
+
+function openAccount() {
+	const {processes, options, getLast} = makeStarter();
+	const news: Array<{type: string; reason?: string}> = [];
+	let goneCount = 0;
+	const account = new WhatsAppAccount(
+		{
+			onNews(item) {
+				news.push(item);
+			},
+			onGone() {
+				goneCount++;
+			},
+		},
+		options,
+	);
+	return {account, news, processes, getLast, getGoneCount: () => goneCount};
+}
+
+/** Whether the process was told that something is on the disk */
+const getSaved = (child: FakeProcess, id: number) => {
+	const message = child.received.find(
+		item => item.type === 'saved' && item.id === id,
+	);
+	return message?.type === 'saved' ? message.isSaved : undefined;
+};
+
+serial('a key is on the disk, locked, before the process knows it', async t => {
+	await save(['session/old', 'old value']);
+	const {account, getLast} = openAccount();
+	t.true(await account.open());
+	const child = getLast();
+	await until(() => child.received.length > 0);
+	t.like(child.received[0], {
+		type: 'start',
+		account: {credentials: 'made up', keys: [['session/old', 'old value']]},
+	});
+
+	const change: AccountChange = {keys: [['session/new', 'very secret']]};
+	child.say({type: 'save', id: 1, change});
+	t.is(getSaved(child, 1), undefined);
+	// As soon as it is told, another program must find it there
+	await until(() => getSaved(child, 1) !== undefined);
+	t.true(getSaved(child, 1));
+	const found = await new AccountStore().load();
+	t.deepEqual(found!.keys, [
+		['session/old', 'old value'],
+		['session/new', 'very secret'],
+	]);
+
+	const written = await fs.readFile(accountFile, 'utf8');
+	t.false(written.includes('secret'));
+	t.false(written.includes('session'));
+	const {mode} = await fs.stat(accountFile);
+	t.is(mode % 0o1000, 0o600);
+	await account.close();
+	t.false(await exists(windowFile));
+});
+
+serial(
+	'many keys together are few writes, and all of them are there',
+	async t => {
+		await save();
+		const {account, getLast} = openAccount();
+		await account.open();
+		const child = getLast();
+		const count = 200;
+		for (let id = 1; id <= count; id++) {
+			const value = id === 7 ? null : `value ${id}`;
+			child.say({type: 'save', id, change: {keys: [[`key/${id}`, value]]}});
+		}
+
+		child.say({type: 'save', id: 999, change: {keys: [['key/1', null]]}});
+		await until(() => getSaved(child, 999) === true);
+		const found = await new AccountStore().load();
+		t.is(found!.keys.length, count - 2);
+		t.true(
+			Array.from({length: count}, (_, index) => index + 1).every(id =>
+				getSaved(child, id),
+			),
+		);
+		await account.close();
+	},
+);
+
+serial(
+	'a key that cannot be saved is told, and going on stops there',
+	async t => {
+		await save();
+		const {account, news, getLast} = openAccount();
+		await account.open();
+		const child = getLast();
+		const folder = path.dirname(accountFile);
+		await fs.chmod(folder, 0o500);
+		for (let id = 1; id <= 3; id++) {
+			child.say({type: 'save', id, change: {keys: [[`key/${id}`, 'x']]}});
+			// eslint-disable-next-line no-await-in-loop -- one after the other
+			await until(() => getSaved(child, id) !== undefined);
+			t.false(getSaved(child, id));
+		}
+
+		await fs.chmod(folder, 0o700);
+		await until(() => news.length > 0);
+		t.deepEqual(news, [{type: 'over', reason: 'not-saved'}]);
+		t.true(child.isKilled);
+		await account.close();
+	},
+);
+
+serial('keys that someone else has changed are left as they are', async t => {
+	await save();
+	const {account, news, getLast} = openAccount();
+	await account.open();
+	// Another program, that does not look at the windows
+	const other = new AccountStore();
+	await other.load();
+	await other.save({credentials: 'of the other'});
+
+	const child = getLast();
+	child.say({type: 'save', id: 1, change: {credentials: 'of this one'}});
+	await until(() => news.length > 0);
+	t.deepEqual(news, [{type: 'over', reason: 'replaced'}]);
+	t.true(child.isKilled);
+	const found = await new AccountStore().load();
+	t.is(found!.credentials, 'of the other');
+	await account.close();
+});
+
+serial('one window at a time, also after one that crashed', async t => {
+	await save();
+	const first = openAccount();
+	await first.account.open();
+	const second = openAccount();
+	await t.throwsAsync(second.account.open(), {
+		message: /^WhatsApp is already open in another window/,
+	});
+	t.is(second.processes.length, 0);
+	// Nor can it throw away the keys the other is using
+	await t.throwsAsync(second.account.remove(), {name: 'OtherWindowError'});
+	t.true(await hasSavedAccount());
+	await first.account.close();
+	t.true(await second.account.open());
+	await second.account.close();
+
+	// A process that is no longer there
+	await fs.writeFile(windowFile, '999999999 crashed');
+	t.true(await second.account.open());
+	await second.account.close();
+	// One that is there, but has not used it for a long time
+	await fs.writeFile(windowFile, `${process.ppid} stuck`);
+	const before = new Date(Date.now() - 10 * 60_000);
+	await fs.utimes(windowFile, before, before);
+	t.true(await second.account.open());
+	await second.account.close();
+});
+
+serial('a login that does not end leaves nothing on the disk', async t => {
+	const {account, getLast} = openAccount();
+	await account.openNew();
+	const child = getLast();
+	child.say({type: 'save', id: 1, change: {credentials: 'too early'}});
+	await until(() => getSaved(child, 1) === true);
+	t.false(await exists(accountFile));
+	await account.keep();
+	t.true(await exists(accountFile));
+	await account.remove();
+	t.false(await exists(accountFile));
+	t.false(await exists(windowFile));
+});
+
+serial('a computer unlinked from the phone forgets its keys', async t => {
+	await save(['session/anna', 'x']);
+	const {options, getLast} = makeStarter();
+	const client = new WhatsAppClient(options);
+	const problems: string[] = [];
+	client.on('problem', problem => {
+		problems.push(problem);
+	});
+	const opening = client.open();
+	await until(() => getLast() !== undefined);
+	getLast().say({type: 'status', status: 'connected'});
+	await opening;
+	t.is(client.getStatus(), 'connected');
+
+	getLast().say({type: 'over', reason: 'logged-out'});
+	await until(() => problems.length > 0);
+	t.regex(problems[0]!, /no longer linked .* "ai1 login whatsapp"$/);
+	t.is(client.getStatus(), 'error');
+	t.is(client.getProblem(), problems[0]);
+	t.false(await exists(accountFile));
+	await t.throwsAsync(client.reconnect(), {message: problems[0]});
+	await client.close();
+});
+
+serial(
+	'a process that crashes starts again, with the keys on the disk',
+	async t => {
+		await save();
+		const {options, processes, getLast} = makeStarter();
+		const client = new WhatsAppClient(options);
+		const reasons: Array<string | undefined> = [];
+		client.on('status', (_status, reason) => {
+			reasons.push(reason);
+		});
+		const opening = client.open();
+		await until(() => processes.length === 1);
+		const [first] = processes;
+		first!.say({type: 'status', status: 'connected'});
+		await opening;
+		first!.say({type: 'save', id: 1, change: {keys: [['key', 'latest']]}});
+		await until(() => getSaved(first!, 1) === true);
+
+		const sending = client.sendText('a@lid', 'Hi');
+		first!.exit();
+		const error = await t.throwsAsync(sending);
+		t.true(isUncertain(error));
+		t.is(client.getStatus(), 'disconnected');
+		t.regex(reasons.at(-1)!, /stopped: it is starting again$/);
+		await t.throwsAsync(client.searchThreads('x'), {code: 'ECONNABORTED'});
+
+		await until(() => processes.length === 2);
+		await until(() => getLast().received.length > 0);
+		t.like(getLast().received[0], {account: {keys: [['key', 'latest']]}});
+		getLast().say({type: 'status', status: 'connected'});
+		t.is(client.getStatus(), 'connected');
+		await client.close();
+		t.true(getLast().isKilled);
+		t.is(getLast().getCall('finish')?.method, 'finish');
+	},
+);
+
+serial('what it says live is checked before the screen gets it', async t => {
+	await save();
+	const {options, getLast} = makeStarter();
+	const client = new WhatsAppClient(options);
+	const opening = client.open();
+	await until(() => getLast() !== undefined);
+	getLast().say({type: 'status', status: 'connected'});
+	await opening;
+
+	const received: unknown[] = [];
+	client.on('message', message => {
+		received.push(message);
+	});
+	const message = {
+		id: 'A',
+		timestamp: new Date(),
+		userId: 'a@lid',
+		username: 'Anna',
+		isOutgoing: false,
+		threadId: 'a@lid',
+		itemType: 'text',
+		text: 'Hi\u001B]0;title\u0007',
+	};
+	getLast().say({type: 'live', name: 'message', value: message});
+	const bad = {...message, itemType: 'share', post: {}};
+	getLast().say({type: 'live', name: 'message', value: bad});
+	t.is(received.length, 1);
+	t.false((received[0] as {text: string}).text.includes('\u001B'));
+	t.false(getLast().isKilled);
+	await client.close();
+});
+
+serial('without an account it does not open, and starts nothing', async t => {
+	const {options, processes} = makeStarter();
+	const client = new WhatsAppClient(options);
+	await t.throwsAsync(client.open(), {
+		message: /^Nobody is logged in to WhatsApp/,
+	});
+	t.is(processes.length, 0);
+	t.false(await exists(windowFile));
+});
+
+serial('a photo leaves with a small one, unless it disappears', async t => {
+	await save();
+	const {preparePhoto} = await import('../source/media/photo.js');
+	const {Jimp} = await import('jimp');
+	const image = new Jimp({width: 200, height: 100, color: 0xff_00_00_ff});
+	const photo = await preparePhoto(await image.getBuffer('image/png'));
+	const {options, getLast} = makeStarter();
+	const client = new WhatsAppClient(options);
+	const opening = client.open();
+	await until(() => getLast() !== undefined);
+	getLast().answers['sendMedia'] = 'ID';
+	getLast().say({type: 'status', status: 'connected'});
+	await opening;
+
+	t.deepEqual(await client.sendMedia('a@lid', [photo], 'keep'), ['ID']);
+	const getMedia = () =>
+		getLast().getCall('sendMedia')!.values[1] as Record<string, unknown>;
+	const small = await Jimp.read(
+		Buffer.from(getMedia()['thumbnail'] as Uint8Array),
+	);
+	t.is(small.width, 96);
+	t.false('preview' in getMedia());
+	await client.sendMedia('a@lid', [photo], 'once');
+	t.is(getMedia()['thumbnail'], undefined);
+	await t.throwsAsync(client.sendMedia('a@lid', [photo, photo], 'keep'));
+	await client.close();
+});
+
+serial('the logs never say who, what or with which key', async t => {
+	const text = await fs.readFile(getLogger().getLogFilePath(), 'utf8');
+	t.regex(text, /WhatsApp/);
+	for (const secret of ['a@lid', 'Anna', 'Hi', 'latest', 'session', 'title']) {
+		t.false(text.includes(secret), secret);
+	}
+});
