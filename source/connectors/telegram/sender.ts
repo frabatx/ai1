@@ -4,8 +4,7 @@ import Long from 'long';
 import type {TextOptions} from '../../chat/connector.js';
 import {UncertainSendError} from '../../chat/send-problem.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
-import {remember} from '../../utils/remember.js';
-import {explain, NoAnswerError, TelegramError} from './errors.js';
+import {explain, TelegramError} from './errors.js';
 import {getNumber, toMessageId} from './message-parser.js';
 import {toPeer} from './people.js';
 import {getPeer, type Access} from './requests.js';
@@ -26,14 +25,24 @@ type Attempt = {
 /** The number of the message it became, or nobody knows if it became one */
 type Outcome = number | 'unknown';
 
-/** Whether the message may be in the chat, even if this came back */
-const mayBeThere = (error: unknown): boolean =>
-	error instanceof NoAnswerError ||
-	(error instanceof TelegramError &&
-		(error.status >= 500 ||
-			error.status < 0 ||
-			// It came a time before, and which message it became is not said
-			error.kind === 'RANDOM_ID_DUPLICATE'));
+/** They do not say that this message was not taken, or not of this time */
+const unclearKinds: ReadonlySet<string> = new Set([
+	// It came a time before, and which message it became is not said
+	'RANDOM_ID_DUPLICATE',
+	'MSG_WAIT_FAILED',
+	// Not a reason as Telegram writes them
+	'UNKNOWN',
+]);
+
+/**
+ * Whether Telegram said that it did not take a message. Anything else that goes
+ * wrong, also something nobody thought of, says nothing about it.
+ */
+const isRefusal = (error: unknown): boolean =>
+	error instanceof TelegramError &&
+	error.status >= 400 &&
+	error.status < 500 &&
+	!unclearKinds.has(error.kind);
 
 const describeMedia = (media: readonly MediaToSend[]): string => {
 	const kinds = new Set(media.map(({kind}) => kind));
@@ -44,7 +53,10 @@ const describeMedia = (media: readonly MediaToSend[]): string => {
 
 /** Sends messages, each only once even if it is tried again. */
 export class Sender {
-	/** By the numbers made here; one that was only refused is not in it */
+	/**
+	 * By the numbers made here; one that was only refused is not in it. None is
+	 * let go: they are as many as the messages someone writes.
+	 */
 	private readonly outcomes = new Map<string, Outcome>();
 	private readonly access: Access;
 
@@ -57,7 +69,7 @@ export class Sender {
 	 * two messages that look the same are still two.
 	 */
 	public noteSent(randomId: string, number: number): void {
-		remember(this.outcomes, randomId, number);
+		this.outcomes.set(randomId, number);
 	}
 
 	public async sendText(
@@ -95,14 +107,10 @@ export class Sender {
 			what: describeMedia(media),
 		};
 		return this.sendOnce(attempt, async () => {
-			// Of some it can be known since the last time that they arrived
-			const missing = media.filter(
-				({sendingId}) => typeof this.outcomes.get(sendingId) !== 'number',
-			);
 			const peer = await getPeer(this.access, threadId);
 			const request = await this.prepareMedia(
 				peer,
-				missing,
+				media,
 				view === 'keep' ? undefined : ONCE,
 			);
 			await this.ask(attempt, async () => this.access.library.call(request));
@@ -227,7 +235,7 @@ export class Sender {
 			: problem;
 	}
 
-	/** The request after which it is in the chat. */
+	/** The request after which it is in the chat, unless it is refused. */
 	private async ask(
 		{randomIds}: Attempt,
 		send: () => Promise<tl.TypeUpdates>,
@@ -246,7 +254,7 @@ export class Sender {
 			// What was sent comes back as everything else that happens
 			this.access.library.handleClientUpdate(answer, false);
 		} catch (error) {
-			if (mayBeThere(explain(error))) this.noteUnknown(randomIds);
+			if (!isRefusal(explain(error))) this.noteUnknown(randomIds);
 			throw error;
 		}
 	}
@@ -254,7 +262,7 @@ export class Sender {
 	private noteUnknown(randomIds: readonly string[]): void {
 		for (const randomId of randomIds) {
 			if (typeof this.outcomes.get(randomId) !== 'number') {
-				remember(this.outcomes, randomId, 'unknown');
+				this.outcomes.set(randomId, 'unknown');
 			}
 		}
 	}
