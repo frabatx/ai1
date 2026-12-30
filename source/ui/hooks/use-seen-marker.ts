@@ -42,9 +42,12 @@ export function useSeenMarker({
 
 	const mark = async () => {
 		if (!threadId || !receipt) return;
+		// Something may have turned out to be missing since the last render
+		const latest = readState.getReceipt(threadId, messages);
+		if (!latest) return;
 
 		const isLive = markedThreadRef.current === threadId;
-		await readState.mark(threadId, receipt, isLive);
+		await readState.mark(threadId, latest, isLive);
 		markedThreadRef.current = threadId;
 		// Something older can have come late: then the same item is marked again
 		setSentCount(count => count + 1);

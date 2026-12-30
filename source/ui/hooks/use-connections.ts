@@ -77,9 +77,13 @@ export function useConnections(options: ConnectionsOptions): Connections {
 		// Said once for each interruption, and not at every attempt
 		const reasons = new Map<string, Set<string>>();
 		const interrupted = new Set<string>();
+		const connected = new Set<string>();
 
 		const note = (serviceId: string, status: ConnectionStatus) => {
-			if (status === 'disconnected' || status === 'error') {
+			// Some go straight to the next attempt, without saying that it dropped
+			const isDropped = connected.delete(serviceId) && status === 'connecting';
+			if (status === 'connected') connected.add(serviceId);
+			if (isDropped || status === 'disconnected' || status === 'error') {
 				interrupted.add(serviceId);
 				optionsRef.current.onDropped(serviceId);
 			}

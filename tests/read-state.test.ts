@@ -625,3 +625,25 @@ test.serial('a page that stays behind never reads what it lacks', async t => {
 	t.is(await read(first, third, fourth), undefined);
 	t.is(await read(first, second, third, fourth), 'fourth');
 });
+
+test('a list asked before a message was changed does not bring it back', t => {
+	const first = makeItem('first', 1);
+	const {inbox, load, show} = makeInbox(makeThread(first));
+	const askedAt = inbox.now();
+	inbox.changeMessage(makeItem('first', 1, {text: 'corrected'}));
+	load([makeThread(first)], askedAt);
+	t.like(inbox.getThread('a')!.lastMessage, {text: 'corrected'});
+
+	inbox.removeMessages('a', ['first']);
+	load([makeThread(first)], askedAt);
+	t.is(show(), 'undefined');
+	inbox.addNextPage('primary', {
+		threads: [makeThread(first)],
+		hasMore: false,
+		askedAt,
+	});
+	t.is(show(), 'undefined');
+	// Asked for later, it knows better
+	load([makeThread(first)]);
+	t.is(show(), 'first');
+});

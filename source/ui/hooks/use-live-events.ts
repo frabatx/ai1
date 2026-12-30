@@ -1,9 +1,5 @@
 import {useEffect, useRef} from 'react';
-import {
-	addReaction,
-	receiveMessage,
-	replaceMessage,
-} from '../../chat/chat-updates.js';
+import {addReaction, replaceMessage} from '../../chat/chat-updates.js';
 import type {ConnectorEvents} from '../../chat/connector.js';
 import type {Hub} from '../../chat/hub.js';
 import type {History} from '../../chat/history.js';
@@ -46,7 +42,7 @@ export function useLiveEvents(options: LiveEventsOptions): void {
 			message(message) {
 				const {threadId} = message;
 				const isNews = inbox.receive(message);
-				history.change(threadId, messages => receiveMessage(messages, message));
+				history.receive(message);
 				change();
 
 				const askedAt = askedAtRef.current.get(threadId) ?? 0;
@@ -76,21 +72,19 @@ export function useLiveEvents(options: LiveEventsOptions): void {
 				change();
 			},
 			reaction(event) {
-				history.change(event.threadId, messages =>
-					addReaction(messages, event),
-				);
+				history.edit(event.threadId, messages => addReaction(messages, event));
 				change();
 			},
 			change(message) {
 				inbox.changeMessage(message);
-				history.change(message.threadId, messages =>
+				history.edit(message.threadId, messages =>
 					replaceMessage(messages, message),
 				);
 				change();
 			},
 			removal({threadId, messageIds}) {
 				inbox.removeMessages(threadId, messageIds);
-				history.change(threadId, messages =>
+				history.edit(threadId, messages =>
 					messages.filter(({id}) => !messageIds.includes(id)),
 				);
 				change();
@@ -100,7 +94,9 @@ export function useLiveEvents(options: LiveEventsOptions): void {
 				change();
 			},
 			incomplete(threadId) {
-				history.expire(threadId);
+				inbox.readState.noteIncomplete(threadId);
+				// From now on what comes after it cannot be told as read
+				change();
 			},
 		} satisfies Handlers;
 

@@ -1,8 +1,10 @@
+import {remember} from '../utils/remember.js';
 import type {Hub} from './hub.js';
 import type {Message, MessagePage, Thread} from './types.js';
 import {ReadState, SETTLE_MS} from './read-state.js';
 import {
 	appendThreads,
+	getUpdated,
 	keepChanges,
 	receiveInList,
 	refreshThreadList,
@@ -38,6 +40,12 @@ export class Inbox {
 	private readonly others = new Map<string, Thread>();
 	/** When each chat changed, for the answers asked for before that */
 	private readonly changedAt = new Map<string, number>();
+	/** What each message became, or nothing if it was taken back, and when */
+	private readonly edits = new Map<
+		string,
+		{readonly at: number; readonly message?: Message}
+	>();
+
 	private readonly accepted = new Map<string, {at: number; clock: number}>();
 
 	private readonly hub: InboxHub;
@@ -79,7 +87,7 @@ export class Inbox {
 		if (list && askedAt < list.askedAt) return;
 
 		const current = list?.threads ?? [];
-		const threads = this.leaveAccepted(folder, loaded, askedAt);
+		const threads = this.bringUpToDate(folder, loaded, askedAt);
 		this.readState.addThreads(threads, askedAt);
 		const page = keepChanges(threads, current, id =>
 			this.hasChanged(id, askedAt),
@@ -100,7 +108,7 @@ export class Inbox {
 		// If the list started again in the meantime, so do its pages
 		if (!list || askedAt < list.askedAt) return;
 
-		const threads = this.leaveAccepted(folder, loaded, askedAt);
+		const threads = this.bringUpToDate(folder, loaded, askedAt);
 		this.readState.addThreads(threads, askedAt);
 		const fresh = new Map(
 			threads
@@ -170,14 +178,16 @@ export class Inbox {
 
 	/** Something told before is no longer as it was. */
 	public changeMessage(message: Message): void {
+		remember(this.edits, message.id, {at: this.now(), message});
 		this.changeLast(message.threadId, last =>
-			last.id === message.id ? message : last,
+			last.id === message.id ? getUpdated(last, message) : last,
 		);
 	}
 
 	/** What was taken back is no longer to read, nor the last thing of a chat. */
 	public removeMessages(threadId: string, messageIds: readonly string[]): void {
 		this.readState.remove(threadId, messageIds);
+		for (const id of messageIds) remember(this.edits, id, {at: this.now()});
 		this.changeLast(threadId, last =>
 			messageIds.includes(last.id) ? undefined : last,
 		);
@@ -231,6 +241,20 @@ export class Inbox {
 				thread.id === threadId ? {...thread, isRequest} : thread,
 			),
 		);
+	}
+
+	/** A page with what changed since it was asked for. */
+	private bringUpToDate(
+		folder: string,
+		threads: Thread[],
+		askedAt: number,
+	): Thread[] {
+		return this.leaveAccepted(folder, threads, askedAt).map(thread => {
+			const edit = this.edits.get(thread.lastMessage?.id ?? '');
+			return edit && edit.at > askedAt
+				? {...thread, lastMessage: edit.message}
+				: thread;
+		});
 	}
 
 	/** Takes out of the requests those accepted, which can still be there. */

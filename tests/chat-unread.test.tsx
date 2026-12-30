@@ -611,3 +611,37 @@ test('where one can only read nothing is sent', async t => {
 	await waitFor('Here you can only read');
 	t.false(connector.names().some(name => /^(send|reply)/.test(name)));
 });
+
+test('what comes after something missing is not told as read', async t => {
+	const connector = makeConnector();
+	const {waitFor, press} = await open(t, connector);
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor(/^alice /);
+	await connector.waitForCall('seen');
+	connector.calls = [];
+
+	const {gate, open: answer} = makeGate();
+	connector.delays['alice'] = gate;
+	connector.messages['alice']!.push(makeMessage('alice', 'missing'));
+	const later = makeMessage('alice', 'later');
+	connector.emit('incomplete', 'alice');
+	connector.receive(later);
+	await waitFor('later');
+	await delay(1500);
+	t.deepEqual(connector.names(), []);
+
+	// Also if what tells that something is missing comes a moment after
+	answer();
+	await waitFor('missing');
+	await connector.waitForCall('seen');
+	t.deepEqual(connector.names(), ['seen alice alice:later']);
+	connector.receive(makeMessage('alice', 'last'));
+	await waitFor('last');
+	const {gate: next, open: answerNext} = makeGate();
+	connector.delays['alice'] = next;
+	connector.emit('incomplete', 'alice');
+	await delay(900);
+	t.is(connector.names().length, 1);
+	answerNext();
+});
