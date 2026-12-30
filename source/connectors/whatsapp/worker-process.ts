@@ -246,7 +246,8 @@ export class WorkerProcess {
 					try {
 						resolve(parseAnswer(method, message.value));
 					} catch {
-						reject(new WhatsAppError('failed'));
+						// It did something, but nobody can say what
+						reject(this.getLoss(method));
 					}
 				});
 				return;

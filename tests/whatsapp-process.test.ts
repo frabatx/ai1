@@ -215,7 +215,13 @@ test('an answer that is not as expected is an error, and texts are cleaned', asy
 	t.false(opened.title.includes('\n'));
 	await t.throwsAsync(
 		worker.call('getThreads', 'chats', {limit: 1, isNextPage: false}),
-		{message: 'Something went wrong with WhatsApp'},
+		{message: 'WhatsApp did not answer'},
+	);
+	// It has left, also if what comes back makes no sense
+	child.answers['sendText'] = {id: 'A'};
+	await t.throwsAsync(
+		worker.call('sendText', 'a@lid', 'Hi', {sendingId: '1'}),
+		{message: 'It may have been sent'},
 	);
 });
 
