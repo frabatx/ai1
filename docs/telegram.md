@@ -1,0 +1,99 @@
+# Telegram
+
+`source/connectors/telegram/` talks to Telegram as one more device of yours, next to the phone, with the protocol of Telegram itself. It does so through [mtcute](https://github.com/mtcute/mtcute).
+
+## Logging in
+
+Telegram lets everybody use an app of their own, but wants to know which one it is. So the first time you need two codes, that are free and only yours:
+
+1. Open [my.telegram.org](https://my.telegram.org) and enter your phone number. The code to log in arrives inside the app of Telegram, not with a text message.
+2. Choose **API development tools**. Give a title and a short name, such as "My terminal" and "myterminal". The rest can stay as it is.
+3. Keep the page open: you need **App api_id**, a number, and **App api_hash**, 32 letters and numbers.
+
+Then:
+
+1. Run `ai1 login telegram` and copy there the two codes.
+2. On the phone open Telegram, go to **Settings, Devices, Link Desktop Device** and frame the code on the screen. It changes by itself every half a minute.
+3. If your account has two-step verification, write its password.
+
+From then on `ai1` opens your chats. To log in again, or with another account: `ai1 login telegram --new`. The two codes are asked for only once, until you log out.
+
+## Leaving
+
+- `ai1 logout telegram` ends the session on Telegram and removes it from the computer, together with the two codes. Without a network it is removed only from the computer, and the app says so.
+- From the phone: **Settings, Devices**, choose **AI1**, then **Terminate Session**. The app notices, and asks you to log in again.
+
+## What works
+
+| What                | How                                                                                                                                      |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| List                | People, groups, channels and Saved Messages; pinned, muted, to read, marked by hand. The folders you made on the phone, and the archive  |
+| Search              | Chats by name, also old ones; people by name or username                                                                                 |
+| Messages            | Texts, photos, videos, round videos, GIFs, voice messages, files, links, replies, captions, reactions, corrected and taken back messages |
+| Live                | What arrives, what is corrected or taken back, reactions, who has read, what you read or mute on the phone                               |
+| Sending             | Texts and replies, reactions, up to 10 photos and videos together. To a person also photos and videos to view once                       |
+| Taking back         | What you sent, for everybody                                                                                                             |
+| After interruptions | It connects again on its own and asks for what was missed. A chat that changed too much meanwhile is asked for again when you open it    |
+
+A link hidden behind other words is written next to them: `here (https://example.com)`.
+
+## What does not, and why
+
+| What                                                          | Why                                                                          |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Secret chats                                                  | They live only on the phone that started them                                |
+| Stickers show only their emoji                                | They are in a format that the app cannot draw yet, and many of them move     |
+| Voice messages to hear once                                   | They are gone as soon as they are heard: the app only says that there is one |
+| Calls, stories, polls to answer, games, payments, bot buttons | The app says what they are. Open them from the phone                         |
+| Topics of the big groups                                      | All of them are together, as one chat                                        |
+| Drafts                                                        | Those written here stay here, those of the phone stay there                  |
+| Folders changed on the phone                                  | The names and the rules of the folders are read when the app opens           |
+| Files that are not photos or videos                           | They can be saved, not sent                                                  |
+| Who has read in a group                                       | Telegram says that someone did, not who: the app says nothing                |
+
+## What stays on the computer
+
+Only one file, `<data>/telegram/session`: the two codes and the key that keeps you logged in. It is encrypted, with a key that is in the Keychain on macOS (see [privacy.md](privacy.md)).
+
+Everything else is only in memory: messages, names, phone numbers and contacts are gone when the app closes. Most apps made with this kind of library write them in a database: here there is none. What that costs is that the list of chats is asked for each time the app opens, and that a chat has to come with a list or a search before something can be sent there.
+
+## Requests
+
+- What arrives comes through one connection that stays open: an idle app asks for nothing. Every half a minute it checks that the connection is still there, which is not a request.
+- What you do always goes through. What the app does on its own stays under `telegram.backgroundLimit` in an hour. The only thing that cannot be put off is asking for what was missed during an interruption, or messages would be lost.
+- When Telegram asks to wait, waits up to ten seconds go by in silence. For longer ones the app says how long, does not ask for the same thing before then, and stops what it does on its own.
+- If the connection drops it opens again after 2 seconds, then waits twice as long each time up to 2 minutes, and never gives up.
+- When Telegram no longer knows the key, everything stops until you log in again.
+
+## Safety
+
+- It connects only to the addresses of Telegram that are written in the library. While talking Telegram can suggest others, and those are not used. If all of them changed, the app would need an update.
+- It uses no proxy, and photos and files come through the same connection: never from an address on the web.
+- What was written in a message, in a name or in the name of a file is cleaned before it is shown. The name of a file can never say in which folder to save it.
+- Nothing is told to the others on its own. A chat is marked as read only while you read it, and who sent something to view once knows it only when you open it.
+
+## For who writes code
+
+| File                                                     | What it does                                                      |
+| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| `client.ts`                                              | The connector, that puts the others together                      |
+| `login.ts`, `session.ts`                                 | Logging in and out, and the file with the key                     |
+| `library.ts`, `platform.ts`                              | How mtcute is set up: only memory, only known servers             |
+| `connection.ts`, `missed-updates.ts`                     | The connection, how it comes back, and what was missed            |
+| `request-guard.ts`, `requests.ts`                        | Counts and limits the requests, and what they have in common      |
+| `memory.ts`, `chats.ts`, `people.ts`                     | What is known until the app closes                                |
+| `chat-lists.ts`, `folders.ts`, `history.ts`, `search.ts` | What the user asks for                                            |
+| `live-updates.ts`                                        | What happens on its own                                           |
+| `sender.ts`, `downloads.ts`                              | Texts, photos and videos on their way out, files on their way in  |
+| `message-parser.ts`, `media-parser.ts`, `errors.ts`      | From the answers of Telegram to the types and words of the screen |
+
+Things to know:
+
+- The packages are `@mtcute/core` and `@mtcute/wasm`, without `@mtcute/node`: that one would install a database that downloads a program. `platform.ts` has the few parts of it that are needed.
+- The same number is given to messages of different chats. The ids of the app have both: `<chat>/<number>`. When messages of people and small groups are taken back Telegram gives only the numbers, and the chat is found among the messages in memory.
+- Each message leaves with a number made here (`randomId`, or `sendingId` for photos and videos), and Telegram takes each number only once. After a lost answer the same text to the same chat leaves with the same number. If Telegram says that it already has it, the message is looked for in the chat.
+- The photos and videos of an album are uploaded one by one, then a single request puts them all in the chat.
+- The permission to download a file lasts a few hours. When it is over, its message is asked for again.
+- Telegram counts everything that happens (`pts`), for nothing to be missed. What the app does counts too, so its answers have to be given back to the library: see `noteCount` and `askToSendText`.
+- After an interruption hundreds of channels can have changed. Only those already followed, and no more than ten, are caught up with one by one. For the others there is `incomplete`.
+- The tests use a made-up server (`tests/_telegram.ts`), and fail if something tries to connect.
