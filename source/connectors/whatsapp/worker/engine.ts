@@ -31,7 +31,7 @@ import {
 	type StoredMessage,
 } from './chat-store.js';
 import {History} from './history.js';
-import {isGroupJid, isHiddenJid} from './jid.js';
+import {isHiddenJid, isPhoneJid} from './jid.js';
 import {Keys} from './keys.js';
 import {getLatestVersion, openSocket, type Socket} from './library.js';
 import {downloadMedia, makeMediaMessage} from './media.js';
@@ -386,7 +386,8 @@ export class Engine implements WorkerMethods {
 	private getChat(threadId: string): Chat {
 		const chat = this.store.lookUp(threadId);
 		if (chat) return chat;
-		if (isGroupJid(threadId)) throw new Problem('gone');
+		const isPerson = isPhoneJid(threadId) || isHiddenJid(threadId);
+		if (!isPerson) throw new Problem('gone');
 		// Someone nobody has written to yet
 		return this.store.openPerson(threadId);
 	}

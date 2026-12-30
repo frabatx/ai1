@@ -163,6 +163,10 @@ export class ChatStore {
 	public restore(text: string): void {
 		for (const saved of savedChats.parse(JSON.parse(text || '[]'))) {
 			const {id, isMarkedUnread = false, ...rest} = saved;
+			// Who it is with can be called in both ways
+			this.people.getId(id);
+			this.people.link(id, rest.address);
+			this.people.link(rest.address, id);
 			this.chats.set(id, {...this.makeChat(id), ...rest, isMarkedUnread});
 		}
 	}

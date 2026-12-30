@@ -59,12 +59,9 @@ export class People {
 	/** One id for each person, whichever way they are called. */
 	public getId(jid: Maybe<string>): string {
 		const known = normalizeJid(jid);
-		return this.people.get(known)?.id ?? known;
-	}
-
-	public isSame(first: Maybe<string>, second: Maybe<string>): boolean {
-		const id = this.getId(first);
-		return id !== '' && id === this.getId(second);
+		const isPerson = isPhoneJid(known) || isHiddenJid(known);
+		// From now on it is theirs, also once the other way is known
+		return isPerson ? (this.people.get(known) ?? this.add(known)).id : known;
 	}
 
 	/** Every way someone can be reached now. */
