@@ -23,6 +23,9 @@ import {
 
 const {Memory} = await import('../source/connectors/telegram/memory.js');
 
+const {parseReactions} =
+	await import('../source/connectors/telegram/message-parser.js');
+
 const read = (...messages: tl.TypeMessage[]) => {
 	const memory = new Memory();
 	const parsed = memory.addMessages({messages, users, chats}, 0);
@@ -372,6 +375,32 @@ test('photos sent together stay close, in order', t => {
 		[...moments].sort((a, b) => a - b),
 	);
 	t.is(new Set(moments).size, 3);
+});
+
+test('a reaction cannot write outside of its place', t => {
+	const count = (emoticon: string): tl.RawReactionCount => ({
+		_: 'reactionCount',
+		reaction: {_: 'reactionEmoji', emoticon},
+		count: 1,
+	});
+	const reactions: tl.RawMessageReactions = {
+		_: 'messageReactions',
+		results: [count('\u001B[2J👍\u202E'), count('\u001B[2J')],
+		recentReactions: [
+			{
+				_: 'messagePeerReaction',
+				peerId: toPeer(BOB),
+				date: 0,
+				reaction: {_: 'reactionEmoji', emoticon: '\u001B[2J👍\u202E'},
+			},
+		],
+	};
+	// As they come live, when nothing else looks at them
+	t.deepEqual(parseReactions(reactions, String(SELF)), [
+		{emoji: '👍', senderId: bob},
+	]);
+	const {first} = read(makeMessage(5, GROUP, {reactions}));
+	t.deepEqual(first.reactions, [{emoji: '👍', senderId: bob}]);
 });
 
 test('many reactions do not become an endless list', t => {

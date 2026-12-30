@@ -11,7 +11,7 @@ import type {
 import {getMessagePreviewText} from '../../chat/thread-utils.js';
 import {withOpenCount} from '../../chat/view-once.js';
 import {formatDuration} from '../../utils/dates.js';
-import {sanitizeDeep} from '../../utils/safe-content.js';
+import {sanitizeDeep, sanitizeText} from '../../utils/safe-content.js';
 import {
 	parseDocument,
 	parsePhoto,
@@ -338,7 +338,7 @@ function describeAction(
 const toEmoji = (reaction: tl.TypeReaction): string | undefined => {
 	switch (reaction._) {
 		case 'reactionEmoji': {
-			return reaction.emoticon;
+			return sanitizeText(reaction.emoticon);
 		}
 
 		case 'reactionPaid': {
