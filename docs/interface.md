@@ -36,7 +36,7 @@ With more than one service the first number has the chats of all of them togethe
 ```
 
 - **First row** shows the folders or the open chat, alerts from other chats and the connection status. An alert counts new messages still unread. Opening or muting the chat clears its alert. Reading elsewhere or withdrawing a message removes it from the count. Groups show `Group · title`. When the chat is unknown, the label is `New chat` until its title arrives. The sender alone cannot identify the chat. With more services, `Live` means all are connected.
-- **Rows of the list**: `>` selected, `*` new messages, `m` muted. The number of new messages of a folder is known only after loading it; before that there is a `?`.
+- **Rows of the list**: `>` selected, `*` unread, `m` muted. These symbols also appear in the first section of `h` and `:help`. The number of new messages of a folder is known only after loading it; before that there is a `?`.
 - **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Photos, videos, posts, reels and stories have a thin frame (`PixelFrame`) that goes through the colours of their service; with small thumbnails there is no frame, and in narrow windows no picture. The number in brackets is the one for `:view` and never changes while the chat is open.
 - **Last row**: the keys that work at that moment, or for a few seconds the result of the last action.
 
@@ -79,6 +79,7 @@ The list, the pages of messages and the live connection tell the same things at 
 
 - every request and every event takes a number from a counter (`now()`), so that an answer never cancels what arrived after it was asked for, nor a newer answer;
 - the list tells only the last thing of a chat, and after an interruption, or an `incomplete` event, something can be missing before what comes live. In both cases nothing is marked until a page of messages asked for later is on screen. A live copy of what the list told first can still have messages missing before it. If that page lacks what was already here when it was asked for, it is an old one, and another is needed;
+- the chat list can show a reply sent here before the outbox gets its id. Once the id matches, that preview no longer delays reading the incoming messages on screen. Previews from other devices still need a history check. An outgoing preview reporting the same unread messages does not add another unread mark while a receipt is on its way.
 - a message that is no longer in the page a minute later was taken back, and holds the others no more, unless the page is an old one, without what came after it either;
 - for a minute after something was marked or received, an answer that says the opposite is taken as old;
 - a receipt goes out once for each item, even when `u` and the open chat ask for it together, and is tried again if the connection was down. What arrives before it is answered stays to read.

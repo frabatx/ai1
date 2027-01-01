@@ -14,6 +14,7 @@ function sections(vim: boolean): Section[] {
 			'Chat list',
 			[
 				['h', 'Show this guide. Use :help while writing'],
+				['List symbols', '> selected   * unread   m muted'],
 				['j / k, ↓ / ↑', 'Move down or up. Click a chat to open it'],
 				['PgUp / PgDn', 'Move one page at a time'],
 				['Enter', 'Open the selected chat or search result'],

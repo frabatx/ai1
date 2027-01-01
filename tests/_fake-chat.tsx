@@ -503,10 +503,12 @@ export const openApp = async (
 	return {getFrame, waitFor, press, write, leave};
 };
 
-export const makeConnector = () => {
+export const makeConnector = (
+	flags: Record<string, Partial<Pick<Thread, 'muted' | 'unread'>>> = {},
+) => {
 	const connector = new FakeConnector();
 	connector.threads['primary'] = ['alice', 'bob', 'carol'].map(id =>
-		makeThread(id),
+		makeThread(id, flags[id]),
 	);
 	for (const {id, lastMessage} of connector.threads['primary']) {
 		connector.messages[id] = [lastMessage!];

@@ -4,6 +4,7 @@ import test, {type ExecutionContext} from 'ava';
 import type {ServiceInfo} from '../source/chat/connector.js';
 import type {Message, Thread} from '../source/chat/types.js';
 import {Inbox} from '../source/chat/inbox.js';
+import {isHidden} from '../source/chat/thread-utils.js';
 import {makeGate} from './_fake-chat.js';
 
 // What is to read, whatever comes twice, late or together. Times are in seconds
@@ -97,7 +98,7 @@ const makeInbox = (...threads: Thread[]) => {
 	// As Instagram gives it: what the list tells is there, if it is a message
 	openChat(
 		...threads.flatMap(({id, lastMessage}) =>
-			id === 'a' && lastMessage && !lastMessage.isHidden ? [lastMessage] : [],
+			id === 'a' && lastMessage && !isHidden(lastMessage) ? [lastMessage] : [],
 		),
 	);
 	return {inbox, sent, answer, load, openChat, show, read};
@@ -420,7 +421,7 @@ test.serial('after an interruption only a new page has it all', async t => {
 	openChat(first);
 	inbox.readState.interrupt(service.id);
 	inbox.readState.resume(service.id);
-	t.true(inbox.readState.isBehind('a'));
+	t.true(inbox.readState.isBehind('a', () => true));
 
 	// The list tells of the like, and not of what came before it
 	load([makeThread(like, true)]);
@@ -428,7 +429,7 @@ test.serial('after an interruption only a new page has it all', async t => {
 	inbox.receive(live);
 	t.is(await read(first, live), undefined);
 	inbox.addPage('a', {messages: [first, missed, live], cursor}, inbox.now());
-	t.false(inbox.readState.isBehind('a'));
+	t.false(inbox.readState.isBehind('a', () => true));
 	t.is(await read(first, live), undefined);
 	t.is(await read(first, missed, live), 'live');
 	t.deepEqual(sent, ['live']);
@@ -449,13 +450,13 @@ test.serial(
 		const {inbox, read, load, openChat} = makeInbox(makeThread(first));
 		inbox.readState.interrupt(service.id);
 		openChat(first);
-		t.true(inbox.readState.isBehind('a'));
+		t.true(inbox.readState.isBehind('a', () => true));
 		// Live again, but not from where it stopped: something came at 3
 		inbox.receive(like);
 		t.is(await read(first), undefined);
 		inbox.readState.resume(service.id);
 		t.is(await read(first), undefined);
-		t.true(inbox.readState.isBehind('a'));
+		t.true(inbox.readState.isBehind('a', () => true));
 		openChat(first, makeItem('missed', 3));
 		t.is(await read(first), undefined);
 		t.is(await read(first, makeItem('missed', 3)), 'like');
@@ -501,12 +502,12 @@ test.serial('the list alone can have missed something', async t => {
 	const askedAt = inbox.now();
 	load([makeThread(makeLike('like', 3), true)]);
 	t.is(await read(first), undefined);
-	t.true(inbox.readState.isBehind('a'));
+	t.true(inbox.readState.isBehind('a', () => true));
 	// Asked before the list answered
 	inbox.addPage('a', {messages: [first], cursor}, askedAt);
 	t.is(await read(first), undefined);
 	openChat(first);
-	t.false(inbox.readState.isBehind('a'));
+	t.false(inbox.readState.isBehind('a', () => true));
 	t.is(await read(first), 'like');
 });
 
@@ -518,7 +519,7 @@ test.serial('what the list told first still needs a page', async t => {
 	load([makeThread(like, true)]);
 	inbox.receive(like);
 	t.is(await read(first), undefined);
-	t.true(inbox.readState.isBehind('a'));
+	t.true(inbox.readState.isBehind('a', () => true));
 	openChat(first, makeItem('missed', 2));
 	t.is(await read(first), undefined);
 	t.is(await read(first, makeItem('missed', 2)), 'like');
@@ -533,10 +534,10 @@ test.serial('a page that is behind does not end the wait', async t => {
 	load([makeThread(third, true)]);
 	inbox.receive(third);
 	openChat(first);
-	t.true(inbox.readState.isBehind('a'));
+	t.true(inbox.readState.isBehind('a', () => true));
 	t.is(await read(first, third), undefined);
 	openChat(first, second, third);
-	t.false(inbox.readState.isBehind('a'));
+	t.false(inbox.readState.isBehind('a', () => true));
 	t.is(await read(first, third), undefined);
 	t.is(await read(first, second, third), 'third');
 });
@@ -617,7 +618,7 @@ test.serial('a page that stays behind never reads what it lacks', async t => {
 	inbox.receive(fourth);
 	// It lacks also what has just come: it says nothing about the third
 	openChat(first);
-	t.true(inbox.readState.isBehind('a'));
+	t.true(inbox.readState.isBehind('a', () => true));
 	t.is(await read(first, third, fourth), undefined);
 	openChat(first, second, third, fourth);
 	t.is(await read(first, third, fourth), undefined);
@@ -814,5 +815,92 @@ test.serial(
 		const pending = makeItem('waiting', 2, {itemType: 'placeholder'});
 		t.true(inbox.receive(pending));
 		t.is(show(), '*waiting');
+	},
+);
+
+for (const previewFirst of [true, false]) {
+	test.serial(
+		`a confirmed reply cannot block reading live messages (preview first: ${previewFirst})`,
+		async t => {
+			const first = makeItem('first', 1);
+			const {inbox, read, show, sent} = makeInbox(makeThread(first));
+			const next = makeItem('next', 2);
+			inbox.receive(next);
+			const answer = makeItem('answer', 3, own);
+			const local = {...answer, delivery: 'sent' as const};
+			if (previewFirst) inbox.changeThread(makeThread(answer, true));
+			inbox.addOwn(local);
+			if (!previewFirst) inbox.changeThread(makeThread(answer, true));
+			t.is(show(), '*answer');
+			t.is(await read(first, next, local), 'next');
+			t.is(show(), 'answer');
+			inbox.changeThread(makeThread(answer));
+			const later = makeItem('later', 4);
+			inbox.receive(later);
+			t.is(await read(first, next, local, later), 'later');
+			t.deepEqual(sent, ['next', 'later']);
+		},
+	);
+}
+
+test.serial(
+	'a sent preview during a read receipt does not mark the chat unread again',
+	async t => {
+		const first = makeItem('first', 1);
+		const {inbox, read, show, answer} = makeInbox(makeThread(first, true));
+		const {gate, open} = makeGate();
+		answer.gate = gate;
+		const reading = read(first);
+		const reply = makeItem('reply', 2, own);
+		inbox.changeThread(makeThread(reply, true));
+		inbox.addOwn({...reply, delivery: 'sent'});
+		open();
+		await reading;
+		t.is(show(), 'reply');
+	},
+);
+
+test.serial(
+	'confirming one reply keeps a gap reported by a different device',
+	async t => {
+		const first = makeItem('first', 1);
+		const otherDevice = makeItem('phone', 3, own);
+		const local = makeItem('answer', 4, own);
+		const later = makeItem('later', 5);
+		const {inbox, read, openChat, show} = makeInbox(makeThread(first));
+		inbox.changeThread(makeThread(otherDevice));
+		inbox.changeThread(makeThread(local));
+		inbox.addOwn({...local, delivery: 'sent'});
+		inbox.receive(later);
+		t.true(inbox.readState.isBehind('a', () => true));
+		t.is(await read(first, later), undefined);
+		t.is(show(), '*later');
+		const missed = makeItem('missed', 2);
+		openChat(first, missed, otherDevice, local, later);
+		t.is(await read(first, missed, otherDevice, local, later), 'later');
+		t.is(show(), 'later');
+	},
+);
+
+test.serial(
+	'a reply during a receipt preserves a manual unread mark and any new delivery',
+	async t => {
+		const first = makeItem('first', 1);
+		const reply = makeItem('reply', 2, own);
+		const {inbox, read, show, answer} = makeInbox(makeThread(first, true));
+		const {gate, open} = makeGate();
+		answer.gate = gate;
+		const reading = read(first);
+		inbox.changeThread(makeThread(reply, true, {isMarkedUnread: true}));
+		inbox.addOwn({...reply, delivery: 'sent'});
+		open();
+		await reading;
+		t.is(show(), '*reply');
+		const next = makeItem('next', 3);
+		inbox.receive(next);
+		t.is(await read(first, reply), 'reply');
+		t.is(show(), '*next');
+		t.is(await read(first, reply, next), 'next');
+		t.is(show(), 'next');
 	},
 );

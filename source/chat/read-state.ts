@@ -50,8 +50,8 @@ type Chat = {
 	latest?: Item;
 	/** When the list was asked for what is known of it */
 	listedAt: number;
-	/** Something newer first learned from the list, until a page reaches it */
-	listed?: Item;
+	/** Previews that may have a gap before them, until a page catches up. */
+	readonly listed: Map<string, number>;
 	/**
 	 * The newest page with all that was there: when it was asked for, and its
 	 * last time
@@ -101,6 +101,17 @@ const isAfterPage = (news: News, page: {askedAt: number; end: number}) =>
 	news.origin === 'list' &&
 	(news.arrivedAt > page.askedAt || (!news.isHidden && news.time > page.end));
 
+function hasNewerPreview(
+	listed: ReadonlyMap<string, number>,
+	end: number,
+): boolean {
+	for (const time of listed.values()) {
+		if (time > end) return true;
+	}
+
+	return false;
+}
+
 /**
  * Which chats are to read, and why. The list, the pages of messages and the
  * live connection tell it at different times, and each can be late: this is the
@@ -110,9 +121,10 @@ export class ReadState {
 	private readonly chats = new Map<string, Chat>();
 	/** A subset of unread messages, by message id in order of arrival. */
 	private readonly notices = new Map<string, Notice>();
-	/** Ids seen in the list or in a page, and those that came live, and when */
+	/** Ids seen in the list or in a page, and when */
 	private readonly told = new Map<string, number>();
-	private readonly received = new Map<string, number>();
+	/** Messages received live or confirmed by our own outbox. */
+	private readonly delivered = new Map<string, number>();
 	/** When each item was marked from here */
 	private readonly seenAt = new Map<string, number>();
 	private readonly pending = new Map<string, Promise<void>>();
@@ -164,8 +176,16 @@ export class ReadState {
 		return [...grouped.values()];
 	}
 
-	public wasReceived(itemId: string): boolean {
-		return this.received.has(itemId);
+	/**
+	 * The list can show our own reply before the send returns its id.
+	 * That preview alone is no evidence of a gap. Keep every other one.
+	 * @returns whether the list still needs the local copy
+	 */
+	public noteSent({threadId, id}: Message): boolean {
+		this.chats.get(threadId)?.listed.delete(id);
+		const known = this.delivered.has(id);
+		this.noteTold(this.delivered, id);
+		return !known;
 	}
 
 	/** A live connection dropped: what still comes may not follow a page. */
@@ -207,7 +227,7 @@ export class ReadState {
 			page.askedAt < this.getInterruptedAt(threadId) ||
 			[...unread.values()].some(news => isAfterPage(news, page)) ||
 			// Its live copy says nothing of what came before it
-			(listed !== undefined && listed.time > page.end) ||
+			hasNewerPreview(listed, page.end) ||
 			[...unread.values()].some(
 				({id, time, isHidden}) => !isHidden && time > page.end && !isHere(id),
 			)
@@ -246,7 +266,7 @@ export class ReadState {
 		const end = this.isUnread(threadId) ? (chat.page?.end ?? last) : last;
 		for (const [index, item] of items.entries()) {
 			const known = chat.unread.get(item.id);
-			const isNew = !this.told.has(item.id) && !this.received.has(item.id);
+			const isNew = !this.told.has(item.id) && !this.delivered.has(item.id);
 			if (known) known.origin = 'page';
 			else if (isNew && item.time > Math.min(last, end)) {
 				this.addItem(chat, messages[index]!, 'page', askedAt);
@@ -284,7 +304,7 @@ export class ReadState {
 	public receive(message: Message): boolean {
 		const {id} = message;
 		const chat = this.getChat(message.threadId);
-		const isRepeated = this.received.has(id);
+		const isRepeated = this.delivered.has(id);
 		if (!isRepeated && !this.told.has(id)) {
 			// What did not come whole can still be before this
 			const {incomplete} = chat;
@@ -296,7 +316,7 @@ export class ReadState {
 			this.addItem(chat, message, 'live');
 		}
 
-		this.noteTold(this.received, id);
+		this.noteTold(this.delivered, id);
 		chat.latest = getLatest(chat.latest, toItem(message));
 		return !isRepeated && chat.unread.has(id);
 	}
@@ -304,10 +324,13 @@ export class ReadState {
 	/** Takes note of what was taken back: there is nothing to read anymore. */
 	public remove(threadId: string, itemIds: readonly string[]): void {
 		const chat = this.getChat(threadId);
-		for (const id of itemIds) this.removeUnread(chat, id);
+		for (const id of itemIds) {
+			this.removeUnread(chat, id);
+			chat.listed.delete(id);
+		}
+
 		chat.recent = chat.recent.filter(({id}) => !itemIds.includes(id));
 		if (itemIds.includes(chat.latest?.id ?? '')) chat.latest = undefined;
-		if (itemIds.includes(chat.listed?.id ?? '')) chat.listed = undefined;
 	}
 
 	public markUnread(threadId: string): void {
@@ -407,7 +430,7 @@ export class ReadState {
 		);
 		const start = Math.min(...missing.map(({time}) => time));
 		// The list tells of something else, and there can be more before it
-		if (listed && listed.time > page.end) {
+		if (hasNewerPreview(listed, page.end)) {
 			return ({time}) => time < start && time <= page.end;
 		}
 
@@ -460,7 +483,7 @@ export class ReadState {
 
 		chat.page = latest;
 		chat.recent = chat.recent.filter(item => isMissing(item));
-		if (chat.listedAt < askedAt) chat.listed = undefined;
+		if (chat.listedAt < askedAt) chat.listed.clear();
 	}
 
 	private addThread(
@@ -496,7 +519,14 @@ export class ReadState {
 				!lastMessage.isService
 			) {
 				this.addItem(chat, lastMessage, 'list', askedAt);
-			} else if (!isOld) {
+			} else if (
+				!isOld &&
+				(isMarkedUnread === true ||
+					!lastMessage?.isOutgoing ||
+					chat.unread.size === 0)
+			) {
+				// An outgoing preview can still report the incoming messages
+				// whose receipt is in flight. Don't add a second unread flag.
 				chat.marked ??= {at: askedAt, clock: 0};
 			}
 		} else {
@@ -514,15 +544,20 @@ export class ReadState {
 		}
 
 		if (last) {
-			if (!this.told.has(last.id) && !this.received.has(last.id)) {
+			if (!this.told.has(last.id) && !this.delivered.has(last.id)) {
 				this.addRecent(chat, last);
 			}
 
 			this.noteTold(this.told, last.id);
 			chat.latest = getLatest(chat.latest, last);
 			const isInPage = chat.page !== undefined && askedAt < chat.page.askedAt;
-			if (!isInPage && !last.isHidden && !this.received.has(last.id)) {
-				chat.listed = getLatest(chat.listed, last);
+			if (
+				!isInPage &&
+				!last.isHidden &&
+				!this.delivered.has(last.id) &&
+				last.time > (chat.page?.end ?? -Infinity)
+			) {
+				remember(chat.listed, last.id, last.time);
 			}
 		}
 	}
@@ -576,7 +611,7 @@ export class ReadState {
 	private wasToldBefore({id}: Item, {clock}: {clock: number}): boolean {
 		const toldAt = Math.min(
 			this.told.get(id) ?? Infinity,
-			this.received.get(id) ?? Infinity,
+			this.delivered.get(id) ?? Infinity,
 		);
 		// What came right before can be what the event is about
 		return toldAt < clock - SAME_NEWS_MS;
@@ -593,6 +628,7 @@ export class ReadState {
 		const chat = this.chats.get(threadId) ?? {
 			unread: new Map(),
 			listedAt: 0,
+			listed: new Map(),
 			recent: [],
 		};
 		this.chats.set(threadId, chat);

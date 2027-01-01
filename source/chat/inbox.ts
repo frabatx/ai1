@@ -172,7 +172,7 @@ export class Inbox {
 
 	/** A message sent from here, unless the service already sent it back. */
 	public addOwn(message: Message): void {
-		if (this.readState.wasReceived(message.id)) return;
+		if (!this.readState.noteSent(message)) return;
 		this.change(message.threadId, threads =>
 			updateThreadByMessage(threads, message),
 		);

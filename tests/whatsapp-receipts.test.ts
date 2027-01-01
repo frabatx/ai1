@@ -9,6 +9,8 @@ import {
 	WAMessageStubType,
 	type WAMessage,
 } from 'baileys';
+import {parseLiveEvent} from '../source/connectors/whatsapp/protocol.js';
+import {ENTER, ESCAPE, FakeConnector, open} from './_fake-chat.js';
 import {
 	anna,
 	annaHidden,
@@ -328,3 +330,76 @@ test('the last outgoing message still follows one to read of the same second', a
 	t.deepEqual(getReadIds(second), ['A']);
 	t.false(await isUnread(second));
 });
+
+test.serial(
+	'a WhatsApp reply in the list does not leave the chat unread',
+	async t => {
+		const connector = new FakeConnector();
+		const {engine, getSocket, receive} = await openEngine({
+			tell(news) {
+				if (news.type !== 'live') return;
+				const event = parseLiveEvent(news.name, news.value);
+				if (event?.name === 'thread') connector.emit('thread', event.value);
+				if (event?.name === 'message') connector.emit('message', event.value);
+			},
+		});
+		t.teardown(async () => engine.finish());
+		const socket = getSocket();
+		socket.onOlderAsked = id => {
+			socket.emit('messaging-history.set', {
+				chats: [
+					{
+						id: anna,
+						endOfHistoryTransferType:
+							proto.Conversation.EndOfHistoryTransferType
+								.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+					},
+				],
+				contacts: [],
+				messages: [],
+				syncType: ON_DEMAND,
+				peerDataRequestSessionId: id,
+			});
+		};
+
+		connector.getThreads = async () => engine.getThreads('chats', page);
+		connector.getMessages = async (id, options) =>
+			engine.getMessages(id, options);
+		connector.sendText = async (id, text, {sendingId}) =>
+			engine.sendText(id, text, {sendingId});
+		connector.markAsSeen = async (id, messageId) => {
+			await engine.markAsSeen(id, messageId);
+			connector.calls.push(['seen', messageId]);
+		};
+
+		receive(makeMessage({id: 'A'}, 'Earlier', 1));
+		await engine.markAsSeen(anna, inChat(anna, 'A'));
+		const {waitFor, press, getFrame} = await open(t, connector);
+		await waitFor('Earlier');
+		await press(ENTER);
+		await waitFor('Enter send');
+		await press(ESCAPE);
+		await waitFor('u mark unread');
+		receive(makeMessage({id: 'B'}, 'A question', 2));
+		await waitFor(/>\* .*A question/);
+		await press(ENTER);
+		await waitFor('Enter send');
+		await press('My answer', ENTER);
+		await waitFor(/You +My answer/);
+		await connector.waitForCall('seen');
+		t.deepEqual(
+			socket.read.map(({id}) => id),
+			['A', 'B'],
+		);
+		await press(ESCAPE);
+		await waitFor(/> {3}.*You +My answer/);
+		t.false(getFrame().includes('>*'));
+
+		receive(makeMessage({id: 'C'}, 'Another question', 4000));
+		await waitFor(/>\* .*Another question/);
+		t.deepEqual(
+			socket.read.map(({id}) => id),
+			['A', 'B'],
+		);
+	},
+);

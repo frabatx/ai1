@@ -97,11 +97,21 @@ test.serial('messages are seen only while they are being read', async t => {
 	t.regex(getFrame(), /> Message/);
 });
 
+test.serial('reading a muted chat clears only its unread star', async t => {
+	const connector = makeConnector({alice: {muted: true, unread: true}});
+	const {waitFor, press} = await open(t, connector);
+	await waitFor(/>\*m alice/);
+	await press(ENTER);
+	await waitFor('(muted)');
+	await connector.waitForCall('seen alice');
+	await press(ESCAPE);
+	await waitFor(/> m alice/);
+});
+
 test.serial(
 	'new messages elsewhere stay on screen until that chat is opened',
 	async t => {
-		const connector = makeConnector();
-		connector.threads['primary']![2]!.muted = true;
+		const connector = makeConnector({carol: {muted: true}});
 		const {waitFor, press, getFrame} = await open(t, connector);
 		await waitFor('hello from alice');
 		await press(ENTER);
@@ -1146,6 +1156,7 @@ test.serial(
 		await press('j', 'h');
 		await waitFor('Keyboard shortcuts');
 		await waitFor(/Key +Action/);
+		await waitFor(/> selected +\* unread +m muted/);
 		await press(TAB);
 		await waitFor('Insert a suggestion');
 		await press(TAB, TAB);
