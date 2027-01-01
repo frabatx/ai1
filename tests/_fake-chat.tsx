@@ -435,8 +435,12 @@ export class FakeConnector
 	}
 }
 
-export const open = async (t: ExecutionContext, connector: FakeConnector) =>
-	openApp(t, makeHub(connector), {
+export const open = async (
+	t: ExecutionContext,
+	connector: FakeConnector,
+	info?: ServiceInfo,
+) =>
+	openApp(t, makeHub(connector, info), {
 		readClipboard: async () => connector.clipboard,
 		playVoice: connector.playVoice,
 	});

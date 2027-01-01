@@ -56,6 +56,8 @@ type OutboxOptions = {
 	readonly onChange: () => void;
 	/** Called when something new is among the messages of a chat */
 	readonly onShown: (threadId: string) => void;
+	/** From the render when the user sent it, even after leaving the chat */
+	readonly onConfirmed: (threadId: string) => void;
 	/** Called with what is left of a letter that could not be sent */
 	readonly onReturned: (threadId: string, rest: Draft) => void;
 	readonly onMessage: (text: string) => void;
@@ -120,6 +122,7 @@ export function useOutbox({
 	messages,
 	onChange,
 	onShown,
+	onConfirmed,
 	onReturned,
 	onMessage,
 	onError,
@@ -160,6 +163,7 @@ export function useOutbox({
 			return addOwnMessage(messages, message, replacedId);
 		});
 		onChange();
+		if (own.delivery === 'sent') onConfirmed(own.threadId);
 	};
 
 	const deliver = async (

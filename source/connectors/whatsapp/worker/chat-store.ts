@@ -1698,7 +1698,9 @@ export class ChatStore {
 		if (fromMe && chat.restoredSent?.id === id) chat.restoredSent = undefined;
 		if (stored.isOpened) this.setOpened(chat, id);
 		this.noteLatest(chat, stored);
-		if (!isPast) {
+		// A local reply adds nothing to the range the phone is checking.
+		// Keep its request valid. A new delivery can still extend the gap.
+		if (!isPast && !(origin === 'own' && chat.recheck)) {
 			chat.wasInterrupted = false;
 			if (check && chat.last && !chat.last.isGone) {
 				startCheck(chat, chat.last, previous ?? toLast(stored));

@@ -306,8 +306,13 @@ export class History {
 		// Also when the wait ended before the phone answered. The rows need
 		// to be in the store before we can put them in the phone's order.
 		const answer = id && this.answers.get(id);
-		if (chat && question?.check && answer)
+		if (chat && question?.check && answer && chat.recheck === question.check) {
 			this.advance(chat, question.check, answer, question.limit);
+			// A late end marker can close the gap without adding any rows.
+			// In that case add() never notified the screen.
+			if (!chat.recheck && this.late.delete(chat.id))
+				this.tellIncomplete(chat.id);
+		}
 	}
 
 	/** What was asked for a chat does not go there anymore. */

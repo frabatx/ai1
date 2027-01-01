@@ -66,12 +66,14 @@ The first time, the list appears when all its chats are there (`chat.chatsAtOnce
 
 ### Seen
 
-`useSeenMarker` marks a chat as seen only when all of these are true for half a second:
+By default, `useSeenMarker` marks a chat as seen when all of these stay true for half a second:
 
 - the terminal window has the focus (`useWindowFocus`, which asks the terminal to report it; terminals that don't are treated as focused);
 - the chat is open and nothing covers it;
 - its latest message is on screen, and the others did something that is not marked yet;
 - the chat is not a request to accept.
+
+WhatsApp enables `readOnReply`. If these conditions hold when the user sends a reply, confirmation of the send can finish that read even after `Esc` cancels the timer. The receipt is limited to the messages eligible at submission. A new gap or a later manual unread mark blocks this shortcut. If the page was incomplete, a confirmed reply can retry the check once per visit while the chat stays open. Messages returned by the check still need to appear on screen for the usual half second.
 
 A like leaves the chat to read too, without being a message: `getMessages` and the `activity` event give it apart, and marking it is what takes the chat away from those to read. A like that arrives in another chat updates the list without a notice. Marking an item marks also all that came before it: a message that the app knows of and the chat does not show stops the receipt right before it.
 
@@ -79,7 +81,7 @@ The list, the pages of messages and the live connection tell the same things at 
 
 - every request and every event takes a number from a counter (`now()`), so that an answer never cancels what arrived after it was asked for, nor a newer answer;
 - the list tells only the last thing of a chat, and after an interruption, or an `incomplete` event, something can be missing before what comes live. In both cases nothing is marked until a page of messages asked for later is on screen. A live copy of what the list told first can still have messages missing before it. If that page lacks what was already here when it was asked for, it is an old one, and another is needed;
-- the chat list can show a reply sent here before the outbox gets its id. Once the id matches, that preview no longer delays reading the incoming messages on screen. Previews from other devices still need a history check. An outgoing preview reporting the same unread messages does not add another unread mark while a receipt is on its way.
+- the chat list can show a reply sent here before the outbox gets its id. Once the id matches, that preview no longer delays reading the incoming messages on screen. Previews from other devices still need a history check. An outgoing preview reporting the same unread messages does not add another unread mark while a receipt is on its way. A list requested before the receipt completed cannot restore that mark on a confirmed local reply. Explicit unread marks still count.
 - a message that is no longer in the page a minute later was taken back, and holds the others no more, unless the page is an old one, without what came after it either;
 - for a minute after something was marked or received, an answer that says the opposite is taken as old;
 - a receipt goes out once for each item, even when `u` and the open chat ask for it together, and is tried again if the connection was down. What arrives before it is answered stays to read.

@@ -34,6 +34,8 @@ export type ServiceInfo = {
 	readonly colors: readonly [string, ...string[]];
 	/** Opt in to checking recent conversations even while live updates work. */
 	readonly historyCheckMs?: number;
+	/** A confirmed reply can finish reading the messages visible at submission. */
+	readonly readOnReply?: boolean;
 };
 
 /** A part of the list of chats */

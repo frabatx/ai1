@@ -135,6 +135,8 @@ While WhatsApp is connected, AI1 checks up to three recently visited chats, star
 
 `Live` describes the connection. When space permits, `Checked 14:32` shows when the phone last answered a history check successfully. Keep the phone connected and type `:check` in the chat, then press Enter, to check immediately. The command sends no chat text. While a check is pending or incomplete, AI1 keeps the messages and pauses automatic read receipts. The header shows `Sync delayed` and the shortcuts stay visible below.
 
+When you reply at the bottom of a synced WhatsApp chat, AI1 can finish marking the messages you saw as read even if you immediately press `Esc`. If the chat shows `Sync delayed`, keep it open. AI1 lets the check finish or retries an incomplete check once after a successful send. The `*` stays if there may still be messages you haven't seen.
+
 AI1 asks for history before the latest message it knows about. It cannot detect a message omitted from both live updates and the phone's reply, including a newer message never announced here. Compare important conversations with WhatsApp on your phone.
 
 ## Settings

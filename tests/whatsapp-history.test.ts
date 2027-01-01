@@ -1335,3 +1335,51 @@ test.serial(
 		t.deepEqual(getLive('message'), []);
 	},
 );
+
+test.serial(
+	'sending a reply keeps an in-flight check anchored to the incoming message',
+	async t => {
+		const {engine, socket, answer, messages, getLive} = await openWithPhone(3);
+		await engine.getMessages(anna, {limit: 5});
+		const calls = socket.olderAsked.length;
+		const requested = new Promise<string>(resolve => {
+			socket.onOlderAsked = id => {
+				if (socket.olderAsked.length === calls + 1) resolve(id);
+				else answer(id, []);
+			};
+		});
+		const pending = engine.getMessages(anna, {limit: 5, recheck: true});
+		const request = await requested;
+		const notices = getLive('incomplete').length;
+		await engine.sendText(anna, 'Reply', {sendingId: '1'});
+		answer(request, messages.slice(0, 2));
+		const page = await pending;
+		t.falsy(page.isIncomplete);
+		t.true(page.wasChecked);
+		t.is(page.messages.length, 4);
+		t.is(socket.olderAsked.length, calls + 1);
+		t.is(getLive('incomplete').length, notices);
+		t.deepEqual(socket.read, []);
+	},
+);
+
+test.serial(
+	'a late end marker releases a pending check even with no new messages',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, answer, getLive} = await openWithPhone(1);
+		await engine.getMessages(anna, {limit: 1});
+		let request = '';
+		socket.onOlderAsked = id => {
+			request = id;
+		};
+
+		const partial = await engine.getMessages(anna, {limit: 1, recheck: true});
+		t.true(partial.isIncomplete);
+		const notices = getLive('incomplete').length;
+		answer(request, [], End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY);
+		t.is(getLive('incomplete').length, notices + 1);
+		const complete = await engine.getMessages(anna, {limit: 1});
+		t.falsy(complete.isIncomplete);
+	},
+);

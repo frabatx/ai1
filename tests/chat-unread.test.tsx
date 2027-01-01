@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
+import {whatsapp} from '../source/connectors/whatsapp/settings.js';
 import {
 	DOWN,
 	ENTER,
@@ -737,5 +738,171 @@ test.serial(
 		await waitFor('Middle line');
 		t.false(getFrame().includes('Some messages may be missing'));
 		await connector.waitForCall('seen alice alice:Last line');
+	},
+);
+
+test.serial(
+	'a quick reply followed by Escape still marks the question on screen',
+	async t => {
+		const connector = makeConnector();
+		const {waitFor, press, getFrame} = await open(t, connector, whatsapp);
+		await waitFor(/>\* +alice/);
+		await press(ENTER);
+		await waitFor('Enter send');
+		await press('ok', ENTER, ESCAPE);
+		await waitFor(/alice +You +ok/);
+		t.regex(getFrame(), /> {3}alice/);
+		t.deepEqual(
+			connector.names().filter(call => call.startsWith('seen')),
+			['seen alice alice:hello from alice'],
+		);
+	},
+);
+
+test.serial(
+	'a confirmed WhatsApp reply retries an incomplete page and waits for the missing message',
+	async t => {
+		const connector = makeConnector();
+		const {gate, open: resume} = makeGate();
+		const first = makeMessage('alice', 'First line');
+		const middle = makeMessage('alice', 'Missed line');
+		const last = makeMessage('alice', 'Last line');
+		connector.threads['primary'] = [makeThread('alice', {lastMessage: last})];
+		connector.getMessages = async () => {
+			connector.messageRequests++;
+			if (connector.messageRequests === 1)
+				return {messages: [first, last], isIncomplete: true, cursor: undefined};
+			await gate;
+			return {messages: [first, middle, last], cursor: undefined};
+		};
+
+		const {waitFor, press, getFrame} = await open(t, connector, whatsapp);
+		await waitFor(/>\* +alice/);
+		await press(ENTER);
+		await waitFor('Sync delayed');
+		await press('Answer', ENTER);
+		await waitFor(/You +Answer +\d\d:\d\d/);
+		t.is(connector.messageRequests, 2);
+		t.true(getFrame().includes('Sync delayed'));
+		t.deepEqual(connector.names(), ['send alice Answer']);
+		resume();
+		await waitFor('Missed line');
+		await connector.waitForCall('seen alice alice:Last line');
+		t.false(getFrame().includes('Sync delayed'));
+		await press(ESCAPE);
+		await waitFor(/> {3}alice/);
+	},
+);
+
+test.serial(
+	'a WhatsApp reply does not clear a newer message while the send is waiting',
+	async t => {
+		const connector = makeConnector();
+		const {gate, open: confirm} = makeGate();
+		connector.sendText = async () => {
+			await gate;
+			return 'sent';
+		};
+
+		const {waitFor, press} = await open(t, connector, whatsapp);
+		await waitFor(/>\* +alice/);
+		await press(ENTER);
+		await waitFor('Enter send');
+		await press('ok', ENTER, ESCAPE);
+		await waitFor('u mark read');
+		connector.receive(makeMessage('alice', 'New question'));
+		confirm();
+		await waitFor(/alice +You +ok/);
+		t.deepEqual(connector.names(), ['seen alice alice:hello from alice']);
+		await waitFor(/>\* +alice/);
+	},
+);
+
+test.serial(
+	'two replies during a persistent WhatsApp gap only retry once and never send a receipt',
+	async t => {
+		const connector = makeConnector();
+		connector.getMessages = async () => {
+			connector.messageRequests++;
+			return {
+				messages: connector.messages['alice']!,
+				isIncomplete: true,
+				cursor: undefined,
+			};
+		};
+
+		const {waitFor, press} = await open(t, connector, whatsapp);
+		await waitFor(/>\* +alice/);
+		await press(ENTER);
+		await waitFor('Sync delayed');
+		await press('one', ENTER);
+		await waitFor(/You +one +\d\d:\d\d/);
+		await press('two', ENTER);
+		await waitFor(/two +\d\d:\d\d/);
+		await press(ESCAPE);
+		await waitFor(/>\* +alice +You +two/);
+		t.is(connector.messageRequests, 2);
+		t.deepEqual(connector.names(), ['send alice one', 'send alice two']);
+	},
+);
+
+test.serial(
+	'a confirmed WhatsApp reply keeps a manual unread mark made after leaving',
+	async t => {
+		const connector = makeConnector();
+		const {gate, open: confirm} = makeGate();
+		connector.sendText = async () => {
+			await gate;
+			return 'sent';
+		};
+
+		const {waitFor, press} = await open(t, connector, whatsapp);
+		await waitFor(/>\* +alice/);
+		await press(ENTER);
+		await waitFor('Enter send');
+		await press('ok', ENTER, ESCAPE);
+		await waitFor('u mark read');
+		await press('u');
+		await waitFor('Marked as read');
+		await press('u');
+		await waitFor('Marked as unread');
+		confirm();
+		await waitFor(/>\* +alice +You +ok/);
+		t.deepEqual(connector.names(), [
+			'seen alice alice:hello from alice',
+			'unread alice',
+		]);
+	},
+);
+
+test.serial(
+	'a failed quick reply does not mark the chat after Escape',
+	async t => {
+		const connector = makeConnector();
+		connector.sendProblem = new Error('Refused');
+		const {waitFor, press} = await open(t, connector, whatsapp);
+		await waitFor(/>\* +alice/);
+		await press(ENTER);
+		await waitFor('Enter send');
+		await press('ok', ENTER, ESCAPE);
+		await waitFor('Not sent to alice');
+		await waitFor(/>\* +alice/);
+		t.deepEqual(connector.names(), ['send alice ok']);
+	},
+);
+
+test.serial(
+	'a reply from an unfocused WhatsApp chat sends no receipt',
+	async t => {
+		const connector = makeConnector();
+		const {waitFor, press} = await open(t, connector, whatsapp);
+		await waitFor(/>\* +alice/);
+		await press(FOCUS_OUT, ENTER);
+		await waitFor('Enter send');
+		await press('ok', ENTER);
+		await waitFor(/You +ok +\d\d:\d\d/);
+		await press(ESCAPE);
+		await waitFor(/>\* +alice +You +ok/);
+		t.deepEqual(connector.names(), ['send alice ok']);
 	},
 );

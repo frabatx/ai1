@@ -301,7 +301,7 @@ export default function ChatView({
 	const isReadingRef = useRef(isReading);
 	isReadingRef.current = isReading;
 
-	useSeenMarker({
+	const finishReadingOnReply = useSeenMarker({
 		hub,
 		threadId: currentThread?.id,
 		messages,
@@ -496,6 +496,7 @@ export default function ChatView({
 		onError: showError,
 	});
 
+	const retriedVisitRef = useRef<number | undefined>(undefined);
 	const outbox = useOutbox({
 		hub,
 		inbox,
@@ -505,6 +506,34 @@ export default function ChatView({
 		onShown(threadId) {
 			// Another chat can be open by now, and its end would count as seen
 			if (chat.getId() === threadId) scrollViewRef.current?.scrollToEnd();
+		},
+		onConfirmed(threadId) {
+			if (!openService?.readOnReply || currentThread?.id !== threadId) return;
+			if (history.isChecking(threadId)) return;
+			if (history.isIncomplete(threadId)) {
+				// Resume the pending check once per visit. Only the normal reader
+				// can mark what the phone returns, after it appears on screen.
+				if (
+					chat.getVisit() === chat.visit &&
+					!chat.isRefreshing() &&
+					retriedVisitRef.current !== chat.visit
+				) {
+					retriedVisitRef.current = chat.visit;
+					void hub
+						.runInBackground(async () => {
+							if (
+								chat.getVisit() === chat.visit &&
+								history.isIncomplete(threadId)
+							)
+								await chat.refresh();
+						})
+						.catch(() => undefined);
+				}
+
+				return;
+			}
+
+			if (!history.isBehind(threadId)) finishReadingOnReply();
 		},
 		onReturned(threadId, rest) {
 			const isBusy = chat.getId() === threadId && attachments.isPreparing();

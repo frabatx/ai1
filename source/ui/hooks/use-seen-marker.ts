@@ -30,7 +30,7 @@ export function useSeenMarker({
 	isReading,
 	connection,
 	onSeen,
-}: SeenMarkerOptions): void {
+}: SeenMarkerOptions): () => void {
 	// The live connection is only used for messages that arrived through it
 	const markedThreadRef = useRef<string | undefined>(undefined);
 	const [failedId, setFailedId] = useState<string | undefined>(undefined);
@@ -93,4 +93,19 @@ export function useSeenMarker({
 			},
 		},
 	);
+
+	// The outbox keeps the render from when Enter was pressed. Even if Escape
+	// cancelled the timer, a confirmed reply can finish that exact read.
+	return () => {
+		if (!threadId || !receipt) return;
+		const latest = readState.getReceipt(threadId, messages);
+		if (
+			latest?.item.id !== receipt.item.id ||
+			latest.markedAt !== receipt.markedAt
+		)
+			return;
+		void readState.mark(threadId, receipt).then(onSeen, () => {
+			// Leave the star in place. The normal timer can still retry.
+		});
+	};
 }

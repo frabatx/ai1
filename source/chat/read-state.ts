@@ -45,9 +45,16 @@ type Chat = {
 	/** What the others wrote or did that was not read yet, by its id */
 	readonly unread: Map<string, News>;
 	/** When it was put among those to read without anything new */
-	marked?: {readonly at: number; readonly clock: number};
+	marked?: {
+		readonly at: number;
+		readonly clock: number;
+		/** A stale preview that may turn out to be our own reply. */
+		readonly staleReplyId?: string;
+	};
 	/** The last thing the service told of it, whoever did it */
 	latest?: Item;
+	/** When the receipt for all known unread messages was confirmed. */
+	readAt?: number;
 	/** When the list was asked for what is known of it */
 	listedAt: number;
 	/** Previews that may have a gap before them, until a page catches up. */
@@ -70,7 +77,12 @@ type Chat = {
 };
 
 /** What to tell the sender: read until `item`, which takes in `itemIds` too */
-export type Receipt = {readonly item: Item; readonly itemIds: string[]};
+export type Receipt = {
+	readonly item: Item;
+	readonly itemIds: string[];
+	/** A later manual unread mark must survive a slow reply. */
+	readonly markedAt?: number;
+};
 
 type Send = (
 	threadId: string,
@@ -124,7 +136,11 @@ export class ReadState {
 	/** Ids seen in the list or in a page, and when */
 	private readonly told = new Map<string, number>();
 	/** Messages received live or confirmed by our own outbox. */
-	private readonly delivered = new Map<string, number>();
+	private readonly delivered = new Map<
+		string,
+		{clock: number; isLocal: boolean}
+	>();
+
 	/** When each item was marked from here */
 	private readonly seenAt = new Map<string, number>();
 	private readonly pending = new Map<string, Promise<void>>();
@@ -182,9 +198,11 @@ export class ReadState {
 	 * @returns whether the list still needs the local copy
 	 */
 	public noteSent({threadId, id}: Message): boolean {
-		this.chats.get(threadId)?.listed.delete(id);
+		const chat = this.getChat(threadId);
+		chat.listed.delete(id);
+		if (chat.marked?.staleReplyId === id) chat.marked = undefined;
 		const known = this.delivered.has(id);
-		this.noteTold(this.delivered, id);
+		this.noteDelivery(id, true);
 		return !known;
 	}
 
@@ -295,7 +313,7 @@ export class ReadState {
 
 		this.changePage(chat, items, {askedAt, end: pageEnd});
 		for (const item of items) {
-			this.noteTold(this.told, item.id);
+			this.noteTold(item.id);
 			chat.latest = getLatest(chat.latest, item);
 		}
 	}
@@ -316,7 +334,7 @@ export class ReadState {
 			this.addItem(chat, message, 'live');
 		}
 
-		this.noteTold(this.delivered, id);
+		this.noteDelivery(id, false);
 		chat.latest = getLatest(chat.latest, toItem(message));
 		return !isRepeated && chat.unread.has(id);
 	}
@@ -363,7 +381,13 @@ export class ReadState {
 		const items = [...others.filter(item => isReadable(item)), ...news];
 		let last: Item | undefined;
 		for (const item of items) last = getLatest(last, item);
-		return last && {item: last, itemIds: items.map(({id}) => id)};
+		return (
+			last && {
+				item: last,
+				itemIds: items.map(({id}) => id),
+				markedAt: chat.marked?.at,
+			}
+		);
 	}
 
 	/**
@@ -411,6 +435,7 @@ export class ReadState {
 		}
 
 		if (chat.marked && chat.marked.at < sentAt) chat.marked = undefined;
+		if (!this.isUnread(threadId)) chat.readAt = this.now();
 	}
 
 	/**
@@ -508,10 +533,19 @@ export class ReadState {
 		const last = lastMessage && toItem(lastMessage);
 		if (unread) {
 			const seenAt = last && this.seenAt.get(last.id);
-			// Only the phone can have put it back, and not at the same time
+			// A list requested before the receipt completed may already show
+			// our reply. Ignore its unread flag only once we know the reply id.
+			const staleReplyId =
+				!isMarkedUnread &&
+				lastMessage?.isOutgoing &&
+				askedAt < (chat.readAt ?? 0)
+					? lastMessage.id
+					: undefined;
 			const isOld =
-				seenAt !== undefined &&
-				(!isMarkedUnread || Date.now() - seenAt < SETTLE_MS);
+				(seenAt !== undefined &&
+					(!isMarkedUnread || Date.now() - seenAt < SETTLE_MS)) ||
+				(staleReplyId !== undefined &&
+					this.delivered.get(staleReplyId)?.isLocal === true);
 			if (
 				seenAt === undefined &&
 				lastMessage &&
@@ -521,13 +555,14 @@ export class ReadState {
 				this.addItem(chat, lastMessage, 'list', askedAt);
 			} else if (
 				!isOld &&
+				(!chat.marked || chat.marked.staleReplyId !== undefined) &&
 				(isMarkedUnread === true ||
 					!lastMessage?.isOutgoing ||
 					chat.unread.size === 0)
 			) {
 				// An outgoing preview can still report the incoming messages
 				// whose receipt is in flight. Don't add a second unread flag.
-				chat.marked ??= {at: askedAt, clock: 0};
+				chat.marked = {at: askedAt, clock: 0, staleReplyId};
 			}
 		} else {
 			// Read, here or on the phone, but for what the list does not know yet
@@ -548,7 +583,7 @@ export class ReadState {
 				this.addRecent(chat, last);
 			}
 
-			this.noteTold(this.told, last.id);
+			this.noteTold(last.id);
 			chat.latest = getLatest(chat.latest, last);
 			const isInPage = chat.page !== undefined && askedAt < chat.page.askedAt;
 			if (
@@ -603,15 +638,23 @@ export class ReadState {
 		return recent.filter(told => !isLongAgo(told));
 	}
 
-	private noteTold(memory: Map<string, number>, id: string): void {
-		remember(memory, id, memory.get(id) ?? Date.now());
+	private noteTold(id: string): void {
+		remember(this.told, id, this.told.get(id) ?? Date.now());
+	}
+
+	private noteDelivery(id: string, isLocal: boolean): void {
+		const previous = this.delivered.get(id);
+		remember(this.delivered, id, {
+			clock: previous?.clock ?? Date.now(),
+			isLocal: isLocal || previous?.isLocal === true,
+		});
 	}
 
 	/** Whether something was known before an event that says too little. */
 	private wasToldBefore({id}: Item, {clock}: {clock: number}): boolean {
 		const toldAt = Math.min(
 			this.told.get(id) ?? Infinity,
-			this.delivered.get(id) ?? Infinity,
+			this.delivered.get(id)?.clock ?? Infinity,
 		);
 		// What came right before can be what the event is about
 		return toldAt < clock - SAME_NEWS_MS;

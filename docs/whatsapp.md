@@ -73,6 +73,8 @@ The check looks for the earlier message in the same chat, a message from a previ
 
 Baileys can ask the phone to recover a new message before AI1 sees any sign of it. These replies count as incoming messages. Replies to AI1's own history requests stay in the history and do not produce new message notifications.
 
+Sending a reply keeps the current check anchored to the same message. A new delivery can still extend the gap. If the phone confirms the beginning of the conversation after a timeout, AI1 refreshes the chat even when the answer contains no messages.
+
 While a check is pending or incomplete, the header shows `Sync delayed` and automatic read receipts wait. The bottom row stays available for shortcuts. Type `:check` or reopen the chat to retry. The phone can omit a message without saying so. In that case there may be no way to detect the gap.
 
 After reconnection the open chat checks its recent page even without a new delivery. The same check runs on `:check` and on a timer while connected. It starts at the latest known message and asks the phone for earlier messages down to the start of the recent page, subject to the usual request limits. A restarted worker with no earlier boundary stops once it has filled the requested page. This can recover a missing middle message. It cannot discover a newer message that left no trace on this device or verify the entire account.
@@ -108,7 +110,7 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 
 ## What the others see
 
-- Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`, and only until the message that was really seen. What is to read is known by its id (`Chat.missed`), also when it is no longer in memory or the app was closed: each is told once, and seeing one never reads another. Of the ones beyond the latest 100, only those that came back from the phone are told. Writing in a chat doesn't tell that you have read it. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
+- Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`, and only until the message that was really seen. What is to read is known by its id (`Chat.missed`), also when it is no longer in memory or the app was closed: each is told once, and seeing one never reads another. Of the ones beyond the latest 100, only those that came back from the phone are told. Typing alone sends no receipt. A confirmed reply can finish reading messages visible at the bottom of a synced chat when you pressed Enter, even if you immediately returned to the list. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
 - The app never says that you are online or writing. The library did say it when your profile name changed: `patches/` fixes that.
 - While the app is open a signal without contents goes to WhatsApp every 30 seconds to keep the connection open. Recent history checks can also contact the phone during idle time.
 - They can't tell that you wrote from here, but your phone lists AI1 among the linked devices.

@@ -9,6 +9,7 @@ import {
 	WAMessageStubType,
 	type WAMessage,
 } from 'baileys';
+import {whatsapp} from '../source/connectors/whatsapp/settings.js';
 import {parseLiveEvent} from '../source/connectors/whatsapp/protocol.js';
 import {ENTER, ESCAPE, FakeConnector, open} from './_fake-chat.js';
 import {
@@ -341,11 +342,13 @@ test.serial(
 				const event = parseLiveEvent(news.name, news.value);
 				if (event?.name === 'thread') connector.emit('thread', event.value);
 				if (event?.name === 'message') connector.emit('message', event.value);
+				if (event?.name === 'incomplete')
+					connector.emit('incomplete', event.value);
 			},
 		});
 		t.teardown(async () => engine.finish());
 		const socket = getSocket();
-		socket.onOlderAsked = id => {
+		const answerCheck = (id: string) => {
 			socket.emit('messaging-history.set', {
 				chats: [
 					{
@@ -362,6 +365,7 @@ test.serial(
 			});
 		};
 
+		socket.onOlderAsked = answerCheck;
 		connector.getThreads = async () => engine.getThreads('chats', page);
 		connector.getMessages = async (id, options) =>
 			engine.getMessages(id, options);
@@ -374,7 +378,7 @@ test.serial(
 
 		receive(makeMessage({id: 'A'}, 'Earlier', 1));
 		await engine.markAsSeen(anna, inChat(anna, 'A'));
-		const {waitFor, press, getFrame} = await open(t, connector);
+		const {waitFor, press, getFrame} = await open(t, connector, whatsapp);
 		await waitFor('Earlier');
 		await press(ENTER);
 		await waitFor('Enter send');
@@ -401,5 +405,31 @@ test.serial(
 			socket.read.map(({id}) => id),
 			['A', 'B'],
 		);
+
+		// The user writes while the phone checks the conversation.
+		const asked = new Promise<string>(resolve => {
+			socket.onOlderAsked = id => {
+				resolve(id);
+			};
+		});
+		await press(ENTER);
+		await waitFor('Enter send');
+		await press(':check', ENTER);
+		await waitFor('Sync delayed');
+		await press('Second reply', ENTER);
+		await waitFor(/You +Second reply +\d\d:\d\d/);
+		t.deepEqual(
+			socket.read.map(({id}) => id),
+			['A', 'B'],
+		);
+		answerCheck(await asked);
+		await connector.waitForCall('seen', 2);
+		t.false(getFrame().includes('Sync delayed'));
+		t.deepEqual(
+			socket.read.map(({id}) => id),
+			['A', 'B', 'C'],
+		);
+		await press(ESCAPE);
+		await waitFor(/> {3}.*You +Second reply/);
 	},
 );

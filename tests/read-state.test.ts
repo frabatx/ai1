@@ -904,3 +904,57 @@ test.serial(
 		t.is(show(), 'next');
 	},
 );
+
+for (const confirmation of ['before receipt', 'before list', 'after list']) {
+	test.serial(
+		`an old list cannot revive unread on a reply confirmed ${confirmation}`,
+		async t => {
+			const incoming = makeItem('question', 1);
+			const reply = makeItem('answer', 2, own);
+			const local = {...reply, delivery: 'sent' as const};
+			const {inbox, read, show, load} = makeInbox(makeThread(incoming, true));
+			if (confirmation === 'before receipt') inbox.addOwn(local);
+			const askedAt = inbox.now();
+			t.is(await read(incoming), 'question');
+			if (confirmation === 'before list') inbox.addOwn(local);
+			load([makeThread(reply, true)], askedAt);
+			if (confirmation === 'after list') inbox.addOwn(local);
+			t.is(show(), 'answer');
+			load([makeThread(reply, true, {isMarkedUnread: true})]);
+			t.is(show(), '*answer');
+		},
+	);
+}
+
+test.serial(
+	'a newer unread flag survives a late reply confirmation',
+	async t => {
+		const incoming = makeItem('question', 1);
+		const reply = makeItem('answer', 2, own);
+		const {inbox, read, show, load} = makeInbox(makeThread(incoming, true));
+		const askedAt = inbox.now();
+		await read(incoming);
+		load([makeThread(reply, true)], askedAt);
+		t.is(show(), '*answer');
+		load([makeThread(reply, true, {isMarkedUnread: true})]);
+		inbox.addOwn({...reply, delivery: 'sent'});
+		t.is(show(), '*answer');
+	},
+);
+
+test.serial(
+	'an old list can show the first of two confirmed replies',
+	async t => {
+		const incoming = makeItem('question', 1);
+		const first = makeItem('first', 2, own);
+		const second = makeItem('second', 3, own);
+		const {inbox, read, show, load} = makeInbox(makeThread(incoming, true));
+		inbox.addOwn({...first, delivery: 'sent'});
+		const askedAt = inbox.now();
+		await read(incoming);
+		inbox.addOwn({...second, delivery: 'sent'});
+		load([makeThread(first, true)], askedAt);
+		t.false(inbox.readState.isUnread('a'));
+		t.false(show().startsWith('*'));
+	},
+);
