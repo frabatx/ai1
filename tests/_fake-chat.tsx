@@ -179,6 +179,7 @@ export class FakeConnector
 	];
 
 	readonly settings = [];
+	videoCall?: Connector['videoCall'];
 	updateTyping?: Connector['updateTyping'];
 	maxMediaTogether = 1;
 	calls: Call[] = [];

@@ -1,6 +1,7 @@
 import type {MediaDownload} from '../media/media-download.js';
 import type {MediaToSend, MediaView} from '../media/to-send.js';
 import type {AppSetting} from '../utils/app-settings.js';
+import type {VideoCall} from './video-call.js';
 import type {Mention} from './mentions.js';
 import type {
 	Media,
@@ -181,6 +182,8 @@ export type Connector = {
 		isLive: boolean,
 	) => Promise<void>;
 	readonly markAsUnread: (threadId: string) => Promise<void>;
+	/** Preparing the prompt must never call someone or access devices. */
+	readonly videoCall?: (threadId: string) => VideoCall | undefined;
 	/** Whether the hint was sent. The other device may still ignore it. */
 	readonly updateTyping?: (
 		threadId: string,

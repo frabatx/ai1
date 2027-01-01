@@ -313,6 +313,22 @@ export class Engine implements WorkerMethods {
 		return this.store.toThread(this.getPerson(personId));
 	}
 
+	public callTarget(
+		threadId: string,
+	): {socket: Socket; address: string} | undefined {
+		if (!this.isConnected || this.isClosed) return undefined;
+		const chat = this.store.lookUp(threadId);
+		if (!chat || chat.hasLeft || chat.isGroup) return undefined;
+		const address = this.store.getRecipient(chat);
+		if (
+			!address ||
+			this.people.isMe(address) ||
+			(!isHiddenJid(address) && !isPhoneJid(address))
+		)
+			return undefined;
+		return {socket: this.socket, address};
+	}
+
 	/** Only the current owner can receive presence, just as for a message. */
 	public async updateTyping(
 		threadId: string,

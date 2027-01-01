@@ -197,6 +197,11 @@ export class Hub extends EventEmitter<HubEvents> {
 		return connector.acceptRequest(id);
 	}
 
+	public videoCall(threadId: string) {
+		const {connector, id} = this.find(threadId);
+		return connector.videoCall?.(id);
+	}
+
 	public async markAsSeen(
 		threadId: string,
 		messageId: string,

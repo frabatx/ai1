@@ -37,19 +37,23 @@ From then on `ai1` opens your chats. To log in again, or with another account: `
 
 A link hidden behind other words is written next to them: `here (https://example.com)`.
 
+### Experimental video calls
+
+Use `:videocall` in a conversation with another person. The connected client handles Telegram requests and matches updates by call ID. A separate NTgCalls process handles the devices, key exchange and relayed media for one call. It receives no Telegram session. Leaving the call terminates the process and discards the call, including when its ID arrives late. See [video calls](guide.md#video-calls).
+
 ## What does not, and why
 
-| What                                                          | Why                                                                                                 |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Secret chats                                                  | They live only on the phone that started them                                                       |
-| Animated and video stickers                                   | The chat shows the supplied still, or the emoji when there is no still                              |
-| Voice messages and files to open once                         | They are gone as soon as they are opened: the app only says that there is one                       |
-| Calls, stories, polls to answer, games, payments, bot buttons | The app says what they are. Open them from the phone                                                |
-| Topics of the big groups                                      | All of them are together, as one chat                                                               |
-| Drafts                                                        | Those written here stay here, those of the phone stay there                                         |
-| Chats moved to another folder on the phone                    | New folders and names change at once. Which chats are in them is seen when the list is loaded again |
-| Files that are not photos or videos                           | They can be saved, not sent                                                                         |
-| Who has read in a group                                       | Telegram says that someone did, not who: the app says nothing                                       |
+| What                                                                      | Why                                                                                                 |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Secret chats                                                              | They live only on the phone that started them                                                       |
+| Animated and video stickers                                               | The chat shows the supplied still, or the emoji when there is no still                              |
+| Voice messages and files to open once                                     | They are gone as soon as they are opened: the app only says that there is one                       |
+| Past call notices, stories, polls to answer, games, payments, bot buttons | The app says what they are. Open them from the phone                                                |
+| Topics of the big groups                                                  | All of them are together, as one chat                                                               |
+| Drafts                                                                    | Those written here stay here, those of the phone stay there                                         |
+| Chats moved to another folder on the phone                                | New folders and names change at once. Which chats are in them is seen when the list is loaded again |
+| Files that are not photos or videos                                       | They can be saved, not sent                                                                         |
+| Who has read in a group                                                   | Telegram says that someone did, not who: the app says nothing                                       |
 
 ## What stays on the computer
 

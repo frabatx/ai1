@@ -38,9 +38,17 @@ AI1 keeps incoming typing indicators in memory for up to six seconds after the l
 
 WhatsApp shares typing by default. AI1 sends the chat address and a start or pause signal. Draft text and individual keystrokes stay on your computer. Turn off **Share typing** (`whatsapp.sendTyping`) to receive updates without sharing your own. AI1 sends no typing indicators on Instagram or Telegram.
 
+## Video calls
+
+Opening `:videocall` does not access devices or contact the other person. Confirming with `c` can start capture **before** the other person answers. Mute stops sending audio while the camera remains on and the microphone device may still be open. End the call with `Esc`. AI1 does not save a recording. The service and the other participant may keep call history.
+
+Call media use separate transports from the messaging connections below. Telegram requests relays and disables direct peer connections in NTgCalls. WhatsApp's isolated worker handles call signalling and media encryption. During a confirmed call only, AI1 opens native data channels to relay addresses supplied by the worker. The relay transport uses the library's certificate fingerprint. AI1 restricts the ports and excludes local and reserved IPv4 ranges. The media libraries and FFmpeg process untrusted incoming audio or video. Use current versions.
+
+For Instagram, `o` passes the conversation URL to your default browser. It may keep the URL in its history and use a different Instagram account. AI1 passes no login credentials.
+
 ## While they travel
 
-Every connection to Instagram and WhatsApp is checked, whichever library opens it (`connectors/secure-connections.ts`):
+The HTTPS and WebSocket connections for Instagram and WhatsApp messages are checked (`connectors/secure-connections.ts`):
 
 - the server must be one of that service (`connectors/instagram/known-servers.ts`, `connectors/whatsapp/worker/network.ts`);
 - its certificate must come from one of the public authorities that Node.js brings with it, not from one added to the computer, and must belong to Meta.

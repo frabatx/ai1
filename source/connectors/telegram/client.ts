@@ -1,6 +1,7 @@
 import {EventEmitter} from 'node:events';
 import type {tl, UpdatesManagerParams} from '@mtcute/core';
 import type {BaseTelegramClient} from '@mtcute/core/client.js';
+import type {VideoCall} from '../../chat/video-call.js';
 import type {
 	ConnectionStatus,
 	Connector,
@@ -24,6 +25,7 @@ import {alreadyOpenedMessage} from '../../chat/view-once.js';
 import type {MediaDownload} from '../../media/media-download.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {createContextualLogger} from '../../utils/logger.js';
+import {TelegramVideoCall} from './video-call.js';
 import {ChatLists, loadChats} from './chat-lists.js';
 import {toUser, type ChatGroup} from './chats.js';
 import {TelegramConnection} from './connection.js';
@@ -85,6 +87,7 @@ export class TelegramClient
 	private readonly live: LiveUpdates;
 	private readonly sender: Sender;
 	private readonly key: string;
+	private currentCall: TelegramVideoCall | undefined;
 	private problem: string | undefined;
 
 	constructor(
@@ -129,9 +132,11 @@ export class TelegramClient
 			this.library,
 			{
 				onStatus: (status, reason) => {
+					if (status !== 'connected') this.currentCall?.end();
 					this.emit('status', status, reason);
 				},
 				onUpdate: (update, peers) => {
+					this.currentCall?.update(update);
 					this.live.handle(update, peers);
 				},
 				onStart: async () => this.start(),
@@ -178,6 +183,7 @@ export class TelegramClient
 
 	/** To call when leaving: the live connection would keep the app open. */
 	public async close(): Promise<void> {
+		this.currentCall?.end();
 		await this.connection.close();
 	}
 
@@ -418,6 +424,28 @@ export class TelegramClient
 
 			return this.sender.sendMedia(threadId, media, view);
 		});
+	}
+
+	public videoCall(threadId: string): VideoCall | undefined {
+		if (this.access.memory.people.get(threadId)?.kind !== 'person')
+			return undefined;
+		return {
+			kind: 'native',
+			start: async context => {
+				context.signal.throwIfAborted();
+				if (this.currentCall) throw new Error('Already in a call');
+				const call = new TelegramVideoCall(this.access, threadId, context);
+				this.currentCall = call;
+				context.signal.addEventListener(
+					'abort',
+					() => {
+						this.currentCall = undefined;
+					},
+					{once: true},
+				);
+				await call.start();
+			},
+		};
 	}
 
 	public async sendReaction(

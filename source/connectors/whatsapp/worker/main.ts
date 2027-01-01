@@ -39,6 +39,8 @@ const send = async (message: WorkerMessage): Promise<void> =>
 const getCode = (error: unknown) =>
 	error instanceof Problem ? error.code : 'failed';
 
+const {OutgoingCall} = await import('./video-call.js');
+let video: InstanceType<typeof OutgoingCall> | undefined;
 let engine: Engine | undefined;
 let lastSaveId = 0;
 const saving = new Map<number, (isSaved: boolean) => void>();
@@ -102,6 +104,38 @@ process.on('message', (message: AppMessage) => {
 				},
 			});
 			engine.start();
+			return;
+		}
+
+		case 'video': {
+			const {event, id} = message;
+			if (event.kind === 'start') {
+				const target = engine?.callTarget(event.threadId);
+				if (!target || video) {
+					void send({type: 'video', id, event: {kind: 'ended'}});
+					return;
+				}
+
+				let queued = 0;
+				video = new OutgoingCall(id, reply => {
+					if ('data' in reply) {
+						if (queued > 2 * 1024 * 1024) {
+							if (video?.id === id) video.receive({kind: 'stop'});
+							return;
+						}
+
+						queued += reply.data.byteLength;
+						void send({type: 'video', id, event: reply}).then(() => {
+							queued -= reply.data.byteLength;
+						});
+						return;
+					}
+
+					if (reply.kind === 'ended' && video?.id === id) video = undefined;
+					void send({type: 'video', id, event: reply});
+				});
+				void video.start(target);
+			} else if (video?.id === id) video.receive(event);
 			return;
 		}
 

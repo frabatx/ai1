@@ -7,8 +7,10 @@ import type {
 	DirectThreadFeedResponseItemsItem,
 	UserRepositorySearchResponseUsersItem,
 } from 'instagram-private-api';
+import open from 'open';
 import Fuse from 'fuse.js';
 import type {IgApiClientExt, RealtimeClient} from 'instagram_mqtt';
+import type {VideoCall} from '../../chat/video-call.js';
 import type {
 	ConnectionStatus,
 	Connector,
@@ -142,6 +144,7 @@ export class InstagramClient
 	/** Names of people, by their id */
 	private readonly usernames = new Map<string, string>();
 
+	private readonly webThreads = new Map<string, string>();
 	private readonly inboxPagers = new Map<string, InboxPager>();
 	private searchable: {threads: Thread[]; loadedAt: number} | undefined;
 
@@ -359,6 +362,18 @@ export class InstagramClient
 
 	public download({ref}: MediaFile): MediaDownload {
 		return startDownload(signal => fetchMedia(ref, signal));
+	}
+
+	public videoCall(threadId: string): VideoCall | undefined {
+		if (this.isRequest(threadId) || !/^\d{1,50}$/.test(threadId))
+			return undefined;
+		const webId = this.webThreads.get(threadId) ?? threadId;
+		return {
+			kind: 'external',
+			async open() {
+				await open(`https://www.instagram.com/direct/t/${webId}/`);
+			},
+		};
 	}
 
 	public getWebAddress({ref}: MediaFile): string {
@@ -911,6 +926,8 @@ export class InstagramClient
 		thread: DirectInboxFeedResponseThreadsItem,
 		askedAt: number,
 	): Thread {
+		if (thread.thread_v2_id && /^\d{1,50}$/.test(thread.thread_v2_id))
+			this.webThreads.set(thread.thread_id, thread.thread_v2_id);
 		this.noteRequest(thread.thread_id, thread.pending, askedAt);
 		return {
 			id: thread.thread_id,

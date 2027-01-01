@@ -14,6 +14,7 @@ import type {
 import type {Photo} from '../../media/photo.js';
 import type {MediaView, Video} from '../../media/to-send.js';
 import {sanitizeText} from '../../utils/safe-content.js';
+import {callEvent, type CallInput} from './call-protocol.js';
 
 /**
  * What the app and the process that talks to WhatsApp say to each other. That
@@ -418,6 +419,7 @@ const workerMessage = zod.discriminatedUnion('type', [
 		name: zod.enum(Object.keys(liveEvents) as [LiveEventName]),
 		value: zod.unknown(),
 	}),
+	zod.object({type: zod.literal('video'), id: requestId, event: callEvent}),
 	/** A piece of a photo, a video or a file, and its end */
 	zod.object({
 		type: zod.literal('piece'),
@@ -434,6 +436,7 @@ export type WorkerMessage = zod.infer<typeof workerMessage>;
 
 /** What the app says to the process: there is nobody else it listens to */
 export type AppMessage =
+	| {readonly type: 'video'; readonly id: number; readonly event: CallInput}
 	| {readonly type: 'ping'}
 	| {
 			readonly type: 'start';

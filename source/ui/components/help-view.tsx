@@ -32,6 +32,10 @@ function sections(vim: boolean): Section[] {
 			[
 				['Enter', 'Send, or recover a waiting message on an empty line'],
 				['Tab', 'Move to messages when no attachments are waiting'],
+				[
+					':videocall',
+					'c call, o open externally, m mute, Esc cancel or hang up',
+				],
 				[':help', 'Show this guide. A plain h stays in your text'],
 				[
 					'Esc',

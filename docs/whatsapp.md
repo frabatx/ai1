@@ -87,6 +87,12 @@ If the phone is off or doesn't answer, the app says that they are only there. Th
 
 In memory there are at most 5000 messages, in all the chats together. Beyond that the oldest ones go away, starting from the chats you used the longest ago, and are asked to the phone again if you go back there. With thousands of chats this can be their last message too, which is asked again when the list shows them. Only the chat where you are going back can have more.
 
+## Outgoing video calls
+
+After confirmation, the app checks that FFmpeg receives both camera and microphone input. The worker resolves the current recipient of the conversation and rejects groups, the user's own account and stale addresses. It uses Baileys VoIP for the offer, call state, encryption and media. Capture data goes to the worker only once the call is active.
+
+The worker still has no native add-on or child process permission. The app supplies FFmpeg and the native relay transport. Each call has a separate identifier. Late events cannot reach the next call. The transport currently accepts IPv4 relay addresses on ports 3478 and 3480. Other relay configurations may fail. See [video calls](guide.md#video-calls).
+
 ## What works
 
 - Contact names come from WhatsApp at startup. A saved name takes priority over history, group details and the person's own profile name (shown with `~`). A partial sync cannot erase a saved name. A contact removal from the phone clears it. A late name or confirmed link between a number and a hidden id refreshes the chat title, loaded messages and quotes.
@@ -104,7 +110,7 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 
 - **View once**: WhatsApp gives them only to the phone, most of the time. The app says that one has come. When it does come here it opens once, and who sent it is told. One sign of protection is enough, even on a missing message or a later copy. It also stops downloads through an earlier, ordinary photo link. When two chats become one, what was opened in either stays closed. The process remembers the last 5000 openings in memory. After a restart it relies on the phone to say what was opened.
 - **Several photos in one message**: for WhatsApp each is a message, and only some of them could arrive.
-- **Polls, contacts, places, events and calls** are only told in words.
+- **Polls, contacts, places, events and past call notices** are only told in words.
 - **Channels and statuses**, also those of a group, are left out.
 - **Previews of links**: making them means opening the site, which would know about you.
 

@@ -15,6 +15,8 @@ import {
 	useWindowSize,
 	type Key,
 } from 'ink';
+import type {VideoCall} from '../../chat/video-call.js';
+import CallView from '../components/call-view.js';
 import type {Message, Thread} from '../../chat/types.js';
 import AttachmentsView from '../components/attachments-view.js';
 import MessageList from '../components/message-list.js';
@@ -166,6 +168,7 @@ export default function ChatView({
 	const [menu, setMenu] = useState<'mention' | 'emoji'>();
 	const [isReacting, setIsReacting] = useState(false);
 
+	const [call, setCall] = useState<{thread: Thread; plan: VideoCall}>();
 	const [isHelpOpen, setIsHelpOpen] = useState(false);
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
@@ -273,7 +276,8 @@ export default function ChatView({
 
 	/** What is in front of the rest: the keys go only there */
 	const getMode = () => {
-		if (isHelpOpen || isSettingsOpen || media.shown) return 'overlay';
+		if (call !== undefined || isHelpOpen || isSettingsOpen || media.shown)
+			return 'overlay';
 		if (list.isStarting) return 'starting';
 		if (!currentThread) return search.mode ? 'search' : 'list';
 		if (viewOnce) return 'view-once';
@@ -580,6 +584,10 @@ export default function ChatView({
 			viewNumbers,
 			clearSelection() {
 				select(undefined);
+			},
+			onVideoCall(plan) {
+				voice.pause();
+				setCall({thread, plan});
 			},
 			onOpenMessage: media.open,
 			onOpenHelp() {
@@ -1281,6 +1289,17 @@ export default function ChatView({
 	);
 
 	const renderOverlay = () => {
+		if (call)
+			return (
+				<CallView
+					plan={call.plan}
+					service={hub.getService(call.thread.id).name}
+					title={call.thread.title}
+					onClose={() => {
+						setCall(undefined);
+					}}
+				/>
+			);
 		if (isHelpOpen)
 			return (
 				<HelpView

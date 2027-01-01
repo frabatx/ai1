@@ -40,6 +40,12 @@ With more than one service the first number has the chats of all of them togethe
 - **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Photos, stickers, videos, posts, reels and stories have a thin frame (`PixelFrame`) in the colours of their service. The frame follows the proportions of the loaded thumbnail and leaves room for the label, time and composer. Medium previews fit within 34 columns and 12 rows, large ones within 40 columns and 16 rows. Small thumbnails have no frame. Narrow windows show only the description. Kitty and iTerm2 receive the same dimensions in terminal cells as the inside of the frame, so zooming keeps the picture within the border. The number in brackets is the one for `:view` and never changes while the chat is open.
 - **Last row**: the keys that work at that moment, or for a few seconds the result of the last action.
 
+## Video calls
+
+`:videocall` pauses voice playback and opens a full-screen confirmation for the current conversation. The connector supplies the action. Only `c` starts a native call and only `o` opens an external chat. Neither Enter nor a repeated confirmation can start a second call.
+
+The screen owns an abort signal. Cancelling, hanging up, losing the connection or leaving the screen releases the devices. During a call `m` toggles mute and `Esc` hangs up. Remote video is fitted to the terminal after rotation. Kitty draws RGB frames and other terminals use coloured half blocks. The display skips frames when the terminal is slow.
+
 ## Behavior
 
 ### The right chat

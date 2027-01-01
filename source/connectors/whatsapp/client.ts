@@ -1,6 +1,7 @@
 import {Buffer} from 'node:buffer';
 import {EventEmitter} from 'node:events';
 import {Jimp} from 'jimp';
+import type {VideoCall} from '../../chat/video-call.js';
 import type {
 	ConnectionStatus,
 	MessagePageOptions,
@@ -24,6 +25,7 @@ import {startDownload, type MediaDownload} from '../../media/media-download.js';
 import type {Photo} from '../../media/photo.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {createContextualLogger} from '../../utils/logger.js';
+import {startVideoCall} from './video-call.js';
 import {
 	WhatsAppAccount,
 	type AccountNews,
@@ -210,6 +212,20 @@ export class WhatsAppClient
 
 	public async acceptRequest(): Promise<void> {
 		throw new Error('WhatsApp has no requests to accept');
+	}
+
+	public videoCall(threadId: string): VideoCall | undefined {
+		if (
+			this.isClosed ||
+			this.status !== 'connected' ||
+			threadId.endsWith('@g.us')
+		)
+			return undefined;
+		return {
+			kind: 'native',
+			start: async context =>
+				startVideoCall(this.account.getProcess(), threadId, context),
+		};
 	}
 
 	public async updateTyping(

@@ -1,4 +1,5 @@
 import {EventEmitter} from 'node:events';
+import type {VideoCall} from '../chat/video-call.js';
 import type {
 	Connector,
 	ConnectorEvents,
@@ -81,6 +82,35 @@ export class DemoConnector
 
 	public getUsername(): string {
 		return ME;
+	}
+
+	public videoCall(): VideoCall {
+		return {
+			kind: 'native',
+			simulated: true,
+			async start(context) {
+				context.controls(async () => {});
+				context.status('Connected');
+				const pixels = new Uint8Array(64 * 48 * 1.5).fill(128);
+				let phase = 0;
+				const draw = () => {
+					for (let i = 0; i < 64 * 48; i++)
+						pixels[i] = 32 + (((i % 64) + phase) % 64) * 3;
+					phase++;
+					context.picture({pixels, width: 64, height: 48, rotation: 0});
+				};
+
+				draw();
+				const timer = setInterval(draw, 200);
+				context.signal.addEventListener(
+					'abort',
+					() => {
+						clearInterval(timer);
+					},
+					{once: true},
+				);
+			},
+		};
 	}
 
 	public getStatus() {

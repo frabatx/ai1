@@ -4,6 +4,7 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import {findAppFile} from '../../utils/app-files.js';
+import type {CallEvent, CallInput} from './call-protocol.js';
 import {WhatsAppError} from './problems.js';
 import {
 	getUploadTime,
@@ -100,7 +101,7 @@ type Download = {
 /** What it says that is not the answer to something asked */
 export type WorkerNews = Exclude<
 	WorkerMessage,
-	{type: 'ready' | 'pong' | 'answer' | 'failure' | 'piece' | 'end'}
+	{type: 'ready' | 'pong' | 'answer' | 'failure' | 'piece' | 'end' | 'video'}
 >;
 
 export type WorkerOptions = {
@@ -128,6 +129,7 @@ export class WorkerProcess {
 	private probeTimer?: NodeJS.Timeout;
 	/** Once it really is over */
 	private readonly gone: Promise<void>;
+	private video: {id: number; receive: (event: CallEvent) => void} | undefined;
 	private lastId = 0;
 	/** Nothing is asked to it anymore, and nothing it says counts */
 	private isOver = false;
@@ -155,6 +157,44 @@ export class WorkerProcess {
 		this.child.once('exit', () => {
 			this.end();
 		});
+	}
+
+	public startVideo(
+		threadId: string,
+		signal: AbortSignal,
+		receive: (event: CallEvent) => void,
+	): (event: CallInput) => void {
+		signal.throwIfAborted();
+		if (this.video !== undefined || this.isOver)
+			throw new WhatsAppError('not-connected');
+		const id = ++this.lastId;
+		this.video = {id, receive};
+		let queued = 0;
+		const send = (event: CallInput) => {
+			if (this.video?.id !== id) return;
+			if ('data' in event) {
+				if (queued > 1024 * 1024) {
+					receive({kind: 'ended'});
+					return;
+				}
+
+				queued += event.data.byteLength;
+				this.send({type: 'video', id, event}, () => {
+					queued -= event.data.byteLength;
+				});
+			} else this.send({type: 'video', id, event});
+		};
+
+		signal.addEventListener(
+			'abort',
+			() => {
+				send({kind: 'stop'});
+				if (this.video?.id === id) this.video = undefined;
+			},
+			{once: true},
+		);
+		send({kind: 'start', threadId});
+		return send;
 	}
 
 	public async call<Name extends MethodName>(
@@ -234,10 +274,10 @@ export class WorkerProcess {
 		return this.gone;
 	}
 
-	private send(message: AppMessage): void {
+	private send(message: AppMessage, done: () => void = () => {}): void {
 		if (this.isOver || !this.child.connected) return;
 		// If it is no longer there, `exit` comes too
-		this.child.send(message, () => {});
+		this.child.send(message, done);
 	}
 
 	/** A slow phone is no reason to replace the process. Ask it locally first. */
@@ -298,6 +338,11 @@ export class WorkerProcess {
 				this.settleCall(message.id, ({reject}) => {
 					reject(new WhatsAppError(message.code));
 				});
+				return;
+			}
+
+			case 'video': {
+				if (this.video?.id === message.id) this.video.receive(message.event);
 				return;
 			}
 
@@ -376,6 +421,8 @@ export class WorkerProcess {
 	/** Nobody is left waiting for an answer that cannot come. */
 	private settle(): void {
 		clearTimeout(this.probeTimer);
+		this.video?.receive({kind: 'ended'});
+		this.video = undefined;
 		clearTimeout(this.startTimer);
 		for (const id of this.waiting.keys()) {
 			this.settleCall(id, ({method, reject}) => {

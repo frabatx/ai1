@@ -9,6 +9,7 @@ import {
 	makeGate,
 	makeMessage,
 	open,
+	openAlice,
 } from './_fake-chat.js';
 
 const isGone = (text: string) => new RegExp(`^(?![^]*${text})`);
@@ -128,3 +129,61 @@ test('a chat that is loading says so in its own place', async t => {
 	await waitFor(isGone('Loading'));
 	await waitFor('hello from alice');
 });
+
+test.serial(
+	'only explicit confirmation starts a video call and leaving releases it',
+	async t => {
+		const {connector, press, waitFor} = await openAlice(t);
+		const events: string[] = [];
+		connector.videoCall = id => ({
+			kind: 'native',
+			async start(context) {
+				events.push(id);
+				context.signal.addEventListener('abort', () => {
+					events.push('stop');
+				});
+				context.controls(async muted => {
+					events.push(muted ? 'mute' : 'unmute');
+				});
+				context.status('Connected');
+			},
+		});
+		await press(':videocall', ENTER);
+		await waitFor('c call');
+		await press(ENTER, 'o', ESCAPE);
+		await waitFor('hello from alice');
+		t.deepEqual(events, []);
+		await press(':videocall', ENTER);
+		await waitFor('c call');
+		await press('c');
+		await waitFor('Connected');
+		await press('c', 'm');
+		await waitFor('Muted');
+		await press('m');
+		await waitFor('Unmuted');
+		await press(ESCAPE);
+		await waitFor('hello from alice');
+		t.deepEqual(events, ['alice', 'mute', 'unmute', 'stop']);
+	},
+);
+
+test.serial(
+	'opening an external conversation requires its own key',
+	async t => {
+		const {connector, press, waitFor} = await openAlice(t);
+		let count = 0;
+		connector.videoCall = () => ({
+			kind: 'external',
+			async open() {
+				count++;
+			},
+		});
+		await press(':videocall', ENTER);
+		await waitFor('o open chat');
+		await press('c', ENTER);
+		t.is(count, 0);
+		await press('o');
+		await waitFor('hello from alice');
+		t.is(count, 1);
+	},
+);

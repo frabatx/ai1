@@ -55,6 +55,7 @@ AI1 keeps the message and leaves out the rest. It is a window next to your work:
 - **All together.** The chats of every service in one list, the latest first, with two letters that say where each comes from. A number shows one service at a time, with its folders. If one is offline, the others go on.
 - **Messages.** Read, write, reply, react with an emoji, take back what you sent. See when someone is typing if the service shares it. WhatsApp also shares your typing by default. You can turn it off in settings. What you don't finish stays there as a draft. Chats you have already opened are there at once.
 - **WhatsApp history checks.** AI1 periodically asks your phone for recent messages in up to three chats you visited. The header shows the last successful check. Use `:check` to try again now. A message missing from both live updates and the phone's reply can still go undetected.
+- **Video calls (experimental).** In a private WhatsApp or Telegram chat, type `:videocall` and confirm with `c` to call from the terminal. For Instagram, press `o` to open Direct in your browser and start the call there. See the [device requirements and controls](docs/guide.md#video-calls).
 - **Voice messages.** They play inside the conversation, with their wave, at 1x, 1.5x or 2x. When one ends, the next one of the same person starts.
 - **Photos and videos.** You see them in the terminal, framed in the chat or on the whole window. On Instagram also the posts, reels and stories people send you.
 - **Send photos and videos.** Paste or drop as many as you want, go on writing while they leave, and choose how long they stay: in the chat, to view once or, for the photos on Instagram, to replay. `Tab` shows what the service of that chat allows.
@@ -170,8 +171,8 @@ The mouse works too. All the keys, the commands and the settings are in the [gui
 - **Chats encrypted end to end** on Instagram, and the secret ones on Telegram, are not supported.
 - **The old messages of WhatsApp** are only on your phone: it has to be on and connected to show them. WhatsApp also works in one window of AI1 at a time.
 - **Stickers** appear in WhatsApp, Telegram and Instagram chats when a picture or a still is available. Animated stickers show a still when possible. For stickers hosted by Giphy, turn on `Instagram → GIFs` in `:settings` and reopen the chat.
-- **Calls, the feed and browsing stories** are left out on purpose. A story that someone sends you in a chat is there on Instagram; Telegram only says that there is one.
-- **Videos** need a terminal with the Kitty graphics protocol. Without it you still have the rest.
+- **The feed and browsing stories** are left out on purpose. A story that someone sends you in a chat is there on Instagram; Telegram only says that there is one.
+- **Video messages** need a terminal with the Kitty graphics protocol. Live calls can also display a lower resolution picture using coloured text.
 - **It is a chat for people.** Contributions for bots, mass messages or collecting data are not accepted.
 
 ## What's next

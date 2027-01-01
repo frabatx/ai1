@@ -46,6 +46,10 @@ Everything sent through the library passes from `RequestGuard`:
 
 What arrives does so through a single connection that stays open, so an idle app makes no requests. While that is down, the open chat is checked every 1 to 10 minutes. It opens again after 2 seconds, then waits twice as long each time up to 2 minutes, and never gives up. `ConnectionWatchdog` closes it if it looks open but is silent for 50 seconds, or if the computer was asleep.
 
+## Video calls
+
+In an accepted chat, `:videocall` offers to open the conversation on Instagram's website. The link uses the numeric web thread ID when available. Press `o` to open it. Check the account and recipient in the browser before clicking the video icon. AI1 cannot answer or end a browser call.
+
 ## Things to know
 
 - Only the answers that say so count as a photo not sent. After a lost answer it may have left: trying again uses the same `upload_id`, so that Instagram can tell it is the same photo.

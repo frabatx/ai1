@@ -11,6 +11,7 @@ import {findDroppedFiles, resolveUserPath} from '../utils/path-utils.js';
 import {readAll} from '../media/media-download.js';
 import {readMedia, type MediaToSend} from '../media/to-send.js';
 import {isOwnRef} from './chat-updates.js';
+import type {VideoCall} from './video-call.js';
 import type {Hub} from './hub.js';
 import type {Message, Thread} from './types.js';
 import {isViewable, pickFile} from './viewable.js';
@@ -30,6 +31,7 @@ export type ChatCommandContext = {
 	readonly viewNumbers?: ReadonlyMap<string, number>;
 	/** Opens a message in the viewer; returns a message when it cannot */
 	readonly onOpenMessage?: (message: Message) => Promise<string | undefined>;
+	readonly onVideoCall?: (plan: VideoCall) => void;
 	readonly onOpenHelp?: () => void;
 	readonly onOpenSettings?: () => void;
 	readonly onCheck?: () => Promise<string | undefined>;
@@ -218,6 +220,20 @@ export const chatCommands: Record<string, ChatCommand> = {
 			await context.hub.unsend(context.thread.id, messageToUnsend.id);
 			context.onUnsent?.(messageToUnsend);
 			context.clearSelection();
+			return;
+		},
+	},
+	videocall: {
+		description:
+			'Open video call controls and confirm before calling. Usage: :videocall',
+		handler(argument, context) {
+			const {hub, thread, onVideoCall} = context;
+			if (argument)
+				return {notDone: 'Use :videocall in the chat you want to call'};
+			const plan = hub.videoCall(thread.id);
+			if (!plan || !onVideoCall)
+				return 'Video calls are unavailable for this chat';
+			onVideoCall(plan);
 			return;
 		},
 	},

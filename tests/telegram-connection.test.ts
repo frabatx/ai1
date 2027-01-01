@@ -554,3 +554,123 @@ test.serial(
 		t.true(written.includes('Failed to send a reaction (REACTION_INVALID)'));
 	},
 );
+
+test('only private conversations with people offer a Telegram video call', async t => {
+	const {client} = await openAlice(t);
+	t.is(client.videoCall(String(ALICE))?.kind, 'native');
+	t.is(client.videoCall('-123'), undefined);
+	t.is(client.videoCall('not a contact'), undefined);
+});
+
+test('a Telegram video call matches the right answer, buffers early signals and discards once', async t => {
+	const {TelegramVideoCall} =
+		await import('../source/connectors/telegram/video-call.js');
+	const {default: Long} = await import('long');
+	const id = Long.fromNumber(99);
+	const events: string[] = [];
+	const controller = new AbortController();
+	const bytes = new Uint8Array([1]);
+	let video: boolean | undefined;
+	const access = {
+		connection: {assertUp() {}},
+		library: {
+			storage: {
+				peers: {
+					async getById() {
+						return {_: 'inputPeerUser', userId: ALICE, accessHash: id};
+					},
+				},
+			},
+			async call(request: {_: string; video?: boolean}) {
+				events.push(request._);
+				if (request._ === 'messages.getDhConfig')
+					return {_: 'messages.dhConfig', g: 2, p: bytes, random: bytes};
+				if (request._ === 'phone.requestCall') {
+					video = request.video;
+					return {phoneCall: {_: 'phoneCallWaiting', id, accessHash: id}};
+				}
+
+				if (request._ === 'phone.confirmCall')
+					return {
+						phoneCall: {
+							_: 'phoneCall',
+							id,
+							protocol: {libraryVersions: []},
+							connections: [],
+						},
+					};
+				return true;
+			},
+		},
+	};
+	const call = new TelegramVideoCall(access as never, String(ALICE), {
+		signal: controller.signal,
+		controls() {},
+		picture() {},
+		end() {
+			controller.abort();
+		},
+		status(value) {
+			events.push(value);
+		},
+	});
+	const accepted = {
+		_: 'updatePhoneCall',
+		phoneCall: {_: 'phoneCallAccepted', id, gB: bytes, participantId: ALICE},
+	};
+	call.update({
+		_: 'updatePhoneCallSignalingData',
+		phoneCallId: id,
+		data: bytes,
+	});
+	await call.start(options => {
+		options.signal.addEventListener('abort', () => {
+			events.push('stop');
+		});
+		return {
+			async init() {
+				return {
+					gAHash: bytes,
+					protocol: {
+						minLayer: 1,
+						maxLayer: 1,
+						udpP2p: false,
+						udpReflector: true,
+						libraryVersions: [],
+					},
+				};
+			},
+			async exchange() {
+				return {keyFingerprint: 1n, gAOrB: bytes as never};
+			},
+			async connect() {
+				options.connected();
+			},
+			async forward() {
+				events.push('signal');
+			},
+		};
+	});
+	call.update({
+		_: 'updatePhoneCall',
+		phoneCall: {_: 'phoneCallDiscarded', id: Long.ONE},
+	} as never);
+	t.true(video);
+	t.false(controller.signal.aborted);
+	call.update(accepted as never);
+	call.update(accepted as never);
+	await until(() => events.includes('signal'));
+	controller.abort();
+	call.update(accepted as never);
+	t.deepEqual(events, [
+		'messages.getDhConfig',
+		'phone.requestCall',
+		'Ringing',
+		'Connecting',
+		'phone.confirmCall',
+		'Connected',
+		'signal',
+		'stop',
+		'phone.discardCall',
+	]);
+});

@@ -523,3 +523,141 @@ test.serial(
 		t.false(child.isKilled);
 	},
 );
+
+test.serial(
+	'the video call engine loads under the normal worker restrictions',
+	async t => {
+		const result = await runApart(
+			'voip',
+			`
+		import {guardNetwork} from './${WORKER}/network.js';
+		guardNetwork();
+		const lib=await import('baileys-voip');
+		const engine=await import(new URL('wasm.js',import.meta.resolve('baileys-voip')));
+		const wasm=await engine.loadEngine();
+		process.send([typeof lib.createCallManager,typeof wasm.VoipEngine]);
+	`,
+		);
+		t.deepEqual(result, ['function', 'function']);
+	},
+);
+
+test('video calls reject stale events, and release capture if the worker goes away', async t => {
+	const {worker, child} = open();
+	const controller = new AbortController();
+	const events: string[] = [];
+	const send = worker.startVideo('1@lid', controller.signal, event =>
+		events.push(String(event.kind)),
+	);
+	child.say({type: 'video', id: 1, event: {kind: 'ringing'}});
+	controller.abort();
+	send({kind: 'video', data: new Uint8Array(8)});
+	const next = new AbortController();
+	worker.startVideo('2@lid', next.signal, event =>
+		events.push(String(event.kind)),
+	);
+	child.say({type: 'video', id: 1, event: {kind: 'connected'}});
+	child.say({type: 'video', id: 2, event: {kind: 'ringing'}});
+	child.exit();
+	t.deepEqual(events, ['ringing', 'ringing', 'ended']);
+	t.deepEqual(
+		child.received.filter(m => m.type === 'video').map(m => m.event.kind),
+		['start', 'stop', 'start'],
+	);
+	await worker.stop();
+});
+
+test('a WhatsApp video call keeps capture local until connected, respects mute and closes the relay', async t => {
+	const {startVideoCall} =
+		await import('../source/connectors/whatsapp/video-call.js');
+	const {worker, child} = open();
+	const controller = new AbortController();
+	const {signal} = controller;
+	let transmit!: (kind: 'audio' | 'video', data: Uint8Array) => void;
+	let mute!: (muted: boolean) => Promise<void>;
+	const events: string[] = [];
+	await startVideoCall(
+		worker,
+		'2@lid',
+		{
+			signal,
+			end() {
+				controller.abort();
+			},
+			controls(fn) {
+				mute = fn;
+			},
+			status(value) {
+				events.push(value);
+			},
+			picture() {},
+		},
+		async () => async () => {
+			events.push('relay');
+			return {
+				send() {
+					events.push('packet');
+				},
+				close() {
+					events.push('close');
+				},
+			};
+		},
+		async (_context, send) => {
+			transmit = send;
+			return {
+				video() {
+					events.push('picture');
+				},
+				audio() {
+					events.push('sound');
+				},
+			};
+		},
+	);
+	const say = (event: unknown) => {
+		child.say({type: 'video', id: 1, event});
+	};
+
+	const endpoint = {
+		ip: '127.0.0.1',
+		port: 3478,
+		iceUfrag: 'fake',
+		icePwd: 'fake',
+	};
+	say({kind: 'dial', relay: 1, endpoint});
+	t.deepEqual(events, []);
+	say({kind: 'dial', relay: 2, endpoint: {...endpoint, ip: '31.13.70.1'}});
+	await until(() =>
+		child.received.some(m => m.type === 'video' && m.event.kind === 'open'),
+	);
+	const data = new Uint8Array([1, 2]);
+	say({kind: 'packet', relay: 2, data});
+	transmit('video', data);
+	say({kind: 'ringing'});
+	transmit('audio', data);
+	say({kind: 'connected'});
+	say({kind: 'audio', data});
+	say({kind: 'video', data, rotation: 90});
+	transmit('audio', data);
+	await mute(true);
+	transmit('audio', data);
+	transmit('video', data);
+	say({kind: 'ended'});
+	transmit('video', data);
+	t.true(signal.aborted);
+	t.deepEqual(events, [
+		'relay',
+		'packet',
+		'Ringing',
+		'Connected',
+		'sound',
+		'picture',
+		'close',
+	]);
+	t.deepEqual(
+		child.received.filter(m => m.type === 'video').map(m => m.event.kind),
+		['start', 'close', 'open', 'audio', 'mute', 'video', 'stop'],
+	);
+	await worker.stop();
+});

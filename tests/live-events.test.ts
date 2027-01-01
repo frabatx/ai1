@@ -424,3 +424,16 @@ test('typing from Instagram needs a matching path and another sender', async t =
 		parseTyping({thread_id: '7', ...value, activity_status: 0}, ME)?.isTyping,
 	);
 });
+
+test('Instagram offers a handoff only for a safe conversation outside requests', async t => {
+	const {client, requests, setPending} = makeClient();
+	t.is(client.videoCall('7/../8'), undefined);
+	t.is(client.videoCall('7?test'), undefined);
+	setPending(true);
+	await client.getMessages('7', {limit: 30});
+	t.is(client.videoCall('7'), undefined);
+	setPending(false);
+	await client.getMessages('7', {limit: 30});
+	t.is(client.videoCall('7')?.kind, 'external');
+	t.deepEqual(requests, []);
+});

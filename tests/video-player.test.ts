@@ -2,6 +2,12 @@
 
 import {Buffer} from 'node:buffer';
 import test from 'ava';
+import {drawCallFrame} from '../source/media/call-frame.js';
+import {
+	captureInputs,
+	readFrames,
+	incomingVideo,
+} from '../source/media/call-devices.js';
 import {getVideoInfo, readForPlayer} from '../source/media/mp4-index.js';
 import {
 	encodeFrame,
@@ -240,4 +246,48 @@ test('the size and the length of a video are known without playing it', t => {
 	t.is(getVideoInfo(makeBox('moov', header, makeBox('trak'))), undefined);
 	const track = makeBox('trak', makeBox('tkhd'));
 	t.is(getVideoInfo(makeBox('moov', header, track)), undefined);
+});
+
+test('video calls rotate the picture and reject incomplete and oversized frames', t => {
+	const frame = {
+		width: 4,
+		height: 2,
+		rotation: 90,
+		pixels: Uint8Array.from([
+			16, 235, 16, 235, 16, 235, 16, 235, 128, 128, 128, 128,
+		]),
+	};
+	const output = drawCallFrame(frame, area, true, 0)!;
+	t.true(output.includes('c=40,r=40,'));
+	t.true(drawCallFrame(frame, area, false, 0)!.includes('▀'));
+	t.is(drawCallFrame({...frame, width: 65_536}, area, true, 0), undefined);
+	t.is(
+		drawCallFrame({...frame, pixels: frame.pixels.slice(1)}, area, false, 0),
+		undefined,
+	);
+});
+
+test('capture uses device inputs only and remote video can only read its pipe', t => {
+	t.deepEqual(captureInputs('linux').camera, [
+		'-f',
+		'v4l2',
+		'-i',
+		'/dev/video0',
+	]);
+	t.true(captureInputs('darwin').camera.includes('default:none'));
+	const names = '"Test 1" (video)\n"Test 2" (audio)';
+	t.is(captureInputs('win32', names).mic.at(-1), 'audio=Test 2');
+	t.throws(() => captureInputs('win32', '"Test" (video)'));
+	t.true(incomingVideo.includes('pipe:0'));
+	t.is(incomingVideo[incomingVideo.indexOf('-protocol_whitelist') + 1], 'pipe');
+	const frames: number[] = [];
+	const read = readFrames(pixels => {
+		frames.push(pixels[0]!);
+	});
+	const size = 640 * 480 * 1.5;
+	read(new Uint8Array(1).fill(11));
+	read(new Uint8Array(size * 2 - 2).fill(22));
+	t.deepEqual(frames, [11]);
+	read(new Uint8Array(1));
+	t.deepEqual(frames, [11, 22]);
 });

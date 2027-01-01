@@ -733,3 +733,20 @@ test('typing cannot open a new chat, target ourselves or wait for reconnection',
 	t.true(await engine.updateTyping(anna, 'subscribe'));
 	t.deepEqual(socket.presence, [['subscribe', anna]]);
 });
+
+test('a WhatsApp video call only targets the current owner of a private chat', async t => {
+	const {engine, receive, getSocket} = await openEngine();
+	receive(makeMessage({id: 'A', remoteJidAlt: annaHidden}, 'One'));
+	receive(makeMessage({id: 'B', remoteJid: group, participant: anna}, 'Two'));
+	receive(makeMessage({id: 'C', remoteJid: me, fromMe: true}, 'Three'));
+	const {threads} = await engine.getThreads('chats', page);
+	const direct = threads.find(
+		thread => thread.id === anna || thread.id === annaHidden,
+	)!;
+	t.is(engine.callTarget(direct.id)?.address, annaHidden);
+	t.is(engine.callTarget(group), undefined);
+	t.is(engine.callTarget(me), undefined);
+	t.is(engine.callTarget(bruno), undefined);
+	getSocket().emit('connection.update', {connection: 'close'});
+	t.is(engine.callTarget(direct.id), undefined);
+});
