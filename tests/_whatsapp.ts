@@ -93,6 +93,7 @@ export class FakeSocket {
 	public readonly sent: Sent[] = [];
 	/** The name of everything that was asked for, in order */
 	public readonly calls: string[] = [];
+	public readonly presence: Array<[string, string]> = [];
 	public readonly read: WAMessageKey[] = [];
 	public readonly receipts: Array<{keys: WAMessageKey[]; type: string}> = [];
 	public readonly changes: Array<{change: unknown; jid: string}> = [];
@@ -137,6 +138,14 @@ export class FakeSocket {
 
 	public async logout(): Promise<void> {
 		this.calls.push('logout');
+	}
+
+	public async presenceSubscribe(jid: string): Promise<void> {
+		this.presence.push(['subscribe', jid]);
+	}
+
+	public async sendPresenceUpdate(state: string, jid: string): Promise<void> {
+		this.presence.push([state, jid]);
 	}
 
 	public async relayMessage(

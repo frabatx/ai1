@@ -25,7 +25,9 @@ Two services can call different things with the same id. The `Hub` puts the name
 
 A live message can include `threadInfo` with the title, group flag and mute state for alerts before the chat list loads. Mark a service event such as a group rename with `isService` so it stays in history without generating an unread message or alert. A placeholder for an actual message still counts as a message.
 
-A connector can emit `typing` with `threadId`, `userId`, an optional `username` and `isTyping` when the service reports that someone else starts or stops writing. Use the same IDs as for incoming messages. Ignore the local user and avoid extra requests. The screen expires these events if a stop never arrives.
+A connector can emit `typing` with `threadId`, `userId`, an optional `username` and `isTyping` when the service reports that someone else starts or stops writing. Use the same IDs as for incoming messages. Ignore the local user. The screen expires these events if a stop never arrives.
+
+The optional `updateTyping(threadId, action)` handles `subscribe` when a chat opens or reconnects, and `start` and `stop` for the user's typing. Return true when the signal was sent. Use the same recipient checks as for an outgoing message. Never queue a hint across a disconnect. A failed hint must leave the message and connection alone.
 
 ## What to respect
 

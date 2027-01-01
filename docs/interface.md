@@ -162,6 +162,10 @@ A big photo takes a second or two to prepare, so it is done on a thread of its o
 
 `useTyping` holds at most 100 active senders in memory, keyed by service-qualified chat ID and local sender ID. The chat list temporarily replaces the preview with the indicator. The header of the open conversation shows it alongside the title. A stop, an incoming message from the same person, a disconnect or six seconds without an update clears it. These events leave the chat order, drafts, notifications, unread counts and read receipts alone.
 
+`useComposerTyping` subscribes to the open chat once it is ready, including on a cached visit or after reconnecting. `TypingSession` starts on an edit to a message or the text of a `:reply`. A restored draft or a local command stays quiet. While the user keeps editing, the next edit after three seconds renews the signal. Four seconds of inactivity, submitting, clearing the text, losing focus or leaving the composer stops it. A late answer cannot turn the hint back on in another chat.
+
+The header reserves space for incoming typing and the user's own `You are typing...` beside the chat title. The latter appears after the connector reports sending the signal. There is no confirmation from the other person's screen.
+
 ### Navigation
 
 - `h` opens `HelpView` from the list, message selection or visual mode. In the composer, `:help` opens it even in a pending request. It takes over the keyboard and suspends the chat's automatic read receipts while visible. Command descriptions come from `chatCommands`. The table wraps both columns to the terminal width and scrolls by line, page or section.

@@ -173,6 +173,7 @@ type ChatHeaderProperties = TabBarProperties & {
 	/** The open chat; without it the list is on screen */
 	readonly thread?: Thread;
 	readonly typing?: string;
+	readonly sharingTyping?: boolean;
 	readonly checkedAt?: number;
 	/** Told when there are others: of the open chat, or where a search looks */
 	readonly service?: ServiceInfo;
@@ -194,6 +195,7 @@ export default function ChatHeader({
 	thread,
 	checkedAt,
 	typing,
+	sharingTyping,
 	service,
 	notices,
 	hasNewBelow,
@@ -247,17 +249,26 @@ export default function ChatHeader({
 				)
 			}
 		>
-			<Text bold wrap="truncate">
-				{service && (
-					<>
-						<ServiceBadge service={service} />{' '}
-					</>
-				)}
-				{formatChatText(thread.title)}
-				{typing && <Text color="cyan"> {formatChatText(typing)}</Text>}
-				{thread.isRequest && <Text color="yellow"> (request)</Text>}
-				{thread.muted && <Text dimColor> (muted)</Text>}
-			</Text>
+			<Box flexShrink={1}>
+				<Text bold wrap="truncate">
+					{service && (
+						<>
+							<ServiceBadge service={service} />{' '}
+						</>
+					)}
+					{formatChatText(thread.title)}
+					{thread.isRequest && <Text color="yellow"> (request)</Text>}
+					{thread.muted && <Text dimColor> (muted)</Text>}
+				</Text>
+			</Box>
+			{(typing !== undefined || sharingTyping) && (
+				<Box flexShrink={0} maxWidth="75%">
+					<Text bold wrap="truncate-start">
+						{typing && <Text color="cyan"> {formatChatText(typing)}</Text>}
+						{sharingTyping && <Text color="magenta"> · You are typing...</Text>}
+					</Text>
+				</Box>
+			)}
 		</Row>
 	);
 }

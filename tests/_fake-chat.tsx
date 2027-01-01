@@ -179,6 +179,7 @@ export class FakeConnector
 	];
 
 	readonly settings = [];
+	updateTyping?: Connector['updateTyping'];
 	maxMediaTogether = 1;
 	calls: Call[] = [];
 	/** Of each text, in the order they came */

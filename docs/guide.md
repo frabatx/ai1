@@ -78,7 +78,11 @@ For who is used to vim, `chat.vimKeys` makes `Esc` go from writing to the messag
 
 ### When someone is typing
 
-When a service reports that someone is typing, `typing...` appears in the chat list and next to the open chat's name. In groups you can see a name or the number of people typing. The preview returns when the person stops, their message arrives, the connection drops or six seconds pass without an update. Some chats send no such signal. AI1 keeps your own typing private.
+When a service reports that someone is typing, `typing...` appears in the chat list and next to the open chat's name. In groups you can see a name or the number of people typing. The preview returns when the person stops, their message arrives, the connection drops or six seconds pass without an update. Some chats send no such signal.
+
+For WhatsApp, open the chat to request typing updates. AI1 asks again after a reconnect. In the list you see the updates WhatsApp delivers, which may omit chats you haven't opened.
+
+When you edit a WhatsApp message, `You are typing...` means AI1 sent your typing status. The other person's app decides whether to show it. The indicator clears when you send, leave the composer or stop editing for four seconds. Turn off **Share typing** in settings to keep your typing private. You can still see other people's indicators. Instagram and Telegram only receive typing updates.
 
 ### Copy lines
 
@@ -160,6 +164,7 @@ Press `s` in the list for those about the chats, the notifications and each serv
 | `instagram.backgroundLimit`                                    | a number, `0` for no limit                                  | `20`         | Most requests the app makes on its own in an hour                  |
 | `instagram.strictConnection`                                   | `true`, `false`                                             | `true`       | Talk only to the servers of Instagram, and of Giphy if GIFs are on |
 | `telegram.backgroundLimit`                                     | a number, `0` for no limit                                  | `60`         | Most requests the app makes on its own in an hour                  |
+| `whatsapp.sendTyping`                                          | `true`, `false`                                             | `true`       | Let people in the open WhatsApp chat see when you are typing       |
 | `image.protocol`                                               | `kitty`, `iterm2`, `sixel`, `halfBlock`, `braille`, `ascii` | the best one | How the terminal draws pictures                                    |
 | `advanced.dataDir`, `advanced.downloadDir`, `advanced.logsDir` | a folder                                                    | see below    | Where the app keeps its files                                      |
 

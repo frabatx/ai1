@@ -33,7 +33,9 @@ Photo preparation keeps the source in memory while its draft needs it to switch 
 
 AI1 translates emoticons locally. Displaying an older message with emoji leaves the original message and its clipboard text unchanged.
 
-Typing indicators use events that arrive over an existing connection. AI1 keeps them in memory for up to six seconds after the last update. It sends no typing indicator when you write.
+AI1 keeps incoming typing indicators in memory for up to six seconds after the last update. Opening a WhatsApp chat requests updates for that chat over the existing connection. AI1 makes no such request when browsing the inbox.
+
+WhatsApp shares typing by default. AI1 sends the chat address and a start or pause signal. Draft text and individual keystrokes stay on your computer. Turn off **Share typing** (`whatsapp.sendTyping`) to receive updates without sharing your own. AI1 sends no typing indicators on Instagram or Telegram.
 
 ## While they travel
 

@@ -15,6 +15,11 @@ import type {
 } from '../chat/types.js';
 import {startDownload, type MediaDownload} from '../media/media-download.js';
 import type {MediaToSend, MediaView} from '../media/to-send.js';
+import {
+	whatsapp,
+	sharesTyping,
+	whatsappSettings,
+} from '../connectors/whatsapp/settings.js';
 import {ME, type MadeUpChat} from './made-up-chats.js';
 import {makeFile} from './made-up-media.js';
 
@@ -39,7 +44,8 @@ export class DemoConnector
 	implements Connector
 {
 	public readonly folders: readonly Folder[];
-	public readonly settings = [];
+	public readonly settings: Connector['settings'];
+	public readonly updateTyping?: Connector['updateTyping'];
 	private readonly name: string;
 	private readonly chats = new Map<string, Chat>();
 	private readonly sent = new Map<string, Uint8Array>();
@@ -50,6 +56,12 @@ export class DemoConnector
 	constructor(name: string, chats: readonly MadeUpChat[]) {
 		super();
 		this.name = name;
+		this.settings = name === whatsapp.name ? whatsappSettings : [];
+		if (name === whatsapp.name) {
+			this.updateTyping = async (_id, action) =>
+				action === 'subscribe' || sharesTyping();
+		}
+
 		this.folders = [
 			{id: ALL, label: 'Chats'},
 			...(chats.some(({isRequest}) => isRequest)

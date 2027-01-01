@@ -19,6 +19,7 @@ import {
 	makeBoom,
 	makeMessage,
 	makeSavedChat,
+	me,
 	myHidden,
 	openEngine,
 	settle,
@@ -683,4 +684,52 @@ test('typing in a known chat is passive and a pause ends it', async t => {
 		parseLiveEvent('typing', {threadId: anna, userId: anna, isTyping: 'true'}),
 		undefined,
 	);
+});
+
+test('WhatsApp typing uses the same recipient as messages and never announces online', async t => {
+	const {engine, receive, getSocket, getLive} = await openEngine();
+	receive(makeMessage({id: 'A', remoteJidAlt: annaHidden}, 'One'));
+	receive(makeMessage({id: 'B', remoteJid: group, participant: anna}, 'Two'));
+	const socket = getSocket();
+	const {threads} = await engine.getThreads('chats', page);
+	const direct = threads.find(thread => !thread.isGroup)!;
+	t.deepEqual(socket.presence, []);
+	t.true(await engine.updateTyping(direct.id, 'subscribe'));
+	socket.emit('presence.update', {
+		id: annaHidden,
+		presences: {[anna]: {lastKnownPresence: 'composing'}},
+	});
+	t.like(getLive('typing').at(-1), {threadId: direct.id, isTyping: true});
+	t.true(await engine.updateTyping(direct.id, 'start'));
+	t.true(await engine.updateTyping(direct.id, 'stop'));
+	t.true(await engine.updateTyping(group, 'subscribe'));
+	t.true(await engine.updateTyping(group, 'start'));
+	t.true(await engine.updateTyping(group, 'stop'));
+	t.deepEqual(socket.presence, [
+		['subscribe', annaHidden],
+		['composing', annaHidden],
+		['paused', annaHidden],
+		['subscribe', group],
+		['composing', group],
+		['paused', group],
+	]);
+	t.deepEqual(socket.sent, []);
+	t.deepEqual(socket.read, []);
+	t.true(parseAnswer('updateTyping', true));
+	t.throws(() => parseAnswer('updateTyping', 'true'));
+});
+
+test('typing cannot open a new chat, target ourselves or wait for reconnection', async t => {
+	const {engine, receive, getSocket, connect} = await openEngine();
+	receive(makeMessage({id: 'A'}, 'One'));
+	receive(makeMessage({id: 'B', remoteJid: me, fromMe: true}, 'Two'));
+	const socket = getSocket();
+	t.false(await engine.updateTyping(bruno, 'subscribe'));
+	t.false(await engine.updateTyping(me, 'start'));
+	socket.emit('connection.update', {connection: 'close'});
+	t.false(await engine.updateTyping(anna, 'start'));
+	await connect();
+	t.deepEqual(socket.presence, []);
+	t.true(await engine.updateTyping(anna, 'subscribe'));
+	t.deepEqual(socket.presence, [['subscribe', anna]]);
 });

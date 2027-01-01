@@ -2,7 +2,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import test from 'ava';
+import test, {type ExecutionContext} from 'ava';
 import type {TextOptions} from '../source/chat/connector.js';
 import {UncertainSendError} from '../source/chat/send-problem.js';
 import type {Message} from '../source/chat/types.js';
@@ -1241,6 +1241,163 @@ test.serial(
 		await waitFor('Second is typing...');
 		await waitFor(/^(?![^]*typing\.{3})/);
 		t.is(connector.messageRequests, 0);
+	},
+);
+
+const CLEAR = '\u0003';
+
+async function openForTyping(
+	t: ExecutionContext,
+	connector: ReturnType<typeof makeConnector>,
+) {
+	const app = await open(t, connector);
+	await app.waitFor('hello from alice');
+	await app.press(ENTER);
+	await app.waitFor('Enter send');
+	return app;
+}
+
+function withTyping() {
+	const connector = makeConnector();
+	const updates: string[] = [];
+	connector.updateTyping = async (id, action) => {
+		updates.push(`${action} ${id}`);
+		return true;
+	};
+
+	return {connector, updates};
+}
+
+test.serial(
+	'a long chat title leaves room for both typing indicators',
+	async t => {
+		const {connector} = withTyping();
+		connector.threads['primary'] = [
+			makeThread('alice', {title: 'A very long title '.repeat(10)}),
+		];
+		const {waitFor, press} = await openForTyping(t, connector);
+		connector.setTyping('alice', true);
+		await press('hi');
+		await waitFor(/^A very.*typing\.{3}.*You are typing\.{3}.*Live/);
+	},
+);
+
+test.serial(
+	'a command, a restored draft and a focus change never start typing',
+	async t => {
+		const {connector, updates} = withTyping();
+		const {waitFor, press} = await openForTyping(t, connector);
+		await press(':', 'check', CLEAR, '/s', 'ettings', CLEAR, ' ');
+		t.deepEqual(updates, ['subscribe alice']);
+		await press('hi');
+		await waitFor('You are typing...');
+		await press(FOCUS_OUT);
+		await waitFor(/^(?![^]*You are typing)/);
+		await press(FOCUS_IN, ESCAPE);
+		await waitFor('Draft');
+		await press(ENTER);
+		await waitFor('Enter send');
+		t.deepEqual(updates, [
+			'subscribe alice',
+			'start alice',
+			'stop alice',
+			'subscribe alice',
+		]);
+		await press('!', TAB);
+		await waitFor('reply');
+		t.deepEqual(updates.slice(-2), ['start alice', 'stop alice']);
+	},
+);
+
+test.serial(
+	'a typing hint ends on idle, deletion and leaving the chat',
+	async t => {
+		const {connector, updates} = withTyping();
+		const {waitFor, press} = await openForTyping(t, connector);
+		await press('hello');
+		await waitFor('You are typing...');
+		await waitFor(/^(?![^]*You are typing)/);
+		t.deepEqual(updates, ['subscribe alice', 'start alice', 'stop alice']);
+		await press('!', CLEAR, ':reply hi', ESCAPE);
+		t.deepEqual(updates.slice(3), [
+			'start alice',
+			'stop alice',
+			'start alice',
+			'stop alice',
+		]);
+	},
+);
+
+test.serial(
+	'only the open chat resubscribes after a reconnect, without replaying a draft',
+	async t => {
+		const {connector, updates} = withTyping();
+		const {waitFor, press} = await openForTyping(t, connector);
+		await press('first');
+		await waitFor('You are typing...');
+		connector.setStatus('disconnected');
+		await waitFor('Offline');
+		await press(' offline');
+		connector.setStatus('connected');
+		await waitFor('Live');
+		t.deepEqual(updates, ['subscribe alice', 'start alice', 'subscribe alice']);
+		await press('!', ESCAPE, DOWN, ENTER);
+		await waitFor('hello from bob');
+		t.deepEqual(updates.slice(-3), [
+			'start alice',
+			'stop alice',
+			'subscribe bob',
+		]);
+	},
+);
+
+test.serial(
+	'a late start cannot light up another chat, even if its own typing fails',
+	async t => {
+		const {connector, updates} = withTyping();
+		const {gate, open: release} = makeGate();
+		connector.updateTyping = async (id, action) => {
+			updates.push(`${action} ${id}`);
+			if (id === 'bob') throw new Error('Offline');
+			if (action === 'start') await gate;
+			return true;
+		};
+
+		const {waitFor, press, getFrame} = await openForTyping(t, connector);
+		await press('first', ESCAPE, DOWN, ENTER);
+		await waitFor('hello from bob');
+		release();
+		await press('hello', ENTER);
+		await connector.waitForCall('send bob hello');
+		t.false(getFrame().includes('You are typing...'));
+		t.false(getFrame().includes('Offline'));
+		t.deepEqual(updates, [
+			'subscribe alice',
+			'start alice',
+			'stop alice',
+			'subscribe bob',
+			'start bob',
+			'stop bob',
+		]);
+	},
+);
+
+test.serial(
+	'typing is never shared in an unaccepted request or a read-only chat',
+	async t => {
+		const {connector, updates} = withTyping();
+		connector.threads['primary'] = [
+			makeThread('alice', {isRequest: true}),
+			makeThread('bob', {isReadOnly: true}),
+		];
+		const {waitFor, press} = await open(t, connector);
+		await waitFor('hello from alice');
+		await press(ENTER);
+		await waitFor(/^alice /);
+		await press('hello', ESCAPE, DOWN, ENTER);
+		await waitFor(/^bob /);
+		await press('hello', ESCAPE);
+		t.deepEqual(updates, ['subscribe bob']);
 	},
 );
 

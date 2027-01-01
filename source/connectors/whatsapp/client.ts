@@ -9,6 +9,7 @@ import type {
 	PageOptions,
 	ServiceReport,
 	TextOptions,
+	TypingAction,
 } from '../../chat/connector.js';
 import {UncertainSendError} from '../../chat/send-problem.js';
 import type {
@@ -43,7 +44,7 @@ import {
 	type WorkerMethods,
 } from './protocol.js';
 import {getRetryDelay} from './retry-delay.js';
-import {whatsappSettings} from './settings.js';
+import {sharesTyping, whatsappSettings} from './settings.js';
 
 /** How long opening the app waits for the connection before going on */
 const OPEN_TIMEOUT_MS = 8000;
@@ -209,6 +210,15 @@ export class WhatsAppClient
 
 	public async acceptRequest(): Promise<void> {
 		throw new Error('WhatsApp has no requests to accept');
+	}
+
+	public async updateTyping(
+		threadId: string,
+		action: TypingAction,
+	): Promise<boolean> {
+		if (this.isClosed || this.status !== 'connected') return false;
+		if (action !== 'subscribe' && !sharesTyping()) return false;
+		return this.ask('updateTyping', threadId, action);
 	}
 
 	public async markAsSeen(threadId: string, messageId: string): Promise<void> {

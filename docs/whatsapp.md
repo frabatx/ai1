@@ -111,7 +111,8 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 ## What the others see
 
 - Reading a message, opening a photo or listening to a voice message is told only by `markAsSeen` and `markAsOpened`, and only until the message that was really seen. What is to read is known by its id (`Chat.missed`), also when it is no longer in memory or the app was closed: each is told once, and seeing one never reads another. Of the ones beyond the latest 100, only those that came back from the phone are told. Typing alone sends no receipt. A confirmed reply can finish reading messages visible at the bottom of a synced chat when you pressed Enter, even if you immediately returned to the list. If you turned off read receipts on the phone, reading is not told; listening is, because WhatsApp always does.
-- The app never says that you are online or writing. The library did say it when your profile name changed: `patches/` fixes that.
+- Opening a chat requests typing updates for that conversation. The app keeps `markOnlineOnConnect` off. A patch also prevents a profile name change from announcing you as online.
+- With **Share typing** on (the default), editing a message sends `composing` to that chat. A pause, sending, clearing the text or leaving the composer sends `paused`. These signals go to the same address as a message. The other device may ignore them. Set `whatsapp.sendTyping` to `false` to turn off outgoing typing signals.
 - While the app is open a signal without contents goes to WhatsApp every 30 seconds to keep the connection open. Recent history checks can also contact the phone during idle time.
 - They can't tell that you wrote from here, but your phone lists AI1 among the linked devices.
 

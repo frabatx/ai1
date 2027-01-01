@@ -1,5 +1,9 @@
 import type {ServiceInfo} from '../../chat/connector.js';
-import type {AppSetting} from '../../utils/app-settings.js';
+import {
+	getSettingValue,
+	onOff,
+	type AppSetting,
+} from '../../utils/app-settings.js';
 
 export const whatsapp: ServiceInfo = {
 	id: 'whatsapp',
@@ -10,5 +14,14 @@ export const whatsapp: ServiceInfo = {
 	readOnReply: true,
 };
 
-/** Nothing to choose: how it connects and what it keeps is always the safest */
-export const whatsappSettings: readonly AppSetting[] = [];
+const sendTyping: AppSetting = {
+	key: 'whatsapp.sendTyping',
+	label: 'Share typing',
+	help: 'Let people in the open WhatsApp chat see when you are typing. Your draft stays on this computer.',
+	defaultValue: true,
+	safeValue: false,
+	options: onOff,
+};
+
+export const whatsappSettings = [sendTyping];
+export const sharesTyping = () => getSettingValue(sendTyping) === true;

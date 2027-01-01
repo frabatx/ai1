@@ -433,3 +433,52 @@ test.serial(
 		await waitFor(/> {3}.*You +Second reply/);
 	},
 );
+
+test.serial(
+	'opening a WhatsApp chat subscribes and typing works both ways without sending the draft',
+	async t => {
+		const connector = new FakeConnector();
+		const {engine, getSocket, receive} = await openEngine({
+			tell(news) {
+				if (news.type !== 'live') return;
+				const event = parseLiveEvent(news.name, news.value);
+				if (event?.name === 'typing') connector.emit('typing', event.value);
+			},
+		});
+		t.teardown(async () => engine.finish());
+		const socket = getSocket();
+		connector.getThreads = async () => engine.getThreads('chats', page);
+		connector.getMessages = async id => engine.getMessages(id, {limit: 1});
+		connector.updateTyping = async (id, action) =>
+			engine.updateTyping(id, action);
+		receive(makeMessage({id: 'A'}, 'Question'));
+		const {waitFor, press, getFrame} = await open(t, connector, whatsapp);
+		await waitFor('Question');
+		t.deepEqual(socket.presence, []);
+		await press(ENTER);
+		await waitFor('Enter send');
+		t.deepEqual(socket.presence, [['subscribe', anna]]);
+		socket.emit('presence.update', {
+			id: anna,
+			presences: {[anna]: {lastKnownPresence: 'composing'}},
+		});
+		await waitFor('typing...');
+		await press('a', 'b', 'c');
+		await waitFor(/typing\.{3} .+You are typing\.{3}/);
+		t.deepEqual(socket.presence, [
+			['subscribe', anna],
+			['composing', anna],
+		]);
+		t.deepEqual(socket.sent, []);
+		await press(ENTER);
+		await connector.waitForCall(`send ${anna} abc`);
+		t.false(getFrame().includes('You are typing...'));
+		t.true(getFrame().includes('typing...'));
+		t.deepEqual(socket.presence.at(-1), ['paused', anna]);
+		socket.emit('presence.update', {
+			id: anna,
+			presences: {[anna]: {lastKnownPresence: 'available'}},
+		});
+		await waitFor(/^(?![^]*typing\.{3})/);
+	},
+);

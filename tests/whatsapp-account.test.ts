@@ -685,3 +685,26 @@ serial(
 		await client.close();
 	},
 );
+
+serial(
+	'sharing typing is optional and a malformed setting never enables it',
+	async t => {
+		const {ConfigManager} = await import('../source/config.js');
+		const config = ConfigManager.getInstance();
+		const {client, getLast} = await openClient();
+		t.teardown(async () => {
+			await client.close();
+			await config.set('whatsapp.sendTyping', undefined);
+		});
+		const worker = getLast();
+		worker.answers['updateTyping'] = true;
+		t.true(await client.updateTyping('chat', 'start'));
+		t.deepEqual(worker.getCall('updateTyping')?.values, ['chat', 'start']);
+		await config.set('whatsapp.sendTyping', false);
+		t.true(await client.updateTyping('chat', 'subscribe'));
+		t.false(await client.updateTyping('chat', 'start'));
+		await config.set('whatsapp.sendTyping', 'true');
+		t.false(await client.updateTyping('chat', 'start'));
+		t.deepEqual(worker.getCall('updateTyping')?.values, ['chat', 'subscribe']);
+	},
+);

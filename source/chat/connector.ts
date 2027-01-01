@@ -46,6 +46,9 @@ export type Folder = {
 	readonly isRequests?: boolean;
 };
 
+/** No draft text ever belongs to a typing update. */
+export type TypingAction = 'subscribe' | 'start' | 'stop';
+
 /** A short-lived hint from another device. No message or read receipt. */
 export type TypingEvent = {
 	readonly threadId: string;
@@ -178,6 +181,11 @@ export type Connector = {
 		isLive: boolean,
 	) => Promise<void>;
 	readonly markAsUnread: (threadId: string) => Promise<void>;
+	/** Whether the hint was sent. The other device may still ignore it. */
+	readonly updateTyping?: (
+		threadId: string,
+		action: TypingAction,
+	) => Promise<boolean>;
 
 	// What is in a chat
 	/** The latest ones, or those before a `cursor` */

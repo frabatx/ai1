@@ -3,6 +3,7 @@ import type {Mention} from '../../chat/mentions.js';
 import type {
 	ConnectorEvents,
 	MessagePageOptions,
+	TypingAction,
 } from '../../chat/connector.js';
 import type {
 	Message,
@@ -234,6 +235,7 @@ const answers = {
 	searchThreads: threads,
 	searchPeople: threads,
 	openPerson: thread,
+	updateTyping: zod.boolean(),
 	markAsSeen: nothing,
 	markAsUnread: nothing,
 	getMessages: zod
@@ -275,6 +277,10 @@ export type WorkerMethods = {
 	readonly searchThreads: (query: string) => Promise<Thread[]>;
 	readonly searchPeople: (query: string) => Promise<Thread[]>;
 	readonly openPerson: (personId: string) => Promise<Thread>;
+	readonly updateTyping: (
+		threadId: string,
+		action: TypingAction,
+	) => Promise<boolean>;
 	readonly markAsSeen: (threadId: string, messageId: string) => Promise<void>;
 	readonly markAsUnread: (threadId: string) => Promise<void>;
 	readonly getMessages: (

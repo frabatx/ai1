@@ -211,6 +211,12 @@ export class Hub extends EventEmitter<HubEvents> {
 		return connector.markAsUnread(id);
 	}
 
+	/** Bind the destination once, so a late stop always goes to the same chat. */
+	public getTypingHandler(threadId: string) {
+		const {connector, id} = this.find(threadId);
+		return connector.updateTyping?.bind(connector, id);
+	}
+
 	// What is in a chat
 
 	public async getMessages(

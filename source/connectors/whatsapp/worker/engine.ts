@@ -10,7 +10,10 @@ import {
 	type WAMessage,
 	type WAMessageKey,
 } from 'baileys';
-import type {MessagePageOptions} from '../../../chat/connector.js';
+import type {
+	MessagePageOptions,
+	TypingAction,
+} from '../../../chat/connector.js';
 import type {MessagePage, Thread, ThreadPage} from '../../../chat/types.js';
 import type {MediaView} from '../../../media/to-send.js';
 import {isOffline} from '../../../utils/error-text.js';
@@ -308,6 +311,26 @@ export class Engine implements WorkerMethods {
 
 	public async openPerson(personId: string): Promise<Thread> {
 		return this.store.toThread(this.getPerson(personId));
+	}
+
+	/** Only the current owner can receive presence, just as for a message. */
+	public async updateTyping(
+		threadId: string,
+		action: TypingAction,
+	): Promise<boolean> {
+		if (!this.isConnected || this.isClosed) return false;
+		const chat = this.store.lookUp(threadId);
+		if (!chat || chat.hasLeft) return false;
+		const address = this.store.getRecipient(chat);
+		if (!address || this.people.isMe(address)) return false;
+
+		if (action === 'subscribe') await this.socket.presenceSubscribe(address);
+		else
+			await this.socket.sendPresenceUpdate(
+				action === 'start' ? 'composing' : 'paused',
+				address,
+			);
+		return true;
 	}
 
 	public async markAsSeen(threadId: string, messageId: string): Promise<void> {

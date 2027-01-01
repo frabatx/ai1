@@ -1,7 +1,9 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import type {ConnectionStatus, TypingEvent} from '../../chat/connector.js';
 import type {Hub} from '../../chat/hub.js';
 import type {Message, Thread} from '../../chat/types.js';
+import {TypingSession} from '../../chat/typing.js';
+import type {Connection} from './use-connections.js';
 
 // A stop can go missing, especially when the other device falls asleep.
 const TYPING_MS = 6000;
@@ -84,5 +86,50 @@ export function useTyping(hub: Hub) {
 				value?.trim(),
 			) ?? 'Someone';
 		return `${name.replaceAll(/\s+/g, ' ')} is typing...`;
+	};
+}
+
+/** Listen only in a chat the user opened, including when it came from cache. */
+export function useComposerTyping(
+	hub: Hub,
+	threadId: string | undefined,
+	connection: Connection | undefined,
+	canWrite: boolean,
+) {
+	const session = useRef<TypingSession | undefined>(undefined);
+	const [sharing, setSharing] = useState(false);
+	const connected = connection?.status === 'connected';
+	useEffect(() => {
+		if (!threadId || !connected) return;
+		const update = hub.getTypingHandler(threadId);
+		if (!update) return;
+
+		// Subscribing does not announce that the user is typing or online.
+		void update('subscribe').catch(() => undefined);
+		const service = hub.getService(threadId);
+		const current = new TypingSession(
+			async action =>
+				hub.getStatus(service.id) === 'connected' && update(action),
+			setSharing,
+		);
+		session.current = current;
+		return () => {
+			session.current = undefined;
+			current.stop();
+		};
+	}, [hub, threadId, connected, connection?.reconnections]);
+
+	useEffect(() => {
+		if (!canWrite) session.current?.stop();
+	}, [canWrite]);
+
+	return {
+		sharing: canWrite && connected && sharing,
+		edit(value: string) {
+			if (canWrite) session.current?.edit(value);
+		},
+		stop() {
+			session.current?.stop();
+		},
 	};
 }

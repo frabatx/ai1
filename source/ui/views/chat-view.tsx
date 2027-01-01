@@ -65,7 +65,7 @@ import {
 	useVoicePlayback,
 	useVoicePlayer,
 } from '../hooks/use-voice-player.js';
-import {useTyping} from '../hooks/use-typing.js';
+import {useComposerTyping, useTyping} from '../hooks/use-typing.js';
 import {useVisualSelection} from '../hooks/use-visual-selection.js';
 import {useWindowFocus} from '../hooks/use-window-focus.js';
 import {useChatSearch} from '../hooks/use-chat-search.js';
@@ -282,6 +282,14 @@ export default function ChatView({
 	};
 
 	const mode = getMode();
+	const typing = useComposerTyping(
+		hub,
+		chatStatus === 'ready' && !currentThread?.isRequest
+			? currentThread?.id
+			: undefined,
+		openConnection,
+		isWindowFocused && mode === 'writing' && !currentThread?.isReadOnly,
+	);
 	// It must not come back for the next message that is selected
 	const isReactingToNothing = isReacting && !selectedMessage;
 	useEffect(() => {
@@ -1093,9 +1101,11 @@ export default function ChatView({
 					onMenu={setMenu}
 					onChange={(text, cursor, added) => {
 						drafts.write(thread.id, text, cursor, added);
+						typing.edit(text);
 						if (isTextUncertain) showChanges();
 					}}
 					onSend={text => {
+						typing.stop();
 						void handleSubmit(text);
 					}}
 					onEmptySend={handleEmptySend}
@@ -1250,6 +1260,7 @@ export default function ChatView({
 			searchMode={search.mode}
 			thread={currentThread}
 			typing={currentThread && getTyping(currentThread)}
+			sharingTyping={typing.sharing}
 			service={hub.hasMany ? shownService : undefined}
 			notices={readState.getNotices().map(({threadId, threadInfo, count}) => {
 				const title = getNoticeTitle(inbox.getThread(threadId) ?? threadInfo);

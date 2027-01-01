@@ -24,6 +24,8 @@ export type Socket = Pick<
 	| 'sendPeerDataOperationMessage'
 	| 'resyncAppState'
 	| 'groupFetchAllParticipating'
+	| 'presenceSubscribe'
+	| 'sendPresenceUpdate'
 	| 'readMessages'
 	| 'sendReceipts'
 	| 'chatModify'
