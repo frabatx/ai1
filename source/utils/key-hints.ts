@@ -55,6 +55,7 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 		return {
 			hints: [
 				['Enter', 'open'],
+				['h', 'help'],
 				...(state.serviceTabs
 					? [[`1-${state.serviceTabs}`, 'service'] as const]
 					: []),
@@ -111,6 +112,7 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 			hints.push(['r', 'reply'], ['a', 'react'], [':', 'commands']);
 		}
 
+		hints.push(['h', 'help']);
 		if (state.canDownloadSelected) hints.push(['d', 'download']);
 		if (state.canCopySelected) hints.push(['y', 'copy']);
 		return {hints, back: ['Esc', hasVimKeys ? 'inbox' : 'write']};
@@ -154,6 +156,7 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 			...(hasVimKeys && !isReplying ? [] : [['Tab', 'messages'] as const]),
 			[':', 'commands'],
 			['^V', 'photo'],
+			[':help', 'keys'],
 			['@', 'mention'],
 			[':sm', 'emoji'],
 		],

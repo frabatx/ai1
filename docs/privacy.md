@@ -30,6 +30,8 @@ Photo preparation keeps the source in memory while its draft needs it to switch 
 - **Logs** have only words of the app, times, and the class of each error with its number or a code of the system (`describeError`), never its message: that can say who and what. Of the requests, `connectors/instagram/library-logs.ts` writes the address without names, numbers and searches, and the reason of a refusal when it is one of a few known codes, such as `login_required`.
 - **Settings** written by hand that make no sense never show, play or send more than the defaults: `sound: "false"`, with the quotes, is off. `ai1 config` says which ones.
 
+Typing indicators use events that arrive over an existing connection. AI1 keeps them in memory for up to six seconds after the last update. It sends no typing indicator when you write.
+
 ## While they travel
 
 Every connection to Instagram and WhatsApp is checked, whichever library opens it (`connectors/secure-connections.ts`):

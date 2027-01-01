@@ -452,3 +452,38 @@ test('while nothing happens nothing is asked', async t => {
 	await aMoment();
 	t.is(server.asked.length, before);
 });
+
+test('typing in private and group chats comes with the sender, never from ourselves', async t => {
+	const {server, getEvents} = await openChats(t);
+	const action = {_: 'sendMessageTypingAction'} as const;
+	server.push(
+		{_: 'updateUserTyping', userId: SELF, action},
+		{_: 'updateUserTyping', userId: ALICE, action},
+		{_: 'updateChatUserTyping', chatId: GROUP, fromId: toPeer(BOB), action},
+		{
+			_: 'updateChannelUserTyping',
+			channelId: CHANNEL,
+			fromId: toPeer(ALICE),
+			action,
+		},
+		{
+			_: 'updateUserTyping',
+			userId: ALICE,
+			action: {_: 'sendMessageCancelAction'},
+		},
+	);
+	await until(() => getEvents('typing').length >= 4);
+	t.deepEqual(
+		getEvents('typing').map(({threadId, userId, isTyping}) => [
+			threadId,
+			userId,
+			isTyping,
+		]),
+		[
+			[alice, alice, true],
+			[group, bob, true],
+			[channel, alice, true],
+			[alice, alice, false],
+		],
+	);
+});

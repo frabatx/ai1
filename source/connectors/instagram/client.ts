@@ -38,6 +38,7 @@ import {remember} from '../../utils/remember.js';
 import {sanitizeDeep, sanitizeText} from '../../utils/safe-content.js';
 import type {InstagramAccount} from './account.js';
 import {InboxPager, type InboxFolder} from './inbox-pager.js';
+import {parseTyping} from './typing.js';
 import {LiveConnection} from './live-connection.js';
 import {fetchMedia} from './media-server.js';
 import {
@@ -728,6 +729,22 @@ export class InstagramClient
 		this.isLiveLost = false;
 		if (this.isClosed) return;
 
+		const onTyping = (event: unknown) => {
+			if (
+				this.isClosed ||
+				this.liveConnection !== connection ||
+				this.status !== 'connected'
+			)
+				return;
+			const update = parseTyping(event, this.ig.state.cookieUserId);
+			if (update) {
+				const name = this.usernames.get(update.userId);
+				this.emit('typing', {...update, username: name && sanitizeText(name)});
+			}
+		};
+
+		this.realtime.on('direct', onTyping);
+		this.realtime.on('directTyping', onTyping);
 		this.realtime.on('message', (wrapper: any) => {
 			this.handleLiveEvent(wrapper);
 		});

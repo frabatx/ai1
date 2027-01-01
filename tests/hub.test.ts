@@ -140,12 +140,16 @@ test('what comes live says which service it is of', t => {
 	const events: unknown[] = [];
 	hub.on('message', ({id, threadId}) => events.push([id, threadId]));
 	hub.on('seen', event => events.push(event));
+	hub.on('typing', event => events.push(event));
 	hub.on('removal', event => events.push(event));
 	hub.on('incomplete', event => events.push(event));
 	hub.on('status', (...event) => events.push(event));
 	red.emit('message', makeMessage('alice', 'one'));
 	blue.emit('message', makeMessage('alice', 'one'));
 	blue.emit('seen', {threadId: 'alice', messageId: '1'});
+	const typing = {threadId: 'alice', userId: 'alice', isTyping: true};
+	red.emit('typing', typing);
+	blue.emit('typing', typing);
 	red.emit('removal', {threadId: 'bob', messageIds: ['1', '2']});
 	red.emit('incomplete', 'bob');
 	blue.setStatus('disconnected', 'It dropped');
@@ -153,6 +157,8 @@ test('what comes live says which service it is of', t => {
 		['red:alice:one', 'red:alice'],
 		['blue:alice:one', 'blue:alice'],
 		{threadId: 'blue:alice', messageId: 'blue:1'},
+		{...typing, threadId: 'red:alice'},
+		{...typing, threadId: 'blue:alice'},
 		{threadId: 'red:bob', messageIds: ['red:1', 'red:2']},
 		'red:bob',
 		['blue', 'disconnected', 'It dropped'],

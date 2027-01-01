@@ -15,19 +15,20 @@ import type {MessagePage, Thread, ThreadPage} from '../../../chat/types.js';
 import type {MediaView} from '../../../media/to-send.js';
 import {isOffline} from '../../../utils/error-text.js';
 import {isUntrustedServerError} from '../../secure-connections.js';
-import type {
-	AccountChange,
-	DropCode,
-	EndCode,
-	OutgoingMedia,
-	SavedAccount,
-	WorkerMessage,
-	WorkerMethods,
+import {
+	limits,
+	type AccountChange,
+	type DropCode,
+	type EndCode,
+	type OutgoingMedia,
+	type SavedAccount,
+	type WorkerMessage,
+	type WorkerMethods,
 } from '../protocol.js';
 import {getRetryDelay} from '../retry-delay.js';
 import {ChatStore, type Chat, type StoredMessage} from './chat-store.js';
 import {History} from './history.js';
-import {isHiddenJid, isPhoneJid} from './jid.js';
+import {isGroupJid, isHiddenJid, isPhoneJid, normalizeJid} from './jid.js';
 import {Keys} from './keys.js';
 import {getLatestVersion, openSocket, type Socket} from './library.js';
 import {downloadMedia, makeMediaMessage} from './media.js';
@@ -914,6 +915,31 @@ export class Engine implements WorkerMethods {
 			const isLast =
 				syncType === HistorySyncType.RECENT && status === 'complete';
 			if (isLast) this.settle();
+		});
+		events.on('presence.update', ({id, presences}) => {
+			if (!this.isConnected || this.isClosed || events !== this.socket.ev)
+				return;
+			const jid = normalizeJid(id);
+			const group = isGroupJid(jid);
+			const threadId = group ? jid : this.people.knownId(jid);
+			if (!threadId || !this.store.lookUp(threadId)) return;
+			for (const [participant, presence] of Object.entries(presences)) {
+				const from = normalizeJid(participant);
+				if ((!isPhoneJid(from) && !isHiddenJid(from)) || this.people.isMe(from))
+					continue;
+				const known = this.people.knownId(from);
+				if (!group && known !== threadId) continue;
+				this.options.tell({
+					type: 'live',
+					name: 'typing',
+					value: {
+						threadId,
+						userId: known ?? from,
+						username: known && this.people.getName(known).slice(0, limits.name),
+						isTyping: presence.lastKnownPresence === 'composing',
+					},
+				});
+			}
 		});
 		events.on('messages.upsert', ({messages, type, requestId}) => {
 			if (!requestId) {

@@ -118,6 +118,11 @@ export class People {
 		return this.getId([...this.own][0]);
 	}
 
+	/** Presence alone must never establish the owner of a number. */
+	public knownId(jid: string): string | undefined {
+		return this.byJid.get(normalizeJid(jid))?.id;
+	}
+
 	/** The id of who WhatsApp calls this way today. */
 	public getId(jid: Maybe<string>): string {
 		const known = normalizeJid(jid);

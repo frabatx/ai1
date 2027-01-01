@@ -399,3 +399,28 @@ test.serial('with a slow network the app opens all the same', async t => {
 	await opening;
 	t.deepEqual(statuses, ['connecting', 'disconnected']);
 });
+
+test('typing from Instagram needs a matching path and another sender', async t => {
+	const {parseTyping} =
+		await import('../source/connectors/instagram/typing.js');
+	const path =
+		'/direct_v2/threads/123456789012345678901/activity_indicator_id/9';
+	const value = {sender_id: '1002', activity_status: 1, ttl: 5000};
+	t.deepEqual(parseTyping({path, value}, ME), {
+		threadId: '123456789012345678901',
+		userId: '1002',
+		isTyping: true,
+	});
+	t.is(parseTyping({path, value: {...value, sender_id: ME}}, ME), undefined);
+	t.is(
+		parseTyping({path: '/direct_v2/threads/7/items/4', value}, ME),
+		undefined,
+	);
+	t.is(
+		parseTyping({path, value: {...value, sender_id: 'bad\nname'}}, ME),
+		undefined,
+	);
+	t.false(
+		parseTyping({thread_id: '7', ...value, activity_status: 0}, ME)?.isTyping,
+	);
+});

@@ -218,6 +218,15 @@ export class FakeConnector
 		this.emit('folders');
 	}
 
+	setTyping(
+		threadId: string,
+		isTyping: boolean,
+		userId = threadId,
+		username?: string,
+	) {
+		this.emit('typing', {threadId, userId, username, isTyping});
+	}
+
 	/** A message that arrives while the app is open */
 	receive(message: Message) {
 		this.messages[message.threadId]?.push(message);

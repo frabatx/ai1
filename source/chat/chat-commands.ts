@@ -28,6 +28,7 @@ export type ChatCommandContext = {
 	readonly viewNumbers?: ReadonlyMap<string, number>;
 	/** Opens a message in the viewer; returns a message when it cannot */
 	readonly onOpenMessage?: (message: Message) => Promise<string | undefined>;
+	readonly onOpenHelp?: () => void;
 	readonly onOpenSettings?: () => void;
 	readonly onCheck?: () => Promise<string | undefined>;
 	readonly onAccepted?: (thread: Thread) => void;
@@ -253,6 +254,13 @@ export const chatCommands: Record<string, ChatCommand> = {
 			if (argument) return 'Usage: :check';
 			if (!isReady || !onCheck) return notLoadedMessage;
 			return onCheck();
+		},
+	},
+	help: {
+		description: 'Show keyboard shortcuts and commands. Usage: :help',
+		isQuiet: true,
+		handler(_argument, {onOpenHelp}) {
+			onOpenHelp?.();
 		},
 	},
 	settings: {

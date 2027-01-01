@@ -307,12 +307,19 @@ export class DemoConnector
 
 	private answer(threadId: string, text: string): void {
 		const [person] = this.getChat(threadId).thread.users;
+		if (!person) return;
+		this.emit('typing', {
+			threadId,
+			userId: person.id,
+			username: person.username,
+			isTyping: true,
+		});
 		const timer = setTimeout(() => {
 			this.timers.delete(timer);
 			this.setUnread(threadId, true);
 			this.emit(
 				'message',
-				this.add(threadId, person!.username, {itemType: 'text', text}),
+				this.add(threadId, person.username, {itemType: 'text', text}),
 			);
 		}, ANSWER_MS);
 		this.timers.add(timer);

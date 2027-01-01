@@ -44,6 +44,14 @@ export type Folder = {
 	readonly isRequests?: boolean;
 };
 
+/** A short-lived hint from another device. No message or read receipt. */
+export type TypingEvent = {
+	readonly threadId: string;
+	readonly userId: string;
+	readonly username?: string;
+	readonly isTyping: boolean;
+};
+
 export type ConnectorEvents = {
 	/** With the reason, when the connection dropped */
 	status: [status: ConnectionStatus, reason?: string];
@@ -53,6 +61,7 @@ export type ConnectorEvents = {
 	/** Something to read that is not a message, such as a like */
 	activity: [message: Message];
 	reaction: [event: ReactionEvent];
+	typing: [event: TypingEvent];
 	/** Someone else has read a chat */
 	seen: [event: SeenEvent];
 	/** Something already told is no longer as it was, such as a text corrected */

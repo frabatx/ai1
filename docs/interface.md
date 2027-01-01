@@ -153,7 +153,13 @@ A big photo takes a second or two to prepare, so it is done on a thread of its o
 - When the live connection says too little about something new (`incomplete`), `useIncompleteNews` loads the chat, or the list, again, after what is already loading and unless `useCatchUp` has just done it; if it fails it tries a few more times, waiting longer each time.
 - One sent from here is in the chat at once, and the one of the service takes its place when it comes.
 
+### Typing indicators
+
+`useTyping` holds at most 100 active senders in memory, keyed by service-qualified chat ID and local sender ID. The chat list temporarily replaces the preview with the indicator. The header of the open conversation shows it alongside the title. A stop, an incoming message from the same person, a disconnect or six seconds without an update clears it. These events leave the chat order, drafts, notifications, unread counts and read receipts alone.
+
 ### Navigation
+
+- `h` opens `HelpView` from the list, message selection or visual mode. In the composer, `:help` opens it even in a pending request. It takes over the keyboard and suspends the chat's automatic read receipts while visible. Command descriptions come from `chatCommands`. The table wraps both columns to the terminal width and scrolls by line, page or section.
 
 - `Tab` moves from the composer to the messages, where single keys work on the selected one: `r` reply, `a` react, `d` download, `Enter` open, `:` command. `i`, `Tab` or `Esc` go back to the composer.
 - `v` starts a visual selection. Its ends are message IDs and line numbers within the text, so wrapping and loading older messages leave the selection in place. `j` and `k` move by line, `o` swaps ends and `y` copies in reading order. Without a range `y` copies the selected message. The selection skips messages without a visible text body. A missing endpoint cancels the selection. A clipboard failure leaves it ready for another try.

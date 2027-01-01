@@ -1134,3 +1134,99 @@ test.serial('names on screen still send and copy real Unicode', async t => {
 	await waitFor('Copied 1 line');
 	t.is(copied, '❤️');
 });
+
+test.serial(
+	'h shows a scrollable shortcut table and restores the list, draft and selection',
+	async t => {
+		const connector = makeConnector();
+		const {press, waitFor, getFrame} = await open(t, connector);
+		await waitFor('hello from alice');
+		await press('j', 'h');
+		await waitFor('Keyboard shortcuts');
+		await waitFor(/Key +Action/);
+		await press(TAB);
+		await waitFor('Insert a suggestion');
+		await press(TAB, TAB);
+		await waitFor('Visual selection');
+		await waitFor(':help');
+		await press('G');
+		await waitFor('saved immediately');
+		await press('g');
+		await waitFor('Chat list');
+		await press(ESCAPE);
+		await waitFor(/>\* +bob/);
+		await press(ENTER);
+		await waitFor('Today');
+		await press('hello', TAB, 'v', 'h');
+		await waitFor('Keyboard shortcuts');
+		await press('q');
+		await waitFor('VISUAL 1');
+		await press(ESCAPE, 'i');
+		await waitFor('> hello');
+		t.false(getFrame().includes('Keyboard shortcuts'));
+		t.is(connector.textOptions.length, 0);
+	},
+);
+
+test.serial(
+	':help opens quietly from a request, h remains ordinary text in the composer',
+	async t => {
+		const connector = makeConnector();
+		const list = connector.threads['primary']!;
+		list[0] = {...list[0]!, isRequest: true};
+		const {press, waitFor} = await open(t, connector);
+		await waitFor('hello from alice');
+		await press(ENTER);
+		await waitFor(':accept to reply');
+		await press(':help', ENTER);
+		await waitFor('Keyboard shortcuts');
+		await press('h');
+		await waitFor('Today');
+		await press('hello');
+		await waitFor('> hello');
+		t.is(connector.textOptions.length, 0);
+	},
+);
+
+test.serial(
+	'typing is temporary, does not mark the chat read, and clears on a message or disconnect',
+	async t => {
+		const connector = makeConnector();
+		const {press, waitFor, getFrame} = await open(t, connector);
+		await waitFor('hello from alice');
+		connector.setTyping('alice', true);
+		await waitFor(/alice +typing\.{3}/);
+		t.false(connector.names().some(name => name.startsWith('seen')));
+		await press(ENTER);
+		await waitFor('Today');
+		await waitFor(/alice +typing\.{3}/);
+		await press('draft');
+		connector.receive(makeMessage('alice', 'delivered'));
+		await waitFor('delivered');
+		t.false(getFrame().includes('typing...'));
+		connector.setTyping('alice', true);
+		await waitFor(/alice +typing\.{3}/);
+		connector.setStatus('disconnected');
+		await waitFor(/^(?![^]*typing\.{3})/);
+		t.true(getFrame().includes('> draft'));
+	},
+);
+
+test.serial(
+	'group typing tracks each person separately and expires without a stop',
+	async t => {
+		const connector = makeConnector();
+		const list = connector.threads['primary']!;
+		list[0] = {...list[0]!, isGroup: true};
+		const {waitFor} = await open(t, connector);
+		await waitFor('hello from alice');
+		connector.setTyping('alice', true, 'one', 'First');
+		await waitFor('First is typing...');
+		connector.setTyping('alice', true, 'two', 'Second');
+		await waitFor('2 people are typing...');
+		connector.setTyping('alice', false, 'one');
+		await waitFor('Second is typing...');
+		await waitFor(/^(?![^]*typing\.{3})/);
+		t.is(connector.messageRequests, 0);
+	},
+);

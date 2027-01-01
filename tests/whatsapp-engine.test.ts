@@ -649,3 +649,38 @@ test('a connection stuck opening gets a new attempt without a sleep event', asyn
 	t.deepEqual(socket.calls, ['connect', 'disconnect', 'connect']);
 	await engine.finish();
 });
+
+test('typing in a known chat is passive and a pause ends it', async t => {
+	const {receive, getSocket, getLive} = await openEngine();
+	receive(makeMessage({id: 'A'}, 'Hi'));
+	receive(makeMessage({id: 'B', remoteJid: group, participant: anna}, 'Hello'));
+	const socket = getSocket();
+	const before = [...socket.calls];
+	const typing = {lastKnownPresence: 'composing'} as const;
+	socket.emit('presence.update', {id: anna, presences: {[anna]: typing}});
+	socket.emit('presence.update', {
+		id: group,
+		presences: {[anna]: typing, [myHidden]: typing},
+	});
+	socket.emit('presence.update', {
+		id: anna,
+		presences: {[anna]: {lastKnownPresence: 'available'}},
+	});
+	t.deepEqual(
+		getLive('typing').map(({threadId, userId, isTyping}) => [
+			threadId,
+			userId,
+			isTyping,
+		]),
+		[
+			[anna, anna, true],
+			[group, anna, true],
+			[anna, anna, false],
+		],
+	);
+	t.deepEqual(socket.calls, before);
+	t.is(
+		parseLiveEvent('typing', {threadId: anna, userId: anna, isTyping: 'true'}),
+		undefined,
+	);
+});

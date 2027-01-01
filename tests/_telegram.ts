@@ -269,6 +269,7 @@ const NAMES: ReadonlyArray<keyof ConnectorEvents> = [
 	'thread',
 	'incomplete',
 	'reaction',
+	'typing',
 	'folders',
 ];
 

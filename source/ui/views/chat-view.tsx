@@ -45,6 +45,7 @@ import StartScreen from '../components/start-screen.js';
 import SearchInput from '../components/search-input.js';
 import SinglePostView from '../components/single-post-view.js';
 import MediaViewer from '../components/media-viewer.js';
+import HelpView from '../components/help-view.js';
 import SettingsView from '../components/settings-view.js';
 import ViewOncePrompt from '../components/view-once-prompt.js';
 import ReactionPicker from '../components/reaction-picker.js';
@@ -67,6 +68,7 @@ import {
 	useVoicePlayback,
 	useVoicePlayer,
 } from '../hooks/use-voice-player.js';
+import {useTyping} from '../hooks/use-typing.js';
 import {useVisualSelection} from '../hooks/use-visual-selection.js';
 import {useWindowFocus} from '../hooks/use-window-focus.js';
 import {useChatSearch} from '../hooks/use-chat-search.js';
@@ -126,6 +128,7 @@ export default function ChatView({
 }: ChatViewProps) {
 	const {exit} = useApp();
 	const hub = useHub();
+	const getTyping = useTyping(hub);
 	const {columns: width, rows: height} = useWindowSize();
 	const isWindowFocused = useWindowFocus();
 	const imageProtocol = getImageProtocol();
@@ -158,6 +161,7 @@ export default function ChatView({
 	const [menu, setMenu] = useState<'mention' | 'emoji'>();
 	const [isReacting, setIsReacting] = useState(false);
 
+	const [isHelpOpen, setIsHelpOpen] = useState(false);
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
 	const {notice, showMessage, showError} = useNotice();
@@ -264,7 +268,7 @@ export default function ChatView({
 
 	/** What is in front of the rest: the keys go only there */
 	const getMode = () => {
-		if (isSettingsOpen || media.shown) return 'overlay';
+		if (isHelpOpen || isSettingsOpen || media.shown) return 'overlay';
 		if (list.isStarting) return 'starting';
 		if (!currentThread) return search.mode ? 'search' : 'list';
 		if (viewOnce) return 'view-once';
@@ -551,6 +555,9 @@ export default function ChatView({
 				select(undefined);
 			},
 			onOpenMessage: media.open,
+			onOpenHelp() {
+				setIsHelpOpen(true);
+			},
 			onOpenSettings: handleOpenSettings,
 			async onCheck() {
 				if (chat.isRefreshing()) return 'Already checking recent messages';
@@ -752,6 +759,11 @@ export default function ChatView({
 		const isEscape = escape || (meta && (isEnter || input !== ''));
 		if (isEscape) lock();
 		const selected = messages.find(({id}) => id === selectedIdRef.current);
+		if (input === 'h' && !isEscape) {
+			setIsHelpOpen(true);
+			return;
+		}
+
 		if (visual.handleKey(input, key, isEscape, selected)) return;
 		if (isEscape && settings.vimKeys) {
 			closeThread();
@@ -812,6 +824,11 @@ export default function ChatView({
 
 			case 'r': {
 				if (!list.isLoading) void refreshByHand();
+				break;
+			}
+
+			case 'h': {
+				if (!key.meta) setIsHelpOpen(true);
 				break;
 			}
 
@@ -921,6 +938,7 @@ export default function ChatView({
 						isActive={canChoose}
 						threads={search.results ?? list.threads}
 						getService={getListService}
+						getTyping={getTyping}
 						emptyMessage={`Nobody found for "${search.query.trim()}"`}
 						onSelect={thread => {
 							search.close();
@@ -949,6 +967,7 @@ export default function ChatView({
 				key={list.place.id}
 				threads={list.threads}
 				getService={getListService}
+				getTyping={getTyping}
 				getDraft={threadId => drafts.getPreview(threadId)}
 				emptyMessage={
 					list.isDelayed
@@ -1217,6 +1236,7 @@ export default function ChatView({
 			}
 			searchMode={search.mode}
 			thread={currentThread}
+			typing={currentThread && getTyping(currentThread)}
 			service={hub.hasMany ? shownService : undefined}
 			notices={[...notices.values()]}
 			hasNewBelow={
@@ -1233,6 +1253,15 @@ export default function ChatView({
 	);
 
 	const renderOverlay = () => {
+		if (isHelpOpen)
+			return (
+				<HelpView
+					vim={settings.vimKeys}
+					onClose={() => {
+						setIsHelpOpen(false);
+					}}
+				/>
+			);
 		if (isSettingsOpen) {
 			return <SettingsView onClose={handleCloseSettings} />;
 		}

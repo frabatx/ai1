@@ -53,7 +53,7 @@ AI1 keeps the message and leaves out the rest. It is a window next to your work:
 </p>
 
 - **All together.** The chats of every service in one list, the latest first, with two letters that say where each comes from. A number shows one service at a time, with its folders. If one is offline, the others go on.
-- **Messages.** Read, write, reply, react with an emoji, take back what you sent. What you don't finish stays there as a draft. Chats you have already opened are there at once.
+- **Messages.** Read, write, reply, react with an emoji, take back what you sent. See when someone is typing if the service shares it. What you don't finish stays there as a draft. Chats you have already opened are there at once.
 - **WhatsApp history checks.** AI1 periodically asks your phone for recent messages in up to three chats you visited. The header shows the last successful check. Use `:check` to try again now. A message missing from both live updates and the phone's reply can still go undetected.
 - **Voice messages.** They play inside the conversation, with their wave, at 1x, 1.5x or 2x. When one ends, the next one of the same person starts.
 - **Photos and videos.** You see them in the terminal, framed in the chat or on the whole window. On Instagram also the posts, reels and stories people send you.
@@ -148,6 +148,7 @@ The last row of the screen suggests the keys that are useful at that moment, so 
 
 | Key           | What it does                                                        |
 | ------------- | ------------------------------------------------------------------- |
+| `h` / `:help` | Show all shortcuts from the list or messages, or while writing      |
 | `Enter`       | Opens a chat, sends a message, plays a voice, opens a photo         |
 | `1` to `4`    | All the chats, or those of one service                              |
 | `Tab`         | From writing to the messages, and back                              |

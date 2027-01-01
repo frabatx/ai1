@@ -172,6 +172,7 @@ type ChatHeaderProperties = TabBarProperties & {
 	readonly searchMode?: SearchMode;
 	/** The open chat; without it the list is on screen */
 	readonly thread?: Thread;
+	readonly typing?: string;
 	readonly checkedAt?: number;
 	/** Told when there are others: of the open chat, or where a search looks */
 	readonly service?: ServiceInfo;
@@ -192,6 +193,7 @@ export default function ChatHeader({
 	searchMode,
 	thread,
 	checkedAt,
+	typing,
 	service,
 	notices,
 	hasNewBelow,
@@ -252,6 +254,7 @@ export default function ChatHeader({
 					</>
 				)}
 				{formatChatText(thread.title)}
+				{typing && <Text color="cyan"> {formatChatText(typing)}</Text>}
 				{thread.isRequest && <Text color="yellow"> (request)</Text>}
 				{thread.muted && <Text dimColor> (muted)</Text>}
 			</Text>

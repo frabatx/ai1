@@ -62,7 +62,9 @@ With more than one service, the first list has the chats of all of them. If one 
 
 ## Keys
 
-The bottom row suggests the keys that are useful at that moment, as many as fit.
+Press **`h`** in the chat list or while selecting messages. While writing, type **`:help`** and press `Enter`. The table shows what each key does in each part of the app, including the current Vim setting.
+
+Use `Tab` or `Shift+Tab` to jump between sections, `j` or `k` to scroll, and `PgUp` or `PgDn` for a page. `g` and `G` go to the top and bottom. Close the guide with `Esc`, `h` or `q` to return to the same selection. The bottom row of each screen also suggests the keys that fit.
 
 | Where     | Keys                                                                                                                                                                                                                                               |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -73,6 +75,10 @@ The bottom row suggests the keys that are useful at that moment, as many as fit.
 | Video     | `space` pauses, the arrows skip 5 seconds, `m` turns the sound on or off, `o` opens it in the browser if it can, `Esc` closes. One to view once can only be paused, muted or closed                                                                |
 
 For who is used to vim, `chat.vimKeys` makes `Esc` go from writing to the messages, and `i` back. The mouse works too: click a chat, a message or a point of the text, and scroll.
+
+### When someone is typing
+
+When a service reports that someone is typing, `typing...` appears in the chat list and next to the open chat's name. In groups you can see a name or the number of people typing. The preview returns when the person stops, their message arrives, the connection drops or six seconds pass without an update. Some chats send no such signal. AI1 keeps your own typing private.
 
 ### Copy lines
 
@@ -112,6 +118,7 @@ Both choices make a fresh JPEG without camera metadata. Full resolution can take
 | `:download [path]`             | Saves the selected photo or video, unless it is one to view once; a file that is already there is left as it is |
 | `:upload [--full] <path>`      | Sends one or more photos or MP4 or MOV videos. Use `:upload --full "my photo.jpg"` for full resolution          |
 | `:accept`                      | Accepts a request, which can't be answered before                                                               |
+| `:help`                        | Opens the keyboard shortcuts and commands without sending a message                                             |
 | `:settings`                    | Changes the settings without leaving the app                                                                    |
 | `:check`                       | Reloads recent messages in this chat. On WhatsApp it asks the phone even if the page looks complete             |
 | `#path/to/photo` in a text     | Sends that photo or video, as many as you want, and then the text                                               |

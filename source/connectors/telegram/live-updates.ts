@@ -32,6 +32,30 @@ export class LiveUpdates {
 	public handle(update: tl.TypeUpdate, {users, chats}: PeersIndex): void {
 		this.learn({users: users.values(), chats: chats.values()});
 		switch (update._) {
+			case 'updateUserTyping':
+			case 'updateChatUserTyping':
+			case 'updateChannelUserTyping': {
+				const {people} = this.options.memory;
+				const userId =
+					update._ === 'updateUserTyping'
+						? String(update.userId)
+						: toId(update.fromId);
+				if (userId === people.getSelfId()) break;
+				const threadId =
+					update._ === 'updateUserTyping'
+						? userId
+						: update._ === 'updateChatUserTyping'
+							? toId({_: 'peerChat', chatId: update.chatId})
+							: toChannelId(update.channelId);
+				this.options.emit('typing', {
+					threadId,
+					userId,
+					username: people.get(userId)?.name,
+					isTyping: update.action._ === 'sendMessageTypingAction',
+				});
+				break;
+			}
+
 			case 'updateNewMessage':
 			case 'updateNewChannelMessage': {
 				this.receive(update.message);

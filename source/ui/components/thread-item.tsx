@@ -17,6 +17,7 @@ type ThreadItemProperties = {
 	readonly titleWidth?: number;
 	/** Text written here and not sent yet */
 	readonly draft?: string;
+	readonly typing?: string;
 };
 
 /** One row per thread: markers, title, last message, time on the far right. */
@@ -27,6 +28,7 @@ export default function ThreadItem({
 	service,
 	titleWidth = 24,
 	draft,
+	typing,
 }: ThreadItemProperties) {
 	const {lastMessage, lastActivity} = thread;
 	const isGroup = thread.users.length > 1;
@@ -67,19 +69,25 @@ export default function ThreadItem({
 				</Text>
 			</Box>
 			<Box flexGrow={1} flexShrink={1} flexBasis={0}>
-				<Text dimColor={!thread.unread} wrap="truncate">
-					{draft === undefined ? (
-						sender && (
-							<Text dimColor>
-								{formatChatText(sender)}
-								{'  '}
-							</Text>
-						)
-					) : (
-						<Text color="yellow">Draft{'  '}</Text>
-					)}
-					{formatChatText(text.replaceAll(/\s+/g, ' '))}
-				</Text>
+				{typing ? (
+					<Text color="cyan" wrap="truncate">
+						{formatChatText(typing)}
+					</Text>
+				) : (
+					<Text dimColor={!thread.unread} wrap="truncate">
+						{draft === undefined ? (
+							sender && (
+								<Text dimColor>
+									{formatChatText(sender)}
+									{'  '}
+								</Text>
+							)
+						) : (
+							<Text color="yellow">Draft{'  '}</Text>
+						)}
+						{formatChatText(text.replaceAll(/\s+/g, ' '))}
+					</Text>
+				)}
 			</Box>
 			<Box flexShrink={0} marginLeft={2} marginRight={1}>
 				<Text dimColor>

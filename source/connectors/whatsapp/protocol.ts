@@ -349,6 +349,12 @@ export type AccountChange = zod.infer<typeof accountChange>;
 export const liveEvents = {
 	message,
 	reaction: reaction.extend({threadId: id, messageId: id}),
+	typing: zod.object({
+		threadId: id,
+		userId: id,
+		username: name.optional(),
+		isTyping: zod.boolean(),
+	}),
 	seen: zod.object({threadId: id, messageId: id}),
 	change: message,
 	removal: zod.object({threadId: id, messageIds: zod.array(id).max(10_000)}),

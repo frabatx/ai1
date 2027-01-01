@@ -395,6 +395,9 @@ export class Hub extends EventEmitter<HubEvents> {
 		connector.on('change', message => {
 			this.emit('change', mapMessage(message, add));
 		});
+		connector.on('typing', event => {
+			this.emit('typing', {...event, threadId: add(event.threadId)});
+		});
 		connector.on('reaction', event => {
 			this.emit('reaction', {
 				...event,
