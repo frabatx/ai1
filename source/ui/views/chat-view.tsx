@@ -1114,6 +1114,7 @@ export default function ChatView({
 							}}
 						>
 							<MessageList
+								viewportRows={rows}
 								currentThread={thread}
 								messages={messages}
 								selectedMessageId={selectedId ?? replyTo?.id}

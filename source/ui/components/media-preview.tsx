@@ -1,5 +1,6 @@
-import React from 'react';
-import {Box, Text} from 'ink';
+import React, {useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Box, Text, measureElement, type DOMElement} from 'ink';
+import {imageSize} from 'image-size';
 import Image, {useTerminalInfo} from 'ink-picture';
 import type {MediaFile} from '../../chat/types.js';
 import type {ChatSettings} from '../../utils/chat-settings.js';
@@ -19,6 +20,8 @@ type MediaPreviewProperties = {
 	readonly image?: MediaFile;
 	/** Number to pass to `:view`; missing when the media cannot be opened */
 	readonly viewNumber?: number;
+	/** Rows between the chat header and the composer */
+	readonly viewportRows: number;
 	readonly size: ChatSettings['previews'];
 	/** Those of the frame, when there is room for one */
 	readonly colors: readonly string[];
@@ -26,15 +29,29 @@ type MediaPreviewProperties = {
 
 const MAX_CELLS = {
 	small: {columns: 8, rows: 2},
-	medium: {columns: 24, rows: 9},
+	medium: {columns: 34, rows: 12},
 	large: {columns: 40, rows: 16},
 };
 /** About three rows next to a picture */
 const CAPTION_LENGTH = 140;
 const HEADER_ROWS = 1;
-// Under the messages, where a picture must not end up: composer, help line and
-// the row FullScreen leaves free
-const FOOTER_ROWS = 3;
+// Leave room for the number, label and the gap next to the frame.
+const LABEL_COLUMNS = 12;
+const GAP = 1;
+
+function thumbnailSize(data: Uint8Array | undefined) {
+	if (!data) return undefined;
+	try {
+		const {width, height, orientation} = imageSize(data);
+		// Jimp rotates the picture for these EXIF orientations.
+		return orientation && orientation >= 5 && orientation <= 8
+			? {width: height, height: width}
+			: {width, height};
+	} catch {
+		// Use the dimensions supplied by the chat while the image is unavailable.
+		return undefined;
+	}
+}
 
 /** A photo or video inside a chat: a thumbnail and how to open it. */
 export default function MediaPreview({
@@ -43,6 +60,7 @@ export default function MediaPreview({
 	children,
 	image,
 	viewNumber,
+	viewportRows,
 	size,
 	colors,
 }: MediaPreviewProperties) {
@@ -50,6 +68,17 @@ export default function MediaPreview({
 	const headerRows = useVoicePlayback(Boolean) ? HEADER_ROWS + 1 : HEADER_ROWS;
 	const {cellWidth, cellHeight} = useTerminalInfo();
 	const {data} = usePhotoFile(size === 'off' ? undefined : image);
+	const thumbnail = useMemo(() => thumbnailSize(data), [data]);
+	const dimensions = thumbnail ?? image;
+	const container = useRef<DOMElement>(null);
+	const [available, setAvailable] = useState(0);
+	// MessageList already listens for resizes. Avoid another listener per photo.
+	// eslint-disable-next-line react-hooks/exhaustive-deps -- sibling widths can change on any render, even with the same props
+	useLayoutEffect(() => {
+		if (!container.current) return;
+		const {width} = measureElement(container.current);
+		if (width !== available) setAvailable(width);
+	});
 	const hasFrame = size !== 'small';
 	const description = (
 		<Box flexDirection="column" flexShrink={1}>
@@ -72,36 +101,55 @@ export default function MediaPreview({
 		return description;
 	}
 
+	const sides = hasFrame ? 2 : 0;
+	const columns = Math.min(
+		MAX_CELLS[size].columns,
+		available - LABEL_COLUMNS - GAP - sides,
+	);
+	const rows = Math.min(MAX_CELLS[size].rows, viewportRows - sides);
+	if (columns < 1 || rows < 1) {
+		return (
+			<Box ref={container} width="100%">
+				{description}
+			</Box>
+		);
+	}
+
 	const fitted = fitInArea(
-		image.width && image.height
-			? {width: image.width, height: image.height}
+		dimensions?.width && dimensions.height
+			? {width: dimensions.width, height: dimensions.height}
 			: {width: 1, height: 1},
-		{...MAX_CELLS[size], cellWidth, cellHeight},
+		{columns, rows, cellWidth, cellHeight},
 	);
 
-	const width = Math.ceil(fitted.width / cellWidth);
-	const height = Math.ceil(fitted.height / cellHeight);
+	// Ink and the terminal must both reserve exactly this many cells.
+	const width = Math.min(columns, Math.ceil(fitted.width / cellWidth));
+	const height = Math.min(rows, Math.ceil(fitted.height / cellHeight));
 	const picture = data && (
 		<Image
+			key={`${image.ref}:${width}x${height}`}
+			width={width}
+			height={height}
 			src={data}
 			alt=" "
 			objectFit="contain"
 			protocol={{full: imageProtocol}}
-			getVisibility={({position, terminalHeight, defaultVisibility}) => {
-				if (position.row < headerRows) {
-					return 'partial';
-				}
-
-				const visibleBottom = Math.max(0, terminalHeight - FOOTER_ROWS);
-				return position.row + position.height > visibleBottom
+			getVisibility={({position, defaultVisibility}) =>
+				position.row < headerRows ||
+				position.row + position.height > headerRows + viewportRows
 					? 'partial'
-					: defaultVisibility;
-			}}
+					: defaultVisibility
+			}
 		/>
 	);
 
 	return (
-		<Box columnGap={1} alignItems={hasFrame ? 'center' : 'flex-start'}>
+		<Box
+			ref={container}
+			width="100%"
+			columnGap={GAP}
+			alignItems={hasFrame ? 'center' : 'flex-start'}
+		>
 			{hasFrame ? (
 				<PixelFrame width={width} height={height} colors={colors}>
 					{picture}

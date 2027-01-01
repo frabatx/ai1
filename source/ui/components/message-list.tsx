@@ -28,6 +28,7 @@ import VoiceNote from './voice-note.js';
 type MessageListProperties = {
 	readonly messages: Message[];
 	readonly currentThread?: Thread;
+	readonly viewportRows?: number;
 	readonly selectedMessageId?: string | undefined;
 	readonly highlights?: ReadonlyMap<string, Highlight>;
 	readonly cursorRef?: React.Ref<DOMElement>;
@@ -53,13 +54,14 @@ const isSameGroup = (message: Message, previous: Message | undefined) =>
 export default function MessageList({
 	messages,
 	currentThread,
+	viewportRows,
 	selectedMessageId,
 	highlights,
 	cursorRef,
 	viewNumbers,
 	colors = appColors,
 }: MessageListProperties) {
-	const {columns} = useWindowSize();
+	const {columns, rows} = useWindowSize();
 	const settings = useMemo(() => getChatSettings(), []);
 	const isWide = columns >= WIDE_COLUMNS;
 	const seenMessageId = getSeenMessageId(messages, currentThread);
@@ -104,6 +106,7 @@ export default function MessageList({
 						? viewNumbers?.get(message.id)
 						: undefined
 				}
+				viewportRows={viewportRows ?? rows}
 				size={isWide ? settings.previews : 'off'}
 			>
 				{text && renderBody(message, text)}

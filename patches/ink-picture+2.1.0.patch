@@ -1,0 +1,67 @@
+diff --git a/node_modules/ink-picture/build/components/image/ITerm2.js b/node_modules/ink-picture/build/components/image/ITerm2.js
+index dd69c1f..99997cf 100644
+--- a/node_modules/ink-picture/build/components/image/ITerm2.js
++++ b/node_modules/ink-picture/build/components/image/ITerm2.js
+@@ -27,8 +27,8 @@ function ITerm2Image(props) {
+     const imageOutput = useMemo(() => {
+         if (!imageData)
+             return undefined;
+-        return renderITerm2(imageData, { width: pixelWidth, height: pixelHeight });
+-    }, [imageData, pixelWidth, pixelHeight]);
++        return renderITerm2(imageData, { width: resolvedWidth, height: resolvedHeight });
++    }, [imageData, resolvedWidth, resolvedHeight]);
+     useDirectRenderer({
+         enabled: !!imageOutput && !!componentPosition,
+         imageOutput: imageOutput ?? "",
+diff --git a/node_modules/ink-picture/build/components/image/Kitty.js b/node_modules/ink-picture/build/components/image/Kitty.js
+index 5edb5e7..0d66987 100644
+--- a/node_modules/ink-picture/build/components/image/Kitty.js
++++ b/node_modules/ink-picture/build/components/image/Kitty.js
+@@ -58,7 +58,7 @@ function KittyImage(props) {
+         }));
+         stdout.write("\r");
+         stdout.write(cursorForward(componentPosition.col));
+-        stdout.write(makeKittyPlacement(imageId, 1));
++        stdout.write(makeKittyPlacement(imageId, 1, resolvedWidth, resolvedHeight));
+         stdout.write("\x1b8");
+         wasPlacedRef.current = true;
+     });
+diff --git a/node_modules/ink-picture/build/renderers/iterm2.js b/node_modules/ink-picture/build/renderers/iterm2.js
+index ca8fc56..2316376 100644
+--- a/node_modules/ink-picture/build/renderers/iterm2.js
++++ b/node_modules/ink-picture/build/renderers/iterm2.js
+@@ -3,7 +3,7 @@ export function renderITerm2(png, options) {
+     const { width, height } = options;
+     return ("\x1b]1337;File=" +
+         `size=${data.length};` +
+-        `width=${width}px;height=${height}px;` +
++        `width=${width};height=${height};` +
+         `preserveAspectRatio=1;` +
+         `inline=1:` +
+         data.toString("base64") +
+diff --git a/node_modules/ink-picture/build/renderers/kitty.d.ts b/node_modules/ink-picture/build/renderers/kitty.d.ts
+index 31195fb..a654d14 100644
+--- a/node_modules/ink-picture/build/renderers/kitty.d.ts
++++ b/node_modules/ink-picture/build/renderers/kitty.d.ts
+@@ -1,4 +1,4 @@
+ export declare function makeKittyTransmitChunks(imageId: number, pngBase64: string, chunkSize?: number): string[];
+-export declare function makeKittyPlacement(imageId: number, placementId?: number): string;
++export declare function makeKittyPlacement(imageId: number, placementId: number, columns: number, rows: number): string;
+ export declare function makeKittyDeletion(imageId: number, placementId?: number): string;
+ //# sourceMappingURL=kitty.d.ts.map
+\ No newline at end of file
+diff --git a/node_modules/ink-picture/build/renderers/kitty.js b/node_modules/ink-picture/build/renderers/kitty.js
+index 1662023..1c3f59e 100644
+--- a/node_modules/ink-picture/build/renderers/kitty.js
++++ b/node_modules/ink-picture/build/renderers/kitty.js
+@@ -17,8 +17,8 @@ export function makeKittyTransmitChunks(imageId, pngBase64, chunkSize = DEFAULT_
+     chunks.push(`\x1b_Gm=0,q=2;${lastChunk}\x1b\\`);
+     return chunks;
+ }
+-export function makeKittyPlacement(imageId, placementId = 1) {
+-    return `\x1b_Ga=p,i=${imageId},p=${placementId},C=1,q=2\x1b\\`;
++export function makeKittyPlacement(imageId, placementId, columns, rows) {
++    return `\x1b_Ga=p,i=${imageId},p=${placementId},c=${columns},r=${rows},C=1,q=2\x1b\\`;
+ }
+ export function makeKittyDeletion(imageId, placementId) {
+     if (placementId !== undefined) {
