@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call, no-control-regex */
 
 import {Buffer} from 'node:buffer';
+import {runInNewContext} from 'node:vm';
 import test from 'ava';
 import {drawCallFrame} from '../source/media/call-frame.js';
 import {
@@ -290,4 +291,249 @@ test('capture uses device inputs only and remote video can only read its pipe', 
 	t.deepEqual(frames, [11]);
 	read(new Uint8Array(1));
 	t.deepEqual(frames, [11, 22]);
+});
+
+test('a microphone alone suffices for a Windows voice answer', t => {
+	const devices = '"Microphone" (audio)';
+	t.deepEqual(captureInputs('win32', devices, false).mic, [
+		'-f',
+		'dshow',
+		'-i',
+		'audio=Microphone',
+	]);
+	t.throws(() => captureInputs('win32', devices));
+});
+
+test('the browser preview accepts only authenticated local fixed-size frames and closes on stop', async t => {
+	const {startBrowserPreview} =
+		await import('../source/media/browser-preview.js');
+	const controller = new AbortController();
+	t.teardown(() => {
+		controller.abort();
+	});
+	const events: string[] = [];
+	let url = '';
+	const context = {
+		signal: controller.signal,
+		controls() {},
+		end() {
+			events.push('end');
+			controller.abort();
+		},
+		status(phase: string) {
+			events.push(phase);
+		},
+		picture(frame: Parameters<typeof drawCallFrame>[0]) {
+			events.push('picture');
+			t.is(frame.format, 'rgba');
+			t.true(
+				drawCallFrame(frame, area, false, 0)?.includes('38;2;12;34;56') ??
+					false,
+			);
+			t.truthy(drawCallFrame(frame, area, true, 0));
+			t.is(
+				drawCallFrame({...frame, pixels: frame.pixels.slice(1)}, area, true, 0),
+				undefined,
+			);
+		},
+	};
+	const launch = async (value: string) => {
+		url = value;
+	};
+
+	await t.throwsAsync(startBrowserPreview(context, '1/../../', launch));
+	await startBrowserPreview(context, '123456789', launch);
+	const {origin, hash} = new URL(url);
+	t.regex(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+	const page = await fetch(origin);
+	const html = await page.text();
+	t.true(
+		page.headers
+			.get('content-security-policy')!
+			.includes("frame-ancestors 'none'"),
+	);
+	t.false(html.includes(hash.slice(1)));
+	t.false(html.includes('123456789'));
+	const headers = {origin, authorization: 'Bearer ' + hash.slice(1)};
+	const post = async (path: string, body?: Uint8Array) =>
+		fetch(origin + path, {method: 'POST', headers, body});
+	const status = async (path: string, body?: Uint8Array) => {
+		const response = await post(path, body);
+		return response.status;
+	};
+
+	const invalid = [
+		{...headers, origin: 'https://example.org'},
+		{origin},
+		{...headers, authorization: 'Bearer wrong'},
+	];
+	const rejected = await Promise.all(
+		invalid.map(async bad =>
+			fetch(origin + '/session', {method: 'POST', headers: bad}),
+		),
+	);
+	t.deepEqual(
+		rejected.map(response => response.status),
+		[403, 403, 403],
+	);
+	const session = await post('/session');
+	t.is(await session.text(), 'https://www.instagram.com/direct/t/123456789/');
+	t.is(await status('/frame'), 409);
+	const watch = await post('/watch');
+	t.is(watch.status, 200);
+	t.is(await status('/watch'), 409);
+	t.is(await status('/frame', new Uint8Array(4)), 400);
+	t.deepEqual(events, []);
+	const pixels = new Uint8Array(480 * 270 * 4);
+	pixels.set([12, 34, 56, 255]);
+	t.is(await status('/frame', pixels), 204);
+	t.is(await status('/frame', pixels), 204);
+	t.deepEqual(events, ['Connected', 'picture', 'picture']);
+	t.is(await status('/stop'), 204);
+	await watch.text().catch(() => undefined);
+	t.true(controller.signal.aborted);
+	t.is(events.at(-1), 'end');
+	await t.throwsAsync(fetch(origin));
+});
+
+test('leaving the terminal closes the preview while the browser is still picking a tab', async t => {
+	const {startBrowserPreview} =
+		await import('../source/media/browser-preview.js');
+	const controller = new AbortController();
+	t.teardown(() => {
+		controller.abort();
+	});
+	let url = '';
+	await startBrowserPreview(
+		{
+			signal: controller.signal,
+			controls() {},
+			picture() {
+				t.fail();
+			},
+			status() {
+				t.fail();
+			},
+			end() {
+				t.fail();
+			},
+		},
+		'123',
+		async value => {
+			url = value;
+		},
+	);
+	const {origin, hash} = new URL(url);
+	const watch = await fetch(origin + '/watch', {
+		method: 'POST',
+		headers: {origin, authorization: 'Bearer ' + hash.slice(1)},
+	});
+	t.is(watch.status, 200);
+	controller.abort();
+	await watch.text().catch(() => undefined);
+	await t.throwsAsync(fetch(origin));
+});
+
+test('the preview page stops whole screens and sends only a confirmed video surface', async t => {
+	const {previewPage} = await import('../source/media/preview-page.js');
+	const html = previewPage('nonce', 480, 270);
+	const script = html
+		.split('<script nonce="nonce">')[1]!
+		.split('</script>')[0]!;
+	type Element = {hidden: boolean; onclick?: () => Promise<void>};
+	const elements = new Map<string, Element>();
+	const get = (id: string) => {
+		let element = elements.get(id);
+		if (!element) {
+			element = {hidden: true};
+			elements.set(id, element);
+		}
+
+		return element;
+	};
+
+	const ready = Promise.withResolvers<void>();
+	const shown = Promise.withResolvers<void>();
+	const closed = Promise.withResolvers<void>();
+	const calls: string[] = [];
+	let surface = 'monitor';
+	let stopped = 0;
+	const settings: unknown[] = [];
+	const track = {
+		readyState: 'live',
+		getSettings() {
+			return {displaySurface: surface};
+		},
+		stop() {
+			stopped++;
+		},
+	};
+	const canvas = {
+		getContext: () => ({
+			fillRect() {},
+			drawImage() {},
+			getImageData() {
+				return {data: new Uint8Array(480 * 270 * 4)};
+			},
+		}),
+	};
+	const video = {videoWidth: 1280, videoHeight: 720, async play() {}};
+	runInNewContext(script, {
+		location: {hash: '#' + 'a'.repeat(64)},
+		history: {replaceState() {}},
+		addEventListener() {},
+		window: {},
+		document: {
+			getElementById: get,
+			querySelector: () => video,
+			createElement: () => canvas,
+		},
+		navigator: {
+			mediaDevices: {
+				async getDisplayMedia(options: unknown) {
+					settings.push(options);
+					return {getTracks: () => [track], getVideoTracks: () => [track]};
+				},
+			},
+		},
+		setTimeout() {},
+		async fetch(route: string) {
+			calls.push(route);
+			if (route === '/frame') shown.resolve();
+			if (route === '/stop') closed.resolve();
+			return {
+				ok: true,
+				async text() {
+					if (route === '/watch') {
+						ready.resolve();
+						await closed.promise;
+						return '';
+					}
+
+					return 'https://www.instagram.com/direct/t/7/';
+				},
+			};
+		},
+	});
+	await ready.promise;
+	t.deepEqual(calls, ['/session', '/watch']);
+	t.is(settings.length, 0);
+	await get('pick').onclick!();
+	t.is(stopped, 1);
+	t.true(get('show').hidden);
+	surface = 'browser';
+	await get('pick').onclick!();
+	t.false(get('show').hidden);
+	t.deepEqual(calls, ['/session', '/watch']);
+	t.like(settings[1], {
+		audio: false,
+		monitorTypeSurfaces: 'exclude',
+		surfaceSwitching: 'exclude',
+	});
+	await get('show').onclick!();
+	await shown.promise;
+	await get('stop').onclick!();
+	await closed.promise;
+	t.deepEqual(calls, ['/session', '/watch', '/frame', '/stop']);
+	t.is(stopped, 2);
 });

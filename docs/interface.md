@@ -42,7 +42,9 @@ With more than one service the first number has the chats of all of them togethe
 
 ## Video calls
 
-`:videocall` pauses voice playback and opens a full-screen confirmation for the current conversation. The connector supplies the action. Only `c` starts a native call and only `o` opens an external chat. Neither Enter nor a repeated confirmation can start a second call.
+`:videocall` pauses voice playback and opens a full-screen confirmation for the current conversation. The connector supplies the action. Press `c` for a native call, `o` to open a conversation or `b` to mirror a browser tab or window. Neither Enter nor a repeated confirmation can start a second call.
+
+The hub keeps pending incoming calls until they expire or are withdrawn. A banner leaves the composer active. `Ctrl+Y` opens controls for that specific call. Press `a` for audio only or `v` for video when offered. Press `d` to decline or `Esc` to dismiss locally. If the caller hangs up before you answer, the options close automatically.
 
 The screen owns an abort signal. Cancelling, hanging up, losing the connection or leaving the screen releases the devices. During a call `m` toggles mute and `Esc` hangs up. Remote video is fitted to the terminal after rotation. Kitty draws RGB frames and other terminals use coloured half blocks. The display skips frames when the terminal is slow.
 

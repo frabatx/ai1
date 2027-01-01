@@ -419,6 +419,13 @@ const workerMessage = zod.discriminatedUnion('type', [
 		name: zod.enum(Object.keys(liveEvents) as [LiveEventName]),
 		value: zod.unknown(),
 	}),
+	zod.object({
+		type: zod.literal('incoming'),
+		offerId: requestId,
+		title: name,
+		video: zod.boolean(),
+	}),
+	zod.object({type: zod.literal('withdraw'), offerId: requestId}),
 	zod.object({type: zod.literal('video'), id: requestId, event: callEvent}),
 	/** A piece of a photo, a video or a file, and its end */
 	zod.object({
@@ -436,6 +443,7 @@ export type WorkerMessage = zod.infer<typeof workerMessage>;
 
 /** What the app says to the process: there is nobody else it listens to */
 export type AppMessage =
+	| {readonly type: 'decline'; readonly offerId: number}
 	| {readonly type: 'video'; readonly id: number; readonly event: CallInput}
 	| {readonly type: 'ping'}
 	| {

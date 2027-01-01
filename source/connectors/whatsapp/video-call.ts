@@ -6,7 +6,7 @@ import type {
 } from 'baileys-voip';
 import type {CallContext} from '../../chat/video-call.js';
 import {openDevices} from '../../media/call-devices.js';
-import type {CallEvent} from './call-protocol.js';
+import type {CallEvent, CallTarget} from './call-protocol.js';
 import type {WorkerProcess} from './worker-process.js';
 
 const excluded = new BlockList();
@@ -41,7 +41,7 @@ async function loadRelay(): Promise<RelayDialer> {
 
 export async function startVideoCall(
 	worker: Pick<WorkerProcess, 'startVideo'>,
-	threadId: string,
+	target: CallTarget,
 	context: CallContext,
 	load = loadRelay,
 	capture = openDevices,
@@ -52,10 +52,15 @@ export async function startVideoCall(
 	let connected = false;
 	let muted = false;
 
-	const devices = await capture(context, (kind, data) => {
-		if (connected && !signal.aborted && (kind !== 'audio' || !muted))
-			send({kind, data});
-	});
+	const video = typeof target === 'string' || target.video;
+	const devices = await capture(
+		context,
+		(kind, data) => {
+			if (connected && !signal.aborted && (kind === 'audio' ? !muted : video))
+				send({kind, data});
+		},
+		video,
+	);
 	signal.throwIfAborted();
 	const links = new Map<number, RelayChannel | undefined>();
 	const close = (relay: number) => {
@@ -110,7 +115,8 @@ export async function startVideoCall(
 		muted = value;
 		send({kind: 'mute', muted});
 	});
-	const send = worker.startVideo(threadId, signal, event => {
+	if (typeof target !== 'string') context.status('Connecting');
+	const send = worker.startVideo(target, signal, event => {
 		if (signal.aborted) return;
 		switch (event.kind) {
 			case 'dial': {
@@ -150,7 +156,7 @@ export async function startVideoCall(
 			}
 
 			case 'video': {
-				if (connected) devices.video(event.data, event.rotation);
+				if (connected && video) devices.video(event.data, event.rotation);
 				break;
 			}
 

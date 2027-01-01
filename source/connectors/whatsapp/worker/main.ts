@@ -39,8 +39,19 @@ const send = async (message: WorkerMessage): Promise<void> =>
 const getCode = (error: unknown) =>
 	error instanceof Problem ? error.code : 'failed';
 
-const {OutgoingCall} = await import('./video-call.js');
-let video: InstanceType<typeof OutgoingCall> | undefined;
+const {MediaCall} = await import('./video-call.js');
+const {Phone} = await import('./phone.js');
+const voip = await import('baileys-voip').catch(() => undefined);
+let video: InstanceType<typeof MediaCall> | undefined;
+const phone = new Phone(
+	news => {
+		void send(news);
+	},
+	async (endpoint, events) => {
+		if (!video) throw new Error('No call');
+		return video.dial(endpoint, events);
+	},
+);
 let engine: Engine | undefined;
 let lastSaveId = 0;
 const saving = new Map<number, (isSaved: boolean) => void>();
@@ -97,6 +108,12 @@ process.on('message', (message: AppMessage) => {
 
 		case 'start': {
 			engine = new LoadedEngine({
+				onSocket:
+					message.account && voip
+						? (socket, name) => {
+								phone.attach(socket, name, voip.createCallManager);
+							}
+						: undefined,
 				account: message.account,
 				save,
 				tell(news) {
@@ -107,17 +124,27 @@ process.on('message', (message: AppMessage) => {
 			return;
 		}
 
+		case 'decline': {
+			phone.decline(message.offerId);
+			return;
+		}
+
 		case 'video': {
 			const {event, id} = message;
-			if (event.kind === 'start') {
-				const target = engine?.callTarget(event.threadId);
-				if (!target || video) {
+			if (event.kind === 'start' || event.kind === 'answer') {
+				const {manager} = phone;
+				const target = video
+					? undefined
+					: event.kind === 'start'
+						? engine?.callTarget(event.threadId)?.address
+						: phone.take(event.offerId, event.video);
+				if (!target || !manager) {
 					void send({type: 'video', id, event: {kind: 'ended'}});
 					return;
 				}
 
 				let queued = 0;
-				video = new OutgoingCall(id, reply => {
+				video = new MediaCall(id, reply => {
 					if ('data' in reply) {
 						if (queued > 2 * 1024 * 1024) {
 							if (video?.id === id) video.receive({kind: 'stop'});
@@ -134,7 +161,7 @@ process.on('message', (message: AppMessage) => {
 					if (reply.kind === 'ended' && video?.id === id) video = undefined;
 					void send({type: 'video', id, event: reply});
 				});
-				void video.start(target);
+				void video.start(manager, target);
 			} else if (video?.id === id) video.receive(event);
 			return;
 		}

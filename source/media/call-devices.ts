@@ -67,7 +67,11 @@ export const incomingVideo = [
 	'pipe:1',
 ];
 
-export function captureInputs(platform: NodeJS.Platform, listing = '') {
+export function captureInputs(
+	platform: NodeJS.Platform,
+	listing = '',
+	withVideo = true,
+) {
 	if (platform === 'darwin')
 		return {
 			camera: ['-f', 'avfoundation', '-framerate', '30', '-i', 'default:none'],
@@ -81,9 +85,9 @@ export function captureInputs(platform: NodeJS.Platform, listing = '') {
 	if (platform !== 'win32') throw new Error('Unsupported device');
 	const video = /"([^":\r\n]+)" \(video\)/.exec(listing)?.[1];
 	const audio = /"([^":\r\n]+)" \(audio\)/.exec(listing)?.[1];
-	if (!video || !audio) throw new Error('Missing device');
+	if ((withVideo && !video) || !audio) throw new Error('Missing device');
 	return {
-		camera: ['-f', 'dshow', '-i', 'video=' + video],
+		camera: ['-f', 'dshow', '-i', 'video=' + (video ?? '')],
 		mic: ['-f', 'dshow', '-i', 'audio=' + audio],
 	};
 }
@@ -129,11 +133,20 @@ export type CallDevices = {
 export async function openDevices(
 	{signal, end, picture}: CallContext,
 	send: (kind: 'audio' | 'video', data: Uint8Array) => void,
+	withVideo = true,
 ): Promise<CallDevices> {
-	const input = captureInputs(process.platform, await listDevices(signal));
+	const input = captureInputs(
+		process.platform,
+		await listDevices(signal),
+		withVideo,
+	);
 	signal.throwIfAborted();
 	const failure = () => {
-		end('Check FFmpeg, camera, microphone and speaker permissions.');
+		end(
+			withVideo
+				? 'Check FFmpeg, camera, microphone and speaker permissions.'
+				: 'Check FFmpeg, microphone and speaker permissions.',
+		);
 	};
 
 	const launch = (args: string[], player = false) => {
@@ -185,8 +198,8 @@ export async function openDevices(
 						: ['pulse', 'ai1']),
 				]);
 	let rotation = 0;
-	const decoder = launch(incomingVideo);
-	decoder.stdout.on(
+	const decoder = withVideo ? launch(incomingVideo) : undefined;
+	decoder?.stdout.on(
 		'data',
 		readFrames(pixels => {
 			picture({pixels, width: 640, height: 480, rotation});
@@ -220,7 +233,9 @@ export async function openDevices(
 			'1',
 			'pipe:1',
 		]),
-		capture('video', [...input.camera, ...cameraEncoding]),
+		withVideo
+			? capture('video', [...input.camera, ...cameraEncoding])
+			: undefined,
 	]);
 	return {
 		audio(data) {
@@ -229,7 +244,11 @@ export async function openDevices(
 		},
 		video(data, angle) {
 			rotation = angle;
-			if (!signal.aborted && decoder.stdin.writableLength < 1024 * 1024)
+			if (
+				!signal.aborted &&
+				decoder &&
+				decoder.stdin.writableLength < 1024 * 1024
+			)
 				decoder.stdin.write(data);
 		},
 	};

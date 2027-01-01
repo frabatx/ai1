@@ -54,6 +54,10 @@ export type EngineOptions = {
 	/** Over once it is on the disk */
 	readonly save: (change: AccountChange) => Promise<void>;
 	readonly tell: (news: EngineNews) => void;
+	readonly onSocket?: (
+		socket: Socket,
+		name: (caller: string) => string,
+	) => void;
 	readonly open?: typeof openSocket;
 	readonly getVersion?: typeof getLatestVersion;
 };
@@ -818,6 +822,7 @@ export class Engine implements WorkerMethods {
 			version,
 		});
 		this.listen(socket.ev);
+		this.options.onSocket?.(socket, caller => this.people.getNameOf(caller));
 		return socket;
 	}
 

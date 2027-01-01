@@ -168,7 +168,19 @@ export default function ChatView({
 	const [menu, setMenu] = useState<'mention' | 'emoji'>();
 	const [isReacting, setIsReacting] = useState(false);
 
-	const [call, setCall] = useState<{thread: Thread; plan: VideoCall}>();
+	const [call, setCall] = useState<{
+		title: string;
+		service: string;
+		plan: VideoCall;
+	}>();
+	const incoming = hub.getIncomingCall();
+	useEffect(() => {
+		hub.on('incoming', showChanges);
+		showChanges();
+		return () => {
+			hub.off('incoming', showChanges);
+		};
+	}, [hub]);
 	const [isHelpOpen, setIsHelpOpen] = useState(false);
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
@@ -587,7 +599,11 @@ export default function ChatView({
 			},
 			onVideoCall(plan) {
 				voice.pause();
-				setCall({thread, plan});
+				setCall({
+					title: thread.title,
+					service: hub.getService(thread.id).name,
+					plan,
+				});
 			},
 			onOpenMessage: media.open,
 			onOpenHelp() {
@@ -887,6 +903,17 @@ export default function ChatView({
 		// The composer clears its text first
 		if (mode !== 'writing' && key.ctrl && input === 'c') {
 			quit();
+			return;
+		}
+
+		if (
+			incoming?.plan.available &&
+			mode !== 'overlay' &&
+			key.ctrl &&
+			input === 'y'
+		) {
+			voice.pause();
+			setCall(incoming);
 			return;
 		}
 
@@ -1293,8 +1320,8 @@ export default function ChatView({
 			return (
 				<CallView
 					plan={call.plan}
-					service={hub.getService(call.thread.id).name}
-					title={call.thread.title}
+					service={call.service}
+					title={call.title}
 					onClose={() => {
 						setCall(undefined);
 					}}
@@ -1382,6 +1409,12 @@ export default function ChatView({
 		<VoiceContext.Provider value={voice}>
 			<FullScreen>
 				<Box flexDirection="column" height="100%" width="100%">
+					{incoming && (
+						<Text bold color="yellow" wrap="truncate">
+							Ctrl+Y call options · {incoming.service} · Incoming{' '}
+							{incoming.plan.video ? 'video' : 'voice'} call · {incoming.title}
+						</Text>
+					)}
 					{renderHeader()}
 					<VoiceBar player={voice} />
 					{currentThread ? renderChat(currentThread) : renderThreads()}

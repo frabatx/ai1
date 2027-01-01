@@ -708,3 +708,41 @@ serial(
 		t.deepEqual(worker.getCall('updateTyping')?.values, ['chat', 'subscribe']);
 	},
 );
+
+serial(
+	'WhatsApp passes only the current incoming call through the account and cancels it on disconnect',
+	async t => {
+		const {client, getLast} = await openClient();
+		const child = getLast();
+		const names: string[] = [];
+		client.on('incoming', call => {
+			names.push(call.title);
+		});
+		child.say({
+			type: 'incoming',
+			offerId: 1,
+			title: '  Alice\n Smith',
+			video: true,
+		});
+		const first = client.incomingCall!;
+		t.true(first.available);
+		child.say({type: 'incoming', offerId: 2, title: 'Bob', video: false});
+		t.deepEqual(names, ['Alice Smith', 'Bob']);
+		const second = client.incomingCall!;
+		child.say({type: 'withdraw', offerId: 1});
+		t.false(first.available);
+		t.true(second.available);
+		await first.decline();
+		await second.decline();
+		t.deepEqual(
+			child.received.filter(m => m.type === 'decline'),
+			[{type: 'decline', offerId: 2}],
+		);
+		child.say({type: 'incoming', offerId: 3, title: 'Bob', video: true});
+		const third = client.incomingCall!;
+		child.say({type: 'status', status: 'connecting'});
+		t.false(third.available);
+		t.is(client.incomingCall, undefined);
+		await client.close();
+	},
+);

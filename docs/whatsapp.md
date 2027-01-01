@@ -87,9 +87,11 @@ If the phone is off or doesn't answer, the app says that they are only there. Th
 
 In memory there are at most 5000 messages, in all the chats together. Beyond that the oldest ones go away, starting from the chats you used the longest ago, and are asked to the phone again if you go back there. With thousands of chats this can be their last message too, which is asked again when the list shows them. Only the chat where you are going back can have more.
 
-## Outgoing video calls
+## One-to-one calls
 
-After confirmation, the app checks that FFmpeg receives both camera and microphone input. The worker resolves the current recipient of the conversation and rejects groups, the user's own account and stale addresses. It uses Baileys VoIP for the offer, call state, encryption and media. Capture data goes to the worker only once the call is active.
+For outgoing calls, after confirmation, the app checks that FFmpeg receives both camera and microphone input. The worker resolves the current recipient of the conversation and rejects groups, the user's own account and stale addresses. It uses Baileys VoIP for the offer, call state, encryption and media. Capture data goes to the worker only once the call is active.
+
+A call manager listens on the linked account socket. The app receives a local offer number, a display name and the video flag. Group calls, voice chats and silenced offers do not trigger the banner. Before accepting or declining, the worker checks that the same offer is still ringing. Answering on another device or losing the connection removes it. Audio-only answers skip camera capture and video decoding.
 
 The worker still has no native add-on or child process permission. The app supplies FFmpeg and the native relay transport. Each call has a separate identifier. Late events cannot reach the next call. The transport currently accepts IPv4 relay addresses on ports 3478 and 3480. Other relay configurations may fail. See [video calls](guide.md#video-calls).
 

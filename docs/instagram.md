@@ -48,7 +48,7 @@ What arrives does so through a single connection that stays open, so an idle app
 
 ## Video calls
 
-In an accepted chat, `:videocall` offers to open the conversation on Instagram's website. The link uses the numeric web thread ID when available. Press `o` to open it. Check the account and recipient in the browser before clicking the video icon. AI1 cannot answer or end a browser call.
+In an accepted chat, `:videocall` offers to open Instagram Direct with `o` or to show the browser video with `b`. The link uses the numeric web thread ID when available. Start or accept the call in the browser. The preview page can also display an existing call. It asks you to pick a tab or window and confirm the preview before sending pixels to AI1. Audio, device controls and hanging up stay in Instagram. Call history events do not trigger a ringing banner. See [video calls](guide.md#video-calls).
 
 ## Things to know
 

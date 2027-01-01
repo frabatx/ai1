@@ -13,6 +13,10 @@ function sections(vim: boolean): Section[] {
 		[
 			'Chat list',
 			[
+				[
+					'Ctrl+Y',
+					'Incoming call options. Use a for audio, v for video, d to decline',
+				],
 				['h', 'Show this guide. Use :help while writing'],
 				['List symbols', '> selected   * unread   m muted'],
 				['j / k, ↓ / ↑', 'Move down or up. Click a chat to open it'],
@@ -34,7 +38,7 @@ function sections(vim: boolean): Section[] {
 				['Tab', 'Move to messages when no attachments are waiting'],
 				[
 					':videocall',
-					'c call, o open externally, m mute, Esc cancel or hang up',
+					'c call, o open chat, b browser preview, m mute, Esc close',
 				],
 				[':help', 'Show this guide. A plain h stays in your text'],
 				[

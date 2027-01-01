@@ -1,8 +1,8 @@
 import {PassThrough} from 'node:stream';
-import type {WASocket} from 'baileys';
 import type {
 	Call,
 	CallManager,
+	IncomingCall,
 	ReceivedVideoFrame,
 	RelayChannel,
 	RelayDialer,
@@ -13,7 +13,6 @@ import {
 	type CallEvent,
 	type CallInput,
 } from '../call-protocol.js';
-import type {Socket} from './library.js';
 
 type Link = {
 	events: RelayEvents;
@@ -23,7 +22,7 @@ type Link = {
 
 /** The restricted process owns the call keys. Only the foreground app can
  * open a native relay channel or supply camera and microphone samples. */
-export class OutgoingCall {
+export class MediaCall {
 	public readonly id: number;
 	private readonly tell: (event: CallEvent) => void;
 	private readonly links = new Map<number, Link>();
@@ -33,29 +32,24 @@ export class OutgoingCall {
 	private stopped = false;
 	private connected = false;
 	private call?: Call;
-	private manager?: CallManager;
 
 	constructor(id: number, tell: (event: CallEvent) => void) {
 		this.id = id;
 		this.tell = tell;
 	}
 
-	public async start({
-		socket,
-		address,
-	}: {
-		socket: Socket;
-		address: string;
-	}): Promise<void> {
+	public async start(
+		manager: CallManager,
+		target: string | {offer: IncomingCall; video: boolean},
+	): Promise<void> {
 		try {
 			const voip = await import('baileys-voip');
 			if (this.stopped) return;
-			const manager = voip.createCallManager(socket as WASocket, {
-				dialRelay: this.dial,
-			});
-			this.manager = manager;
-			manager.on('error', this.stop);
-			const call = await manager.place(address, {video: true, fps: 15});
+			const withVideo = typeof target === 'string' || target.video;
+			const call =
+				typeof target === 'string'
+					? await manager.place(target, {video: true, fps: 15})
+					: await target.offer.accept({video: target.video, fps: 15});
 			if (this.stopped) {
 				await call.hangup();
 				return;
@@ -69,20 +63,20 @@ export class OutgoingCall {
 				return;
 			}
 
-			this.tell({kind: 'ringing'});
+			if (typeof target === 'string') this.tell({kind: 'ringing'});
 			const active = () => {
 				if (this.stopped || this.connected) return;
 				this.connected = true;
 				const audio = voip.createAudioPlayer();
-				const video = voip.createVideoPlayer();
+				const video = withVideo ? voip.createVideoPlayer() : undefined;
 				audio.on('error', this.stop);
-				video.on('error', this.stop);
+				video?.on('error', this.stop);
 				call.subscribe(audio);
-				call.subscribe(video);
+				if (video) call.subscribe(video);
 				audio.play(
 					voip.createAudioResource(this.mic, {inputType: voip.StreamType.Raw}),
 				);
-				video.play(
+				video?.play(
 					voip.createVideoResource(this.camera, {
 						inputType: voip.VideoStreamType.H264,
 						width: 640,
@@ -96,17 +90,18 @@ export class OutgoingCall {
 					if (!this.stopped)
 						this.tell({kind: 'audio', data: new Uint8Array(data)});
 				});
-				call.videoReceiver.on(
-					'frame',
-					({data, orientation}: ReceivedVideoFrame) => {
-						if (this.stopped || data.length > 2 * 1024 * 1024) return;
-						const rotation =
-							orientation === 90 || orientation === 180 || orientation === 270
-								? orientation
-								: 0;
-						this.tell({kind: 'video', data: new Uint8Array(data), rotation});
-					},
-				);
+				if (withVideo)
+					call.videoReceiver.on(
+						'frame',
+						({data, orientation}: ReceivedVideoFrame) => {
+							if (this.stopped || data.length > 2 * 1024 * 1024) return;
+							const rotation =
+								orientation === 90 || orientation === 180 || orientation === 270
+									? orientation
+									: 0;
+							this.tell({kind: 'video', data: new Uint8Array(data), rotation});
+						},
+					);
 				this.tell({kind: 'connected'});
 			};
 
@@ -165,24 +160,14 @@ export class OutgoingCall {
 				break;
 			}
 
+			case 'answer':
 			case 'start': {
 				break;
 			}
 		}
 	}
 
-	private readonly stop = () => {
-		if (this.stopped) return;
-		this.stopped = true;
-		this.mic.end();
-		this.camera.end();
-		this.tell({kind: 'ended'});
-		for (const link of this.links.values()) link.fail();
-		this.links.clear();
-		void this.manager?.destroy().catch(() => undefined);
-	};
-
-	private readonly dial: RelayDialer = async (endpoint, events) => {
+	public readonly dial: RelayDialer = async (endpoint, events) => {
 		const target = relayEndpoint.parse(endpoint);
 		if (this.stopped || this.lastRelay >= 64 || this.links.size >= 8)
 			throw new Error('Relay unavailable');
@@ -210,5 +195,16 @@ export class OutgoingCall {
 			});
 			this.tell({kind: 'dial', relay, endpoint: target});
 		});
+	};
+
+	private readonly stop = () => {
+		if (this.stopped) return;
+		this.stopped = true;
+		this.mic.end();
+		this.camera.end();
+		this.tell({kind: 'ended'});
+		for (const link of this.links.values()) link.fail();
+		this.links.clear();
+		void this.call?.hangup().catch(() => undefined);
 	};
 }

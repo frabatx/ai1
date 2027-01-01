@@ -434,6 +434,8 @@ test('Instagram offers a handoff only for a safe conversation outside requests',
 	t.is(client.videoCall('7'), undefined);
 	setPending(false);
 	await client.getMessages('7', {limit: 30});
-	t.is(client.videoCall('7')?.kind, 'external');
+	const plan = client.videoCall('7');
+	t.is(plan?.kind, 'external');
+	t.true(plan?.kind === 'external' && typeof plan.mirror === 'function');
 	t.deepEqual(requests, []);
 });

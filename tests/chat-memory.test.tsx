@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
 import test from 'ava';
+import {IncomingCall} from '../source/chat/video-call.js';
 import {
 	ENTER,
 	ESCAPE,
@@ -185,5 +186,105 @@ test.serial(
 		await press('o');
 		await waitFor('hello from alice');
 		t.is(count, 1);
+	},
+);
+
+test.serial(
+	'an incoming call leaves the draft alone and requires a separate answer',
+	async t => {
+		const {connector, press, waitFor, getFrame} = await openAlice(t);
+		const events: string[] = [];
+		const ring = (video: boolean) => {
+			const call = new IncomingCall({
+				title: 'Alice',
+				video,
+				async answer(context, camera) {
+					events.push(camera ? 'video' : 'audio');
+					context.status('Connected');
+					context.signal.addEventListener('abort', () => {
+						events.push('stop');
+					});
+				},
+				async decline() {
+					events.push('decline');
+				},
+			});
+			connector.emit('incoming', call);
+			return call;
+		};
+
+		await press('draft ');
+		ring(true);
+		await waitFor('Ctrl+Y');
+		await press('a', 'v', 'd');
+		await waitFor('draft avd');
+		t.deepEqual(events, []);
+		await press('\u0019');
+		await waitFor('v video');
+		await press('a');
+		await waitFor('Mic only');
+		await press(ESCAPE);
+		await waitFor('draft avd');
+		t.false(getFrame().includes('Ctrl+Y'));
+		t.deepEqual(events, ['audio', 'stop']);
+		ring(false);
+		await waitFor('Ctrl+Y');
+		await press('\u0019');
+		await waitFor('a audio');
+		await press('v');
+		t.false(getFrame().includes('v video'));
+		await press('d');
+		await waitFor('draft avd');
+		t.deepEqual(events, ['audio', 'stop', 'decline']);
+		const missed = ring(true);
+		await waitFor('Ctrl+Y');
+		await press('\u0019');
+		await waitFor('v video');
+		missed.cancel();
+		await waitFor('draft avd');
+		ring(true);
+		await waitFor('Ctrl+Y');
+		await press('\u0019');
+		await waitFor('v video');
+		await press(ESCAPE);
+		await waitFor('draft avd');
+		t.deepEqual(events, ['audio', 'stop', 'decline']);
+		ring(true);
+		await waitFor('Ctrl+Y');
+		await press('\u0019');
+		await waitFor('v video');
+		await press('v');
+		await waitFor('Camera + mic');
+		await press(ESCAPE);
+		await waitFor('draft avd');
+		t.deepEqual(events, ['audio', 'stop', 'decline', 'video', 'stop']);
+	},
+);
+
+test.serial(
+	'a browser preview can be stopped without opening another conversation',
+	async t => {
+		const {connector, press, waitFor} = await openAlice(t);
+		const events: string[] = [];
+		connector.videoCall = () => ({
+			kind: 'external',
+			async open() {
+				events.push('open');
+			},
+			async mirror(context) {
+				events.push('preview');
+				context.signal.addEventListener('abort', () => {
+					events.push('stop');
+				});
+				context.status('Connected');
+			},
+		});
+		await press(':videocall', ENTER);
+		await waitFor('b show here');
+		await press('b');
+		await waitFor('Audio in browser');
+		await press(ESCAPE);
+		await waitFor('hello from alice');
+		t.deepEqual(events, ['preview', 'stop']);
 	},
 );

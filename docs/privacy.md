@@ -40,11 +40,13 @@ WhatsApp shares typing by default. AI1 sends the chat address and a start or pau
 
 ## Video calls
 
-Opening `:videocall` does not access devices or contact the other person. Confirming with `c` can start capture **before** the other person answers. Mute stops sending audio while the camera remains on and the microphone device may still be open. End the call with `Esc`. AI1 does not save a recording. The service and the other participant may keep call history.
+Opening `:videocall` or viewing a ringing banner does not start capture. The banner may show the caller's name or number. `Ctrl+Y` opens the options. Answer with `a` for the microphone only or `v` for camera and microphone. Declining with `d` can stop ringing on all devices. `Esc` before answering only dismisses the prompt here. Starting an outgoing call with `c` can start capture **before** the other person answers. Mute stops sending audio. The microphone device may still be open and any active camera stays on. End a native call with `Esc`. AI1 does not save a recording. The service and the other participant may keep call history.
 
 Call media use separate transports from the messaging connections below. Telegram requests relays and disables direct peer connections in NTgCalls. WhatsApp's isolated worker handles call signalling and media encryption. During a confirmed call only, AI1 opens native data channels to relay addresses supplied by the worker. The relay transport uses the library's certificate fingerprint. AI1 restricts the ports and excludes local and reserved IPv4 ranges. The media libraries and FFmpeg process untrusted incoming audio or video. Use current versions.
 
 For Instagram, `o` passes the conversation URL to your default browser. It may keep the URL in its history and use a different Instagram account. AI1 passes no login credentials.
+
+Pressing `b` starts a temporary listener on `127.0.0.1` and opens a local preview page. A random session token in the URL fragment is cleared from the page address on load. The local browser and processes that can read launch arguments may see it. The listener checks the host, origin and token before returning the Direct link or accepting frames. The page requests a tab or window without audio and refuses an entire screen or an unidentified source. Only after **Show in ai1** does it send raw 480 × 270 pixels to AI1. **Everything in the chosen tab or window may appear, even after the call ends.** Stop sharing before opening private content. Closing the preview page or pressing `Esc` in AI1 stops the preview. End the call separately in Instagram.
 
 ## While they travel
 

@@ -1,7 +1,12 @@
 import {EventEmitter} from 'node:events';
+import Long from 'long';
 import type {tl, UpdatesManagerParams} from '@mtcute/core';
 import type {BaseTelegramClient} from '@mtcute/core/client.js';
-import type {VideoCall} from '../../chat/video-call.js';
+import {
+	IncomingCall,
+	type CallContext,
+	type VideoCall,
+} from '../../chat/video-call.js';
 import type {
 	ConnectionStatus,
 	Connector,
@@ -25,7 +30,7 @@ import {alreadyOpenedMessage} from '../../chat/view-once.js';
 import type {MediaDownload} from '../../media/media-download.js';
 import type {MediaToSend, MediaView} from '../../media/to-send.js';
 import {createContextualLogger} from '../../utils/logger.js';
-import {TelegramVideoCall} from './video-call.js';
+import {phonePeer, TelegramVideoCall} from './video-call.js';
 import {ChatLists, loadChats} from './chat-lists.js';
 import {toUser, type ChatGroup} from './chats.js';
 import {TelegramConnection} from './connection.js';
@@ -87,6 +92,7 @@ export class TelegramClient
 	private readonly live: LiveUpdates;
 	private readonly sender: Sender;
 	private readonly key: string;
+	private ring: {id: string; call: IncomingCall} | undefined;
 	private currentCall: TelegramVideoCall | undefined;
 	private problem: string | undefined;
 
@@ -132,12 +138,18 @@ export class TelegramClient
 			this.library,
 			{
 				onStatus: (status, reason) => {
-					if (status !== 'connected') this.currentCall?.end();
+					if (status !== 'connected') {
+						this.ring?.call.cancel();
+						this.currentCall?.end();
+					}
+
 					this.emit('status', status, reason);
 				},
 				onUpdate: (update, peers) => {
-					this.currentCall?.update(update);
 					this.live.handle(update, peers);
+					if (this.currentCall) this.currentCall.update(update);
+					else if (update._ === 'updatePhoneCall')
+						this.receiveCall(update.phoneCall);
 				},
 				onStart: async () => this.start(),
 			},
@@ -183,6 +195,7 @@ export class TelegramClient
 
 	/** To call when leaving: the live connection would keep the app open. */
 	public async close(): Promise<void> {
+		this.ring?.call.cancel();
 		this.currentCall?.end();
 		await this.connection.close();
 	}
@@ -426,25 +439,16 @@ export class TelegramClient
 		});
 	}
 
+	public get incomingCall(): IncomingCall | undefined {
+		return this.ring?.call;
+	}
+
 	public videoCall(threadId: string): VideoCall | undefined {
 		if (this.access.memory.people.get(threadId)?.kind !== 'person')
 			return undefined;
 		return {
 			kind: 'native',
-			start: async context => {
-				context.signal.throwIfAborted();
-				if (this.currentCall) throw new Error('Already in a call');
-				const call = new TelegramVideoCall(this.access, threadId, context);
-				this.currentCall = call;
-				context.signal.addEventListener(
-					'abort',
-					() => {
-						this.currentCall = undefined;
-					},
-					{once: true},
-				);
-				await call.start();
-			},
+			start: async context => this.startCall(threadId, context),
 		};
 	}
 
@@ -497,6 +501,75 @@ export class TelegramClient
 
 			this.live.remove(toChannel(threadId), id);
 		});
+	}
+
+	private receiveCall(request: tl.TypePhoneCall): void {
+		const id = request.id.toString();
+		if (request._ !== 'phoneCallRequested') {
+			if (this.ring?.id === id && request._ !== 'phoneCallWaiting')
+				this.ring.call.cancel();
+			return;
+		}
+
+		const remaining = request.date * 1000 + 45_000 - Date.now();
+		const {people} = this.access.memory;
+		const from = String(request.adminId);
+		if (
+			this.ring !== undefined ||
+			remaining <= 0 ||
+			from === people.getSelfId() ||
+			String(request.participantId) !== people.getSelfId()
+		)
+			return;
+		const call = new IncomingCall(
+			{
+				title: people.getName(from),
+				video: Boolean(request.video),
+				answer: async (context, video) =>
+					this.startCall(from, context, {request, video}),
+				decline: async () => {
+					this.connection.assertUp();
+					await this.library.call({
+						_: 'phone.discardCall',
+						peer: phonePeer(request),
+						video: Boolean(request.video),
+						duration: 0,
+						connectionId: Long.ZERO,
+						reason: {_: 'phoneCallDiscardReasonBusy'},
+					});
+				},
+			},
+			Math.min(remaining, 45_000),
+		);
+		this.ring = {id, call};
+		call.signal.addEventListener(
+			'abort',
+			() => {
+				if (this.ring?.call === call) this.ring = undefined;
+			},
+			{once: true},
+		);
+		this.emit('incoming', call);
+	}
+
+	private async startCall(
+		threadId: string,
+		context: CallContext,
+		answer?: {request: tl.RawPhoneCallRequested; video: boolean},
+	): Promise<void> {
+		context.signal.throwIfAborted();
+		if (this.currentCall !== undefined || (!answer && this.ring !== undefined))
+			throw new Error('Already in a call');
+		const call = new TelegramVideoCall(this.access, threadId, context, answer);
+		this.currentCall = call;
+		context.signal.addEventListener(
+			'abort',
+			() => {
+				this.currentCall = undefined;
+			},
+			{once: true},
+		);
+		await call.start();
 	}
 
 	private async setUnreadMark(

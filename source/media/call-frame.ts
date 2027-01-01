@@ -7,7 +7,7 @@ const clamp = (value: number) => Math.min(255, Math.max(0, value >> 8));
 
 /** Convert just the samples that will be visible, rotating a phone's picture. */
 export function drawCallFrame(
-	{pixels, width, height, rotation}: CallFrame,
+	{pixels, width, height, rotation, format}: CallFrame,
 	area: Area,
 	kitty: boolean,
 	index: number,
@@ -21,7 +21,7 @@ export function drawCallFrame(
 		height > 4096 ||
 		width % 2 !== 0 ||
 		height % 2 !== 0 ||
-		pixels.length !== width * height * 1.5
+		pixels.length !== width * height * (format === 'rgba' ? 4 : 1.5)
 	)
 		return undefined;
 	const turned = rotation === 90 || rotation === 270;
@@ -58,6 +58,14 @@ export function drawCallFrame(
 					: turned
 						? u
 						: v;
+			if (format === 'rgba') {
+				const start = (y * width + x) * 4;
+				rgb[i++] = pixels[start]!;
+				rgb[i++] = pixels[start + 1]!;
+				rgb[i++] = pixels[start + 2]!;
+				continue;
+			}
+
 			const offset = plane + (y >> 1) * (width >> 1) + (x >> 1);
 			const luma = 298 * (pixels[y * width + x]! - 16) + 128;
 			const blue = pixels[offset]! - 128;

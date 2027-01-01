@@ -10,6 +10,7 @@ import {isConnectionProblem, isOffline} from '../source/utils/error-text.js';
 import {
 	aMoment,
 	alice,
+	SELF,
 	ALICE,
 	bigGroup,
 	BIG_GROUP,
@@ -672,5 +673,166 @@ test('a Telegram video call matches the right answer, buffers early signals and 
 		'signal',
 		'stop',
 		'phone.discardCall',
+	]);
+});
+
+test('Telegram ignores expired calls, drops a ring answered elsewhere and declines only the current one', async t => {
+	const {client, server} = await openAlice(t);
+	const {default: Long} = await import('long');
+	const id = Long.fromNumber(93);
+	const request = {
+		_: 'phoneCallRequested',
+		id,
+		accessHash: id,
+		adminId: ALICE,
+		participantId: SELF,
+		date: Math.floor(Date.now() / 1000),
+		video: true,
+	};
+	const push = (phoneCall: unknown) => {
+		server.push({_: 'updatePhoneCall', phoneCall} as never);
+	};
+
+	const declined: string[] = [];
+	server.answer('phone.discardCall', ({peer}) => {
+		declined.push(String(peer.id));
+		return {
+			_: 'updates',
+			updates: [],
+			users: [],
+			chats: [],
+			date: request.date,
+			seq: 0,
+		};
+	});
+	push({...request, date: request.date - 90});
+	push({...request, participantId: ALICE});
+	push(request);
+	await until(() => Boolean(client.incomingCall));
+	const first = client.incomingCall!;
+	t.true(first.video);
+	t.regex(first.title, /alice/i);
+	push({_: 'phoneCallDiscarded', id: Long.ONE});
+	push({_: 'phoneCallAccepted', id});
+	await until(() => first.signal.aborted);
+	await first.decline();
+	t.deepEqual(declined, []);
+	push({...request, id: Long.ONE, video: false});
+	await until(() => Boolean(client.incomingCall));
+	const second = client.incomingCall!;
+	t.false(second.video);
+	await second.decline();
+	await second.decline();
+	t.deepEqual(declined, ['1']);
+	t.is(client.incomingCall, undefined);
+});
+
+test('answering Telegram audio starts without camera and connects once on the matching call', async t => {
+	const {TelegramVideoCall} =
+		await import('../source/connectors/telegram/video-call.js');
+	const {default: Long} = await import('long');
+	const id = Long.fromNumber(99);
+	const controller = new AbortController();
+	const events: string[] = [];
+	let sent: Uint8Array | undefined;
+	const data = new Uint8Array([5]);
+	const request = {
+		_: 'phoneCallRequested',
+		id,
+		accessHash: id,
+		adminId: ALICE,
+		participantId: SELF,
+		video: true,
+		gAHash: data,
+	};
+	const access = {
+		connection: {assertUp() {}},
+		library: {
+			async call(query: {_: string; gB?: Uint8Array}) {
+				events.push(query._);
+				if (query._ === 'messages.getDhConfig')
+					return {_: 'messages.dhConfig', g: 2, p: data, random: data};
+				if (query._ === 'phone.acceptCall') {
+					sent = query.gB;
+					return {phoneCall: {_: 'phoneCallWaiting', id}};
+				}
+
+				return true;
+			},
+		},
+	};
+	const call = new TelegramVideoCall(
+		access as never,
+		String(ALICE),
+		{
+			signal: controller.signal,
+			controls() {},
+			picture() {},
+			end() {
+				controller.abort();
+			},
+			status(value) {
+				events.push(value);
+			},
+		},
+		{request: request as never, video: false},
+	);
+	await call.start(options => ({
+		async init(uid, _config, video, offer) {
+			t.is(uid, BigInt(ALICE));
+			t.false(video);
+			t.deepEqual(offer, data);
+			return {
+				gAHash: data,
+				protocol: {
+					minLayer: 1,
+					maxLayer: 1,
+					udpP2p: false,
+					udpReflector: true,
+					libraryVersions: [],
+				},
+			};
+		},
+		async exchange(_data, fingerprint) {
+			t.is(fingerprint, 1n);
+			events.push('exchange');
+			return {keyFingerprint: 1n, gAOrB: data as never};
+		},
+		async connect() {
+			options.connected();
+		},
+		async forward() {},
+	}));
+	const confirmed = {
+		...request,
+		_: 'phoneCall',
+		protocol: {libraryVersions: []},
+		connections: [],
+		keyFingerprint: Long.ONE,
+		gAOrB: data,
+	};
+	const push = (phoneCall: unknown) => {
+		call.update({_: 'updatePhoneCall', phoneCall} as never);
+	};
+
+	t.deepEqual(sent, data);
+	push({...confirmed, id: Long.ONE});
+	push({...confirmed, adminId: SELF});
+	t.deepEqual(events, [
+		'messages.getDhConfig',
+		'Connecting',
+		'phone.acceptCall',
+	]);
+	push(confirmed);
+	push(confirmed);
+	await until(() => events.includes('Connected'));
+	push({_: 'phoneCallDiscarded', id});
+	t.true(controller.signal.aborted);
+	t.deepEqual(events, [
+		'messages.getDhConfig',
+		'Connecting',
+		'phone.acceptCall',
+		'exchange',
+		'Connected',
 	]);
 });

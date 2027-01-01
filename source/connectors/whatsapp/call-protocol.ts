@@ -35,7 +35,9 @@ export const callEvent = zod.discriminatedUnion('kind', [
 	zod.object({kind: zod.literal('close'), relay}),
 ]);
 export type CallEvent = zod.infer<typeof callEvent>;
+export type CallTarget = string | {offerId: number; video: boolean};
 export type CallInput =
+	| {kind: 'answer'; offerId: number; video: boolean}
 	| {kind: 'start'; threadId: string}
 	| {kind: 'stop'}
 	| {kind: 'mute'; muted: boolean}

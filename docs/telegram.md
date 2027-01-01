@@ -39,6 +39,8 @@ A link hidden behind other words is written next to them: `here (https://example
 
 ### Experimental video calls
 
+The client checks the participant and age of incoming requests. It drops the prompt if a matching update ends the call or another device answers. Answering starts the media process and sends `phone.acceptCall`. Only a matching confirmation can connect it. Audio-only answers leave the camera off.
+
 Use `:videocall` in a conversation with another person. The connected client handles Telegram requests and matches updates by call ID. A separate NTgCalls process handles the devices, key exchange and relayed media for one call. It receives no Telegram session. Leaving the call terminates the process and discards the call, including when its ID arrives late. See [video calls](guide.md#video-calls).
 
 ## What does not, and why

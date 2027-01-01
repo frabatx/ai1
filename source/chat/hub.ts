@@ -2,6 +2,7 @@ import {EventEmitter} from 'node:events';
 import type {MediaDownload} from '../media/media-download.js';
 import type {MediaToSend, MediaView} from '../media/to-send.js';
 import type {AppSetting} from '../utils/app-settings.js';
+import type {IncomingCall} from './video-call.js';
 import type {
 	ConnectionStatus,
 	Connector,
@@ -44,7 +45,8 @@ export type Found = {
 	readonly missing: readonly ServiceInfo[];
 };
 
-type HubEvents = Omit<ConnectorEvents, 'status' | 'problem'> & {
+type HubEvents = Omit<ConnectorEvents, 'status' | 'problem' | 'incoming'> & {
+	incoming: [call: IncomingCall, service: ServiceInfo];
 	status: [serviceId: string, ...ConnectorEvents['status']];
 	problem: [serviceId: string, ...ConnectorEvents['problem']];
 };
@@ -70,6 +72,7 @@ export class Hub extends EventEmitter<HubEvents> {
 	public readonly hasMany: boolean;
 	public readonly closed: readonly ClosedService[];
 	private readonly members: readonly Member[];
+	private readonly ringing = new Map<IncomingCall, ServiceInfo>();
 	private currentFolders: readonly ServiceFolder[] = [];
 
 	constructor(
@@ -195,6 +198,15 @@ export class Hub extends EventEmitter<HubEvents> {
 	public async acceptRequest(threadId: string): Promise<void> {
 		const {connector, id} = this.find(threadId);
 		return connector.acceptRequest(id);
+	}
+
+	public getIncomingCall() {
+		for (const [plan, service] of this.ringing) {
+			if (plan.available)
+				return {plan, service: service.name, title: plan.title};
+		}
+
+		return undefined;
 	}
 
 	public videoCall(threadId: string) {
@@ -391,6 +403,22 @@ export class Hub extends EventEmitter<HubEvents> {
 
 	private listen({info, connector}: Member): void {
 		const {add} = getPrefix(info);
+		const ring = (call: IncomingCall) => {
+			if (!call.available || this.ringing.has(call)) return;
+			this.ringing.set(call, info);
+			call.signal.addEventListener(
+				'abort',
+				() => {
+					this.ringing.delete(call);
+					this.emit('incoming', call, info);
+				},
+				{once: true},
+			);
+			this.emit('incoming', call, info);
+		};
+
+		connector.on('incoming', ring);
+		if (connector.incomingCall) ring(connector.incomingCall);
 		connector.on('status', (...values) => {
 			this.emit('status', info.id, ...values);
 		});

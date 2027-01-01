@@ -50,13 +50,14 @@ engine.onFrames((id, mode, device, frames) => {
 	);
 });
 
-async function startDevices() {
+async function startDevices(withVideo: boolean) {
 	const {
 		camera: [camera],
 		microphone: [microphone],
 		speaker: [speaker],
 	} = rtc.NTgCalls.getMediaDevices();
-	if (!camera || !microphone || !speaker) throw new Error('Missing device');
+	if ((withVideo && !camera) || !microphone || !speaker)
+		throw new Error('Missing device');
 	const audio = (input: string) => ({
 		mediaSource: rtc.MediaSource.DEVICE,
 		input,
@@ -65,18 +66,25 @@ async function startDevices() {
 		keepOpen: false,
 	});
 	const video = {width: 640, height: 480, fps: 15, keepOpen: false};
-	await engine.setStreamSources(uid, rtc.StreamMode.CAPTURE, {
+	const capture: rtc.MediaDescription = {
 		microphone: audio(microphone.metadata),
-		camera: {
+	};
+	const playback: rtc.MediaDescription = {microphone: audio(speaker.metadata)};
+	if (withVideo && camera) {
+		capture.camera = {
 			...video,
 			mediaSource: rtc.MediaSource.DEVICE,
 			input: camera.metadata,
-		},
-	});
-	await engine.setStreamSources(uid, rtc.StreamMode.PLAYBACK, {
-		microphone: audio(speaker.metadata),
-		camera: {...video, mediaSource: rtc.MediaSource.EXTERNAL, input: ''},
-	});
+		};
+		playback.camera = {
+			...video,
+			mediaSource: rtc.MediaSource.EXTERNAL,
+			input: '',
+		};
+	}
+
+	await engine.setStreamSources(uid, rtc.StreamMode.CAPTURE, capture);
+	await engine.setStreamSources(uid, rtc.StreamMode.PLAYBACK, playback);
 }
 
 async function run(command: MediaCommand): Promise<unknown> {
@@ -84,17 +92,23 @@ async function run(command: MediaCommand): Promise<unknown> {
 		case 'init': {
 			uid = command.uid;
 			await engine.createP2pCall(uid);
-			await startDevices();
+			await startDevices(command.video);
 			const gAHash = await engine.initExchange(
 				uid,
 				command.config,
-				Buffer.alloc(0),
+				command.incomingHash
+					? Buffer.from(command.incomingHash)
+					: Buffer.alloc(0),
 			);
 			return {gAHash, protocol: rtc.NTgCalls.getProtocol()};
 		}
 
 		case 'exchange': {
-			return engine.exchangeKeys(uid, Buffer.from(command.data), 0n);
+			return engine.exchangeKeys(
+				uid,
+				Buffer.from(command.data),
+				command.fingerprint,
+			);
 		}
 
 		case 'connect': {

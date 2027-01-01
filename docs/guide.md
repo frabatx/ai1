@@ -116,13 +116,25 @@ Both choices make a fresh JPEG without camera metadata. Full resolution can take
 
 ### Video calls
 
-Open a conversation, type `:videocall` and press Enter. Check the service and name at the top. Press `Esc` to cancel.
+**Incoming WhatsApp and Telegram calls.** While AI1 is connected, a banner appears in the inbox or chat. Press `Ctrl+Y` to see who is calling and choose an action. Your draft stays in the chat.
+
+| Key   | Action                                                               |
+| ----- | -------------------------------------------------------------------- |
+| `a`   | Answer with the microphone only                                      |
+| `v`   | Answer with the camera and microphone, available on video calls      |
+| `d`   | Decline the call, including on your other devices                    |
+| `Esc` | Before answering, dismiss the banner locally. During a call, hang up |
+| `m`   | Mute or unmute after connecting                                      |
+
+**Starting a call.** Open a conversation, type `:videocall` and press Enter. Check the service and name at the top. Press `Esc` to cancel.
 
 - In a one-to-one **WhatsApp or Telegram** chat, press `c` to enable the camera and microphone and call that person. Use headphones to avoid echo. Once connected, `m` switches the microphone off or on. The camera stays on. Press `Esc` or `q` to hang up.
-- For **Instagram**, press `o` to open Direct in your browser. Check the signed-in account and conversation, then use Instagram's video icon. If the link opens the inbox, select the person there. The browser controls the devices and the call.
+- For **Instagram**, press `o` to open Direct or `b` to see the video here. With `b`, a local preview page opens in your browser. Use **Open Direct** if you need to open the conversation. Check the account and recipient, then start or answer the call in Instagram if your browser and account support calls. Return to the preview page, click **Choose a tab or window**, select just the call, check the picture and click **Show in ai1**. The entire selected surface can appear in the terminal, including messages after the call. Press `Esc` to stop the preview. Use Instagram to mute or hang up.
 - In `npm run demo`, use the same command and `c` to see a generated picture. No call leaves the computer and no devices are opened.
 
-Native calls are experimental and outgoing only. There is no group calling, answering, recording or automatic redial. Setup stops after one minute. A Kitty graphics terminal gives a sharper picture. Other terminals show coloured text blocks.
+Native calls are experimental and limited to one conversation with one person at a time. There is no recording or automatic redial. The banner expires after at most 45 seconds. Native setup stops after one minute. A Kitty graphics terminal gives a sharper picture. Other terminals show coloured text blocks.
+
+The Instagram preview needs a local desktop browser that supports sharing a tab or window and identifies its type. It rejects whole screens. Choose the surface within three minutes. A background tab or minimized window can slow down or freeze the picture. Instagram ringing and call controls stay in the browser.
 
 Use a local terminal and allow camera and microphone access on the computer running AI1. WhatsApp needs FFmpeg with libx264 and AVFoundation on macOS, V4L2 and PulseAudio on Linux, or DirectShow and FFplay on Windows. It uses the default devices, the first DirectShow devices on Windows and `/dev/video0` on Linux. Telegram uses the first camera, microphone and speaker reported by NTgCalls. The native modules in this version support Apple silicon, Windows x64 and Linux x64 or arm64. Device availability and real calls still need testing on each platform.
 
@@ -132,6 +144,7 @@ Use a local terminal and allow camera and microphone access on the computer runn
 | ------------------------------ | ------------------------------------------------------------------------------------------------------ |
 | `:reply <text>`, `:react [😀]` | Answers or reacts to the selected message; `:react :heart:` works too                                  |
 | `:unsend`                      | Takes back the selected message                                                                        |
+| `Ctrl+Y`                       | Opens the options for an incoming call without changing your draft                                     |
 | `:videocall`                   | Shows the name and asks before calling or opening a browser                                            |
 | `:view [number]`               | Opens a photo, sticker, video or reel, or plays a voice message by number                              |
 | `:download [path]`             | Saves the selected photo, sticker, video or file. Skips view-once media and never overwrites a file.   |

@@ -1,7 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Box, Text, useInput, useStdout, useWindowSize} from 'ink';
 import {useTerminalInfo} from 'ink-picture';
-import type {CallPhase, VideoCall} from '../../chat/video-call.js';
+import type {CallContext, CallPhase, VideoCall} from '../../chat/video-call.js';
 import {drawCallFrame} from '../../media/call-frame.js';
 import {clearFrames} from '../../media/video-player.js';
 import FullScreen from './full-screen.js';
@@ -46,7 +46,23 @@ export default function CallView({plan, service, title, onClose}: Properties) {
 	);
 	const controller = useRef<AbortController | undefined>(undefined);
 	const external = plan.kind === 'external';
-	const simulated = !external && plan.simulated;
+	const simulated = plan.kind === 'native' && plan.simulated;
+	const incoming = plan.kind === 'incoming';
+	const [camera, setCamera] = useState(false);
+	const [mirroring, setMirroring] = useState(false);
+
+	useEffect(() => {
+		if (!incoming || controller.current) return;
+		const withdraw = () => {
+			if (!controller.current) onClose();
+		};
+
+		if (!plan.available) withdraw();
+		plan.signal.addEventListener('abort', withdraw, {once: true});
+		return () => {
+			plan.signal.removeEventListener('abort', withdraw);
+		};
+	}, [plan, incoming, onClose]);
 
 	useEffect(
 		() => () => {
@@ -56,7 +72,7 @@ export default function CallView({plan, service, title, onClose}: Properties) {
 		[stdout, kitty],
 	);
 
-	const begin = () => {
+	const begin = (video: boolean, mirror = false) => {
 		if (controller.current) return;
 		const active = new AbortController();
 		controller.current = active;
@@ -70,7 +86,9 @@ export default function CallView({plan, service, title, onClose}: Properties) {
 		};
 
 		setPhase('Preparing');
-		if (plan.kind === 'external') {
+		setCamera(video);
+		setMirroring(mirror);
+		if (plan.kind === 'external' && !mirror) {
 			void plan.open().then(
 				() => {
 					if (!signal.aborted) onClose();
@@ -82,11 +100,25 @@ export default function CallView({plan, service, title, onClose}: Properties) {
 			return;
 		}
 
+		const start =
+			plan.kind === 'native'
+				? plan.start
+				: plan.kind === 'incoming'
+					? async (context: CallContext) => plan.answer(context, video)
+					: plan.mirror;
+		if (!start) {
+			end();
+			return;
+		}
+
 		let next = 0;
 		let frame = 0;
-		const timeout = setTimeout(() => {
-			end('No answer or connection timed out');
-		}, 60_000);
+		const timeout = setTimeout(
+			() => {
+				end(mirror ? 'Preview timed out' : 'No answer or connection timed out');
+			},
+			mirror ? 180_000 : 60_000,
+		);
 		signal.addEventListener(
 			'abort',
 			() => {
@@ -94,42 +126,43 @@ export default function CallView({plan, service, title, onClose}: Properties) {
 			},
 			{once: true},
 		);
-		void plan
-			.start({
-				signal,
-				end,
-				controls(mute) {
-					control.current = mute;
-				},
-				status(value) {
-					if (signal.aborted) return;
-					if (value === 'Connected') clearTimeout(timeout);
-					setPhase(value);
-				},
-				picture(value) {
-					if (
-						signal.aborted ||
-						performance.now() < next ||
-						stdout.writableNeedDrain
-					)
-						return;
-					next = performance.now() + (kitty ? 80 : 155);
-					const image = drawCallFrame(value, area.current, kitty, frame);
-					if (!image) return;
-					frame++;
-					if (kitty) stdout.write(image);
-					else setPicture(image);
-				},
-			})
-			.catch(() => {
-				end(
-					'Call failed. Check your connection and camera and microphone permissions.',
-				);
-			});
+		void start({
+			signal,
+			end,
+			controls(mute) {
+				control.current = mute;
+			},
+			status(value) {
+				if (signal.aborted) return;
+				if (value === 'Connected') clearTimeout(timeout);
+				setPhase(value);
+			},
+			picture(value) {
+				if (
+					signal.aborted ||
+					performance.now() < next ||
+					stdout.writableNeedDrain
+				)
+					return;
+				next = performance.now() + (kitty ? 80 : 155);
+				const image = drawCallFrame(value, area.current, kitty, frame);
+				if (!image) return;
+				frame++;
+				if (kitty) stdout.write(image);
+				else setPicture(image);
+			},
+		}).catch(() => {
+			end(
+				mirror
+					? 'Could not open the local preview.'
+					: 'Call failed. Check your connection and device permissions.',
+			);
+		});
 	};
 
 	useInput((input, key) => {
 		if (key.escape || input === 'q') {
+			if (incoming && !controller.current) plan.cancel();
 			controller.current?.abort();
 			onClose();
 			return;
@@ -137,7 +170,31 @@ export default function CallView({plan, service, title, onClose}: Properties) {
 
 		if (key.ctrl || key.meta || result || controller.current?.signal.aborted)
 			return;
-		if (input === (external ? 'o' : 'c')) begin();
+		if (!controller.current) {
+			if (incoming) {
+				if (input === 'a') begin(false);
+				if (input === 'v' && plan.video) begin(true);
+				if (input === 'd') {
+					const closing = new AbortController();
+					controller.current = closing;
+					setResult('Declining…');
+					void plan.decline().then(
+						() => {
+							if (!closing.signal.aborted) onClose();
+						},
+						() => {
+							if (!closing.signal.aborted)
+								setResult('Could not decline the call.');
+						},
+					);
+				}
+			} else if (external) {
+				if (input === 'o') begin(false);
+				if (input === 'b' && plan.mirror) begin(false, true);
+			} else if (input === 'c') begin(true);
+			return;
+		}
+
 		if (input === 'm' && phase === 'Connected' && control.current && !busy) {
 			setBusy(true);
 			void control
@@ -162,23 +219,40 @@ export default function CallView({plan, service, title, onClose}: Properties) {
 	const instructions = simulated
 		? 'Demo only. No camera, microphone or network.'
 		: external
-			? 'Open the official conversation, check the account and click the video icon.'
-			: 'Start a video call using your camera, microphone and speakers? Headphones recommended.';
+			? plan.mirror
+				? 'Open Direct or show a browser tab here. Use the browser to answer and hang up.'
+				: 'Check your account and start the call in the browser.'
+			: incoming
+				? plan.video
+					? 'Answer with microphone only or with camera and microphone?'
+					: 'Answer with your microphone? The camera stays off.'
+				: 'Start a video call using your camera, microphone and speakers? Headphones recommended.';
+	const actions = incoming
+		? 'a audio   ' + (plan.video ? 'v video   ' : '') + 'd decline   Esc ignore'
+		: external
+			? 'o open chat   ' + (plan.mirror ? 'b show here   ' : '') + 'Esc cancel'
+			: 'c call   Esc cancel';
+	const active = mirroring
+		? 'Esc stop preview · Hang up in the browser'
+		: external
+			? 'Esc close'
+			: (phase === 'Connected' ? 'm mute / unmute   ' : '') + 'Esc hang up';
+	const device = simulated ? 'Demo' : camera ? 'Camera + mic' : 'Mic only';
+	const state = mirroring
+		? phase === 'Connected'
+			? 'Browser preview · Audio in browser'
+			: 'Select the call tab in the browser'
+		: external
+			? 'Opening…'
+			: phase + ' · ' + device + ' · ' + (muted ? 'Muted' : 'Unmuted');
 	return (
 		<FullScreen>
 			<Box flexDirection="column" width="100%" height="100%">
 				<Text bold color="cyan" wrap="truncate">
-					{title} · {service} · Video call
+					{title} · {service} · {incoming ? 'Incoming ' : ''}
+					{incoming && !plan.video ? 'Voice call' : 'Video call'}
 				</Text>
-				<Text color="green">
-					{result
-						? 'Ended'
-						: phase
-							? external
-								? 'Opening…'
-								: `${phase} · ${simulated ? 'Demo' : 'Camera + mic'} · ${muted ? 'Muted' : 'Unmuted'}`
-							: 'Ready'}
-				</Text>
+				<Text color="green">{result ? 'Ended' : phase ? state : 'Ready'}</Text>
 				<Box
 					flexGrow={1}
 					flexShrink={1}
@@ -189,13 +263,7 @@ export default function CallView({plan, service, title, onClose}: Properties) {
 					<Text>{result || (phase ? picture : instructions)}</Text>
 				</Box>
 				<Text color="yellow">
-					{result
-						? 'Esc close'
-						: phase
-							? external
-								? 'Esc close'
-								: `${phase === 'Connected' ? 'm mute / unmute   ' : ''}Esc hang up`
-							: `${external ? 'o open chat' : 'c call'}   Esc cancel`}
+					{result ? 'Esc close' : phase ? active : actions}
 				</Text>
 			</Box>
 		</FullScreen>

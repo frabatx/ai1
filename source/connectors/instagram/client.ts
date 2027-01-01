@@ -10,6 +10,7 @@ import type {
 import open from 'open';
 import Fuse from 'fuse.js';
 import type {IgApiClientExt, RealtimeClient} from 'instagram_mqtt';
+import {startBrowserPreview} from '../../media/browser-preview.js';
 import type {VideoCall} from '../../chat/video-call.js';
 import type {
 	ConnectionStatus,
@@ -368,8 +369,10 @@ export class InstagramClient
 		if (this.isRequest(threadId) || !/^\d{1,50}$/.test(threadId))
 			return undefined;
 		const webId = this.webThreads.get(threadId) ?? threadId;
+		if (!/^\d{1,50}$/.test(webId)) return undefined;
 		return {
 			kind: 'external',
+			mirror: async context => startBrowserPreview(context, webId, open),
 			async open() {
 				await open(`https://www.instagram.com/direct/t/${webId}/`);
 			},

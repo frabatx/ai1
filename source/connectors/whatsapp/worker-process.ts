@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import {findAppFile} from '../../utils/app-files.js';
-import type {CallEvent, CallInput} from './call-protocol.js';
+import type {CallEvent, CallInput, CallTarget} from './call-protocol.js';
 import {WhatsAppError} from './problems.js';
 import {
 	getUploadTime,
@@ -159,8 +159,12 @@ export class WorkerProcess {
 		});
 	}
 
+	public decline(offerId: number): void {
+		this.send({type: 'decline', offerId});
+	}
+
 	public startVideo(
-		threadId: string,
+		target: CallTarget,
 		signal: AbortSignal,
 		receive: (event: CallEvent) => void,
 	): (event: CallInput) => void {
@@ -193,7 +197,11 @@ export class WorkerProcess {
 			},
 			{once: true},
 		);
-		send({kind: 'start', threadId});
+		send(
+			typeof target === 'string'
+				? {kind: 'start', threadId: target}
+				: {kind: 'answer', ...target},
+		);
 		return send;
 	}
 

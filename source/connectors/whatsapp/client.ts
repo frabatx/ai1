@@ -1,7 +1,7 @@
 import {Buffer} from 'node:buffer';
 import {EventEmitter} from 'node:events';
 import {Jimp} from 'jimp';
-import type {VideoCall} from '../../chat/video-call.js';
+import {IncomingCall, type VideoCall} from '../../chat/video-call.js';
 import type {
 	ConnectionStatus,
 	MessagePageOptions,
@@ -81,6 +81,7 @@ export class WhatsAppClient
 
 	private readonly logger = createContextualLogger('WhatsApp');
 	private readonly account: WhatsAppAccount;
+	private ring?: {offerId: number; call: IncomingCall};
 	private status: ConnectionStatus = 'disconnected';
 	private end: EndCode | undefined;
 	/** The app has opened without it: what it shows is to be asked for again */
@@ -101,6 +102,7 @@ export class WhatsAppClient
 					this.receive(news);
 				},
 				onGone: () => {
+					this.ring?.call.cancel();
 					this.planRestart();
 				},
 			},
@@ -143,6 +145,7 @@ export class WhatsAppClient
 	}
 
 	public async close(): Promise<void> {
+		this.ring?.call.cancel();
 		this.isClosed = true;
 		clearTimeout(this.restartTimer);
 		try {
@@ -212,6 +215,10 @@ export class WhatsAppClient
 
 	public async acceptRequest(): Promise<void> {
 		throw new Error('WhatsApp has no requests to accept');
+	}
+
+	public get incomingCall(): IncomingCall | undefined {
+		return this.ring?.call;
 	}
 
 	public videoCall(threadId: string): VideoCall | undefined {
@@ -386,6 +393,37 @@ export class WhatsAppClient
 
 	private receive(news: AccountNews): void {
 		switch (news.type) {
+			case 'incoming': {
+				if (this.isClosed) return;
+				const {offerId, video, title} = news;
+				const worker = this.account.getProcess();
+				this.ring?.call.cancel();
+				const call = new IncomingCall({
+					title: title || 'Unknown number',
+					video,
+					answer: async (context, withVideo) =>
+						startVideoCall(worker, {offerId, video: withVideo}, context),
+					async decline() {
+						worker.decline(offerId);
+					},
+				});
+				this.ring = {offerId, call};
+				call.signal.addEventListener(
+					'abort',
+					() => {
+						if (this.ring?.call === call) this.ring = undefined;
+					},
+					{once: true},
+				);
+				this.emit('incoming', call);
+				return;
+			}
+
+			case 'withdraw': {
+				if (this.ring?.offerId === news.offerId) this.ring.call.cancel();
+				return;
+			}
+
 			case 'status': {
 				this.setStatus(news.status, news.reason && dropTexts[news.reason]);
 				return;
@@ -493,6 +531,7 @@ export class WhatsAppClient
 	}
 
 	private setStatus(newStatus: ConnectionStatus, reason?: string): void {
+		if (newStatus !== 'connected') this.ring?.call.cancel();
 		if (newStatus === 'connected') this.isLate = false;
 		const isStillOpening = this.isLate && newStatus === 'connecting';
 		const status = isStillOpening ? 'disconnected' : newStatus;

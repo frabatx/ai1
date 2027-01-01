@@ -4,8 +4,14 @@ import type {CallContext, CallFrame} from '../../chat/video-call.js';
 import {findAppFile} from '../../utils/app-files.js';
 
 export type MediaCommand =
-	| {kind: 'init'; uid: bigint; config: DhConfig}
-	| {kind: 'exchange'; data: Uint8Array}
+	| {
+			kind: 'init';
+			uid: bigint;
+			config: DhConfig;
+			video: boolean;
+			incomingHash?: Uint8Array;
+	  }
+	| {kind: 'exchange'; data: Uint8Array; fingerprint: bigint}
 	| {
 			kind: 'connect';
 			servers: RTCServer[];
@@ -106,14 +112,21 @@ export function createMedia(options: MediaOptions) {
 
 	options.controls(async muted => ask({kind: 'mute', muted}));
 	return {
-		init: async (uid: bigint, config: DhConfig) =>
+		init: async (
+			uid: bigint,
+			config: DhConfig,
+			video = true,
+			incomingHash?: Uint8Array,
+		) =>
 			ask<{protocol: Protocol; gAHash: Uint8Array}>({
 				kind: 'init',
 				uid,
 				config,
+				video,
+				incomingHash,
 			}),
-		exchange: async (data: Uint8Array) =>
-			ask<AuthParams>({kind: 'exchange', data}),
+		exchange: async (data: Uint8Array, fingerprint = 0n) =>
+			ask<AuthParams>({kind: 'exchange', data, fingerprint}),
 		connect: async (
 			servers: RTCServer[],
 			versions: string[],

@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 
 import {Buffer} from 'node:buffer';
-import {once} from 'node:events';
+import {EventEmitter, once} from 'node:events';
 import fs from 'node:fs/promises';
 import net, {type AddressInfo} from 'node:net';
 import path from 'node:path';
@@ -660,4 +660,154 @@ test('a WhatsApp video call keeps capture local until connected, respects mute a
 		['start', 'close', 'open', 'audio', 'mute', 'video', 'stop'],
 	);
 	await worker.stop();
+});
+
+test('WhatsApp only accepts the current private offer and withdraws it when answered elsewhere', async t => {
+	const {Phone} = await import('../source/connectors/whatsapp/worker/phone.js');
+	const events: unknown[] = [];
+	const phone = new Phone(
+		event => {
+			events.push(event);
+		},
+		async () => {
+			throw new Error('Unexpected dial');
+		},
+	);
+	// eslint-disable-next-line unicorn/prefer-event-target -- Baileys sockets expose on and emit.
+	const ev = new EventEmitter();
+	const ringing = new Map<string, unknown>();
+	// eslint-disable-next-line unicorn/prefer-event-target -- CallManager uses the Node event API.
+	const manager = Object.assign(new EventEmitter(), {ringing});
+	phone.attach(
+		{ev} as never,
+		() => 'Alice',
+		() => manager as never,
+	);
+	let rejected = 0;
+	const offer = {
+		id: 'one',
+		caller: '1@lid',
+		isVideo: true,
+		async reject() {
+			rejected++;
+		},
+	};
+	const ring = (value: typeof offer) => {
+		ringing.set(value.id, value);
+		manager.emit('incoming', value);
+	};
+
+	manager.emit('incoming', {...offer, isGroup: true});
+	manager.emit('incoming', {...offer, silenceReason: 'busy'});
+	t.deepEqual(events, []);
+	ring(offer);
+	manager.emit('endedElsewhere', 'one');
+	t.is(phone.take(1, true), undefined);
+	t.deepEqual(events, [
+		{type: 'incoming', title: 'Alice', offerId: 1, video: true},
+		{type: 'withdraw', offerId: 1},
+	]);
+	const voice = {...offer, id: 'two', isVideo: false};
+	ring(voice);
+	phone.decline(1);
+	t.is(phone.take(2, true), undefined);
+	t.is(phone.take(2, false)?.offer, voice as never);
+	t.is(phone.take(2, false), undefined);
+	t.is(rejected, 0);
+	ring(offer);
+	phone.decline(3);
+	phone.decline(3);
+	t.is(rejected, 1);
+	ring(voice);
+	ev.emit('connection.update', {connection: 'close'});
+	t.is(phone.take(4, false), undefined);
+	t.deepEqual(events.at(-1), {type: 'withdraw', offerId: 4});
+});
+
+test('answering WhatsApp without video never forwards camera samples', async t => {
+	const {startVideoCall} =
+		await import('../source/connectors/whatsapp/video-call.js');
+	const {worker, child} = open();
+	const controller = new AbortController();
+	let capture!: (kind: 'audio' | 'video', data: Uint8Array) => void;
+	await startVideoCall(
+		worker,
+		{offerId: 8, video: false},
+		{
+			signal: controller.signal,
+			controls() {},
+			picture() {
+				t.fail();
+			},
+			status() {},
+			end() {
+				controller.abort();
+			},
+		},
+		async () => async () => {
+			throw new Error('Unexpected dial');
+		},
+		async (_context, send, video) => {
+			t.false(video);
+			capture = send;
+			return {
+				video() {
+					t.fail();
+				},
+				audio() {},
+			};
+		},
+	);
+	child.say({type: 'video', id: 1, event: {kind: 'connected'}});
+	capture('video', new Uint8Array(8));
+	capture('audio', new Uint8Array(8));
+	child.say({
+		type: 'video',
+		id: 1,
+		event: {kind: 'video', data: new Uint8Array(8), rotation: 0},
+	});
+	controller.abort();
+	worker.decline(9);
+	const messages = child.received
+		.filter(m => m.type === 'video')
+		.map(m => m.event);
+	t.deepEqual(messages[0], {kind: 'answer', offerId: 8, video: false});
+	t.deepEqual(
+		messages.map(event => event.kind),
+		['answer', 'audio', 'stop'],
+	);
+	t.deepEqual(child.received.at(-1), {type: 'decline', offerId: 9});
+	await worker.stop();
+});
+
+test('a late WhatsApp answer hangs up even if the user left during setup', async t => {
+	const {MediaCall} =
+		await import('../source/connectors/whatsapp/worker/video-call.js');
+	const events: string[] = [];
+	const accepting = Promise.withResolvers<void>();
+	const accepted = Promise.withResolvers<void>();
+	const call = new MediaCall(1, event => {
+		events.push(String(event.kind));
+	});
+	const offer = {
+		async accept({video}: {video: boolean}) {
+			events.push(video ? 'video' : 'audio');
+			accepting.resolve();
+			await accepted.promise;
+			return {
+				async hangup() {
+					events.push('hang up');
+				},
+			};
+		},
+	};
+	const starting = call.start({} as never, {
+		offer: offer as never,
+		video: false,
+	});
+	await accepting.promise;
+	call.receive({kind: 'stop'});
+	accepted.resolve();
+	await starting;
+	t.deepEqual(events, ['audio', 'ended', 'hang up']);
 });

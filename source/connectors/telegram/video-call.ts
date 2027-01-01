@@ -31,7 +31,18 @@ function relay(connection: tl.TypePhoneConnection): RTCServer {
 	};
 }
 
-/** One outgoing call. Only this call's updates may reach its media engine. */
+export const phonePeer = ({
+	id,
+	accessHash,
+}: tl.RawPhoneCallRequested): tl.RawInputPhoneCall => ({
+	_: 'inputPhoneCall',
+	id,
+	accessHash,
+});
+
+type Answer = {request: tl.RawPhoneCallRequested; video: boolean};
+
+/** One call. Only this call's updates may reach its media engine. */
 export class TelegramVideoCall {
 	private readonly uid: bigint;
 	private engine?: ReturnType<typeof createMedia>;
@@ -47,7 +58,15 @@ export class TelegramVideoCall {
 	private readonly access: Access;
 	private readonly threadId: string;
 	private readonly context: CallContext;
-	constructor(access: Access, threadId: string, context: CallContext) {
+	private readonly answer?: Answer;
+
+	constructor(
+		access: Access,
+		threadId: string,
+		context: CallContext,
+		answer?: Answer,
+	) {
+		this.answer = answer;
 		this.access = access;
 		this.threadId = threadId;
 		this.context = context;
@@ -62,8 +81,8 @@ export class TelegramVideoCall {
 		const {context, uid, access} = this;
 		const {signal} = context;
 		access.connection.assertUp();
-		const user = await getPeer(access, this.threadId);
-		if (user._ !== 'inputPeerUser' || BigInt(user.userId) !== uid)
+		const user = this.answer ? undefined : await getPeer(access, this.threadId);
+		if (user && (user._ !== 'inputPeerUser' || BigInt(user.userId) !== uid))
 			throw new Error('Invalid peer');
 		signal.throwIfAborted();
 		const config = await access.library.call({
@@ -97,11 +116,16 @@ export class TelegramVideoCall {
 			},
 			{once: true},
 		);
-		const {gAHash, protocol: capabilities} = await engine.init(uid, {
-			g: config.g,
-			p: Buffer.from(config.p),
-			random: Buffer.from(config.random),
-		});
+		const {gAHash, protocol: capabilities} = await engine.init(
+			uid,
+			{
+				g: config.g,
+				p: Buffer.from(config.p),
+				random: Buffer.from(config.random),
+			},
+			this.answer?.video ?? true,
+			this.answer?.request.gAHash,
+		);
 		const protocol: tl.RawPhoneCallProtocol = {
 			_: 'phoneCallProtocol',
 			...capabilities,
@@ -110,6 +134,24 @@ export class TelegramVideoCall {
 		this.protocol = protocol;
 		signal.throwIfAborted();
 		access.connection.assertUp();
+		if (this.answer) {
+			const peer = phonePeer(this.answer.request);
+			this.peer = peer;
+			context.status('Connecting');
+			const {phoneCall} = await access.library.call({
+				_: 'phone.acceptCall',
+				peer,
+				gB: gAHash,
+				protocol,
+			});
+			if (signal.aborted) return;
+			if (!phoneCall.id.equals(peer.id)) throw new Error('Wrong call');
+			this.update({_: 'updatePhoneCall', phoneCall});
+			for (const update of this.early.splice(0)) this.update(update);
+			return;
+		}
+
+		if (!user) throw new Error('Invalid peer');
 		const {phoneCall} = await access.library.call({
 			_: 'phone.requestCall',
 			userId: {
@@ -153,6 +195,18 @@ export class TelegramVideoCall {
 		)
 			return;
 		if (!this.peer) {
+			if (
+				this.answer &&
+				update._ === 'updatePhoneCall' &&
+				update.phoneCall.id.equals(this.answer.request.id) &&
+				update.phoneCall._ !== 'phoneCallRequested' &&
+				update.phoneCall._ !== 'phoneCallWaiting'
+			) {
+				this.discarded = true;
+				this.end();
+				return;
+			}
+
 			if (this.early.length < 64) this.early.push(update);
 			return;
 		}
@@ -171,6 +225,18 @@ export class TelegramVideoCall {
 			this.discarded = true;
 			this.end();
 		} else if (
+			this.answer &&
+			phoneCall._ === 'phoneCall' &&
+			!this.accepted &&
+			phoneCall.adminId === this.answer.request.adminId &&
+			phoneCall.participantId === this.answer.request.participantId
+		) {
+			this.accepted = true;
+			void this.join(phoneCall).catch(() => {
+				this.end();
+			});
+		} else if (
+			!this.answer &&
 			phoneCall._ === 'phoneCallAccepted' &&
 			!this.accepted &&
 			BigInt(phoneCall.participantId) === this.uid
@@ -207,6 +273,20 @@ export class TelegramVideoCall {
 		context.signal.throwIfAborted();
 		if (phoneCall._ !== 'phoneCall' || !peer.id.equals(phoneCall.id))
 			throw new Error('Invalid call');
+		await this.join(phoneCall);
+	}
+
+	private async join(phoneCall: tl.RawPhoneCall): Promise<void> {
+		const {context, engine} = this;
+		if (!engine) return;
+		if (this.answer) {
+			await engine.exchange(
+				phoneCall.gAOrB,
+				BigInt(phoneCall.keyFingerprint.toString()),
+			);
+			context.signal.throwIfAborted();
+		}
+
 		await engine.connect(
 			phoneCall.connections.map(connection => relay(connection)),
 			phoneCall.protocol.libraryVersions,
@@ -223,7 +303,7 @@ export class TelegramVideoCall {
 		void this.access.library
 			.call({
 				_: 'phone.discardCall',
-				video: true,
+				video: this.answer?.request.video ?? !this.answer,
 				peer: this.peer,
 				connectionId: Long.ZERO,
 				duration: this.connectedAt
