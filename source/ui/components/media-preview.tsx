@@ -15,7 +15,7 @@ type MediaPreviewProperties = {
 	/** What was published with it */
 	readonly caption?: string;
 	/** What was written to who receives it */
-	readonly text?: string;
+	readonly children?: React.ReactNode;
 	readonly image?: MediaFile;
 	/** Number to pass to `:view`; missing when the media cannot be opened */
 	readonly viewNumber?: number;
@@ -40,7 +40,7 @@ const FOOTER_ROWS = 3;
 export default function MediaPreview({
 	label,
 	caption,
-	text,
+	children,
 	image,
 	viewNumber,
 	size,
@@ -64,7 +64,7 @@ export default function MediaPreview({
 					{truncateText(caption.replaceAll(/\s+/g, ' '), CAPTION_LENGTH)}
 				</Text>
 			)}
-			{text && <Text>{text}</Text>}
+			{children}
 		</Box>
 	);
 

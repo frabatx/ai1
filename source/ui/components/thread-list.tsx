@@ -7,6 +7,7 @@ import {
 	useWindowSize,
 	type DOMElement,
 } from 'ink';
+import {formatChatText} from '../../utils/chat-settings.js';
 import type {ServiceInfo} from '../../chat/connector.js';
 import type {Thread} from '../../chat/types.js';
 import {useMouse} from '../context/mouse-context.js';
@@ -209,7 +210,7 @@ export default function ThreadList({
 
 	// Measured on all threads so the column doesn't jump while scrolling
 	const titleWidth = getColumnWidth(
-		threads.map(thread => thread.title),
+		threads.map(thread => formatChatText(thread.title)),
 		Math.min(28, Math.floor(columns / 3)),
 	);
 

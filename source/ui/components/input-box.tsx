@@ -2,6 +2,9 @@ import React, {useState, useEffect, useRef, useCallback} from 'react';
 import {Box, Text, useInput, usePaste, type DOMElement} from 'ink';
 import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
+import {suggestEmoji} from '../../utils/emoji.js';
+import {getAppSetting} from '../../utils/app-settings.js';
+import {isChatCommand} from '../../chat/chat-commands.js';
 import {suggestMentions, type Mention} from '../../chat/mentions.js';
 import type {User} from '../../chat/types.js';
 import {
@@ -104,7 +107,7 @@ type InputBoxProperties = {
 	readonly onChange?: (value: string, cursor: number, added?: Mention) => void;
 	readonly getMentionUsers?: () => readonly User[];
 	readonly getMentions?: () => readonly Mention[] | undefined;
-	readonly onMentionMenu?: (isOpen: boolean) => void;
+	readonly onMenu?: (menu: 'mention' | 'emoji' | undefined) => void;
 	/** Called with the key pressed right after it, when there is one */
 	readonly onEscape?: (next: string) => void;
 	/** Letters with Alt are Escape and a letter pressed too close, as in vim */
@@ -130,7 +133,8 @@ const PROMPT_WIDTH = 2;
 const NEW_PRESS_MS = 400;
 
 type AutocompleteState = {
-	readonly type: 'command' | 'filePath' | 'mention' | undefined;
+	readonly type: 'command' | 'filePath' | 'mention' | 'emoji' | undefined;
+	readonly emojis?: ReturnType<typeof suggestEmoji>;
 	readonly people?: ReturnType<typeof suggestMentions>;
 	readonly isActive: boolean;
 	readonly suggestions: readonly string[];
@@ -155,7 +159,7 @@ export default function InputBox({
 	onChange,
 	getMentionUsers,
 	getMentions,
-	onMentionMenu,
+	onMenu,
 	onEscape,
 	isAltEscape = false,
 	onTab,
@@ -172,14 +176,18 @@ export default function InputBox({
 	const [autocomplete, setAutocomplete] = useState<AutocompleteState>(
 		initialAutocompleteState,
 	);
-	const isMentioning = autocomplete.isActive && autocomplete.type === 'mention';
+	const menu =
+		autocomplete.isActive &&
+		(autocomplete.type === 'mention' || autocomplete.type === 'emoji')
+			? autocomplete.type
+			: undefined;
 	useEffect(() => {
-		if (!isMentioning) return;
-		onMentionMenu?.(true);
+		if (!menu) return;
+		onMenu?.(menu);
 		return () => {
-			onMentionMenu?.(false);
+			onMenu?.(undefined);
 		};
-	}, [isMentioning, onMentionMenu]);
+	}, [menu, onMenu]);
 
 	// Ref for measuring our own layout for mouse click-to-cursor
 	// eslint-disable-next-line @typescript-eslint/no-restricted-types
@@ -237,6 +245,21 @@ export default function InputBox({
 					length: tag.length,
 				});
 				setCursorOffset({offset: cursor});
+				break;
+			}
+
+			case 'emoji': {
+				const choice = autocomplete.emojis?.[autocomplete.selectedIndex];
+				if (!choice) return;
+				const start = autocomplete.triggerIndex;
+				const after = message.slice(start + 1 + autocomplete.query.length);
+				const token =
+					getAppSetting('chat.emoji') === 'names'
+						? `:${choice.name}:`
+						: choice.emoji;
+				const before = message.slice(0, start) + token;
+				changeMessage(before + after, before.length);
+				setCursorOffset({offset: before.length});
 				break;
 			}
 
@@ -300,7 +323,7 @@ export default function InputBox({
 			canSuggest &&
 			(value.length > message.length || autocomplete.type === 'mention') &&
 			getMentionUsers &&
-			(!value.startsWith(':') || /^:(?::|reply\s)/.test(value)) &&
+			(!isChatCommand(value) || /^:reply\s/.test(value)) &&
 			/(?:^|[\s(])@([\p{L}\p{M}\p{N}_.+~-]*)$/u.exec(value.slice(0, cursor));
 		if (mention && getMentionUsers) {
 			const query = mention[1] ?? '';
@@ -318,22 +341,51 @@ export default function InputBox({
 		}
 
 		const commandMatch = /^:(\w*)$/.exec(value);
+		const commands =
+			commandMatch && getCommandSuggestions(commandMatch[1] ?? '');
+		// At the beginning a command wins until the prefix no longer matches.
+		const match =
+			canSuggest &&
+			!commands?.length &&
+			(value.length > message.length || menu === 'emoji') &&
+			/(?:^|[\s(]):([\w+-]{2,})$/.exec(value.slice(0, cursor));
+		if (
+			match &&
+			(match.index === 0 ||
+				!isChatCommand(value) ||
+				/^:(?:reply|react)\s/.test(value))
+		) {
+			const query = match[1]!;
+			const emojis = suggestEmoji(query);
+			if (emojis.length > 0) {
+				const namesOnly = getAppSetting('chat.emoji') === 'names';
+				setAutocomplete({
+					type: 'emoji',
+					isActive: true,
+					emojis,
+					suggestions: emojis.map(({name, emoji}) =>
+						namesOnly ? `:${name}:` : `${emoji}  :${name}:`,
+					),
+					query,
+					triggerIndex: cursor - query.length - 1,
+					selectedIndex: 0,
+				});
+				return;
+			}
+		}
+
 		// Updated regex to match # at the beginning of string or after whitespace
 		// modified regex to match files which contains spaces.
 		const filePathMatch = /(^(#"|#)([^"#]*)(")?$)|(\s(#"|#)([^#"]*)(")?$)/.exec(
 			value,
 		);
 
-		if (commandMatch) {
+		if (commandMatch && commands?.length) {
 			const query = commandMatch[1] ?? '';
-			// This is sync, so no need for useEffect
-			const commandSuggestions = getCommandSuggestions(query);
 			setAutocomplete({
 				type: 'command',
 				isActive: true,
-				suggestions: commandSuggestions.map(
-					s => `${s.name} - ${s.description}`,
-				),
+				suggestions: commands.map(s => `${s.name} - ${s.description}`),
 				query,
 				triggerIndex: 0,
 				selectedIndex: 0,
@@ -458,7 +510,7 @@ export default function InputBox({
 
 		if (key.backspace) handleBackspace();
 		if (
-			autocomplete.type === 'mention' &&
+			menu &&
 			(key.leftArrow || key.rightArrow || key.home || key.end || key.ctrl)
 		) {
 			setAutocomplete(initialAutocompleteState);
@@ -558,6 +610,7 @@ export default function InputBox({
 				);
 				// From characters to a position in the string
 				const before = [...messageRef.current].slice(0, cursorPos).join('');
+				setAutocomplete(initialAutocompleteState);
 				setCursorOffset({offset: before.length});
 				return true;
 			},

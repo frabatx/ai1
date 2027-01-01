@@ -15,7 +15,7 @@ type KeyHintsState = {
 	readonly isSelectedUnread: boolean;
 	readonly isRequest: boolean;
 	readonly isReplying: boolean;
-	readonly isMentioning?: boolean;
+	readonly menu?: 'mention' | 'emoji';
 	/** What will leave with the text, such as `3 photos` */
 	readonly attached?: string;
 	/** Whether it can disappear after a while */
@@ -23,7 +23,9 @@ type KeyHintsState = {
 	readonly isReacting: boolean;
 	readonly isOpeningViewOnce: boolean;
 	readonly isSelecting: boolean;
+	readonly selectedLines?: number;
 	readonly canOpenSelected: boolean;
+	readonly canCopySelected: boolean;
 	/** What Enter does to the selected voice message */
 	readonly voiceAction?: 'play' | 'pause';
 	readonly canDownloadSelected: boolean;
@@ -82,9 +84,23 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 		};
 	}
 
+	if (state.selectedLines) {
+		return {
+			hints: [
+				['VISUAL', String(state.selectedLines)],
+				['y', 'copy'],
+				['j/k', 'extend'],
+				['o', 'swap ends'],
+				['g/G', 'first/last'],
+			],
+			back: ['Esc', 'cancel'],
+		};
+	}
+
 	if (state.isSelecting) {
 		const hints: KeyHint[] = [
 			['j/k', 'move'],
+			...(state.canCopySelected ? [['v', 'select'] as const] : []),
 			[
 				'Enter',
 				state.voiceAction ?? (state.canOpenSelected ? 'open' : 'choose'),
@@ -96,14 +112,15 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 		}
 
 		if (state.canDownloadSelected) hints.push(['d', 'download']);
+		if (state.canCopySelected) hints.push(['y', 'copy']);
 		return {hints, back: ['Esc', hasVimKeys ? 'inbox' : 'write']};
 	}
 
-	if (state.isMentioning) {
+	if (state.menu) {
 		return {
 			hints: [
 				['↑↓', 'choose'],
-				['Tab/Enter', 'mention'],
+				['Tab/Enter', state.menu],
 			],
 			back: ['Esc', 'cancel'],
 		};
@@ -138,6 +155,7 @@ export function getKeyHints(state: KeyHintsState): KeyHints {
 			[':', 'commands'],
 			['^V', 'photo'],
 			['@', 'mention'],
+			[':sm', 'emoji'],
 		],
 		back: isReplying
 			? ['Esc', 'no reply']

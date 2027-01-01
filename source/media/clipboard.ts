@@ -1,8 +1,10 @@
-import {execFile} from 'node:child_process';
+import {once} from 'node:events';
+import {finished} from 'node:stream/promises';
+import {execFile, spawn} from 'node:child_process';
 import {Buffer} from 'node:buffer';
 import process from 'node:process';
 import {promisify} from 'node:util';
-import {runPowerShell} from '../utils/windows.js';
+import {powerShellCommand, runPowerShell} from '../utils/windows.js';
 
 const run = promisify(execFile);
 const LIMITS = {timeout: 10_000, maxBuffer: 200 * 1024 * 1024};
@@ -126,4 +128,51 @@ export async function readClipboard(): Promise<ClipboardContent> {
 			throw new Error('Pasting photos does not work on this system yet');
 		}
 	}
+}
+
+function getCopyCommand() {
+	switch (process.platform) {
+		case 'darwin': {
+			return {command: '/usr/bin/pbcopy', args: []};
+		}
+
+		case 'linux': {
+			return process.env['WAYLAND_DISPLAY']
+				? {command: 'wl-copy', args: ['--type', 'text/plain;charset=utf-8']}
+				: {command: 'xclip', args: ['-selection', 'clipboard', '-in']};
+		}
+
+		case 'win32': {
+			return powerShellCommand(`
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[System.Windows.Forms.Clipboard]::SetText([Console]::In.ReadToEnd())`);
+		}
+
+		default: {
+			throw new Error('No clipboard available');
+		}
+	}
+}
+
+/** Text goes only through stdin. X11 and Wayland helpers can fork to keep
+ * serving the clipboard, so wait for the parent with no output pipes open. */
+export async function writeClipboard(text: string): Promise<void> {
+	const {command, args} = getCopyCommand();
+	const child = spawn(command, args, {
+		stdio: ['pipe', 'ignore', 'ignore'],
+		windowsHide: true,
+		timeout: 10_000,
+		env:
+			process.platform === 'darwin'
+				? {...process.env, LC_ALL: 'en_US.UTF-8'}
+				: process.env,
+	});
+	const exit = once(child, 'exit');
+	const written = finished(child.stdin);
+	child.stdin.end(
+		process.platform === 'win32' ? text.replaceAll(/\r?\n/g, '\r\n') : text,
+	);
+	const [[code]] = await Promise.all([exit, written]);
+	if (code !== 0) throw new Error('Copy failed');
 }

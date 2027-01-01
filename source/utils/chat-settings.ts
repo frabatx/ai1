@@ -1,3 +1,4 @@
+import {emojiNames} from './emoji.js';
 import {getAppSetting} from './app-settings.js';
 
 export type ChatSettings = {
@@ -29,3 +30,7 @@ export const getChatSettings = (): ChatSettings => ({
 	voiceAutoplay: getAppSetting('chat.voiceAutoplay'),
 	voiceSpeed: getAppSetting('chat.voiceSpeed'),
 });
+
+/** Display only. The draft, sent text and clipboard keep the original Unicode. */
+export const formatChatText = (text: string): string =>
+	getAppSetting('chat.emoji') === 'names' ? emojiNames(text) : text;

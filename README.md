@@ -152,6 +152,8 @@ The last row of the screen suggests the keys that are useful at that moment, so 
 | `1` to `4`    | All the chats, or those of one service                              |
 | `Tab`         | From writing to the messages, and back                              |
 | `j` `k`       | Move among chats and messages, as the arrows do                     |
+| `v` `y`       | Select lines with `v`, move with `j`/`k`, copy with `y`             |
+| `:sm`         | Choose an emoji for the message with the arrows and `Tab`           |
 | `r` `a`       | Reply to a message, react to it                                     |
 | `Ctrl+V`      | Attaches the photos and videos you copied                           |
 | `Ctrl+G`      | Switches attached photos between standard and full resolution       |

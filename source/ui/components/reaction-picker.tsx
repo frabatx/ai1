@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
 import {Box, Text, useInput} from 'ink';
+import {formatChatText} from '../../utils/chat-settings.js';
 
 export const quickReactions = ['❤️', '😂', '😮', '😢', '😡', '👍'] as const;
 
@@ -34,11 +35,13 @@ export default function ReactionPicker({
 	return (
 		<Box flexShrink={0} columnGap={1}>
 			<Text color="magenta" wrap="truncate">
-				React to {username}
+				React to {formatChatText(username)}
 			</Text>
 			{quickReactions.map((emoji, index) => (
 				<Text key={emoji}>
-					{index === selectedIndex ? `[${emoji}]` : ` ${emoji} `}
+					{index === selectedIndex
+						? `[${formatChatText(emoji)}]`
+						: ` ${formatChatText(emoji)} `}
 				</Text>
 			))}
 		</Box>

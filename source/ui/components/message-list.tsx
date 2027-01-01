@@ -1,7 +1,8 @@
 import React, {useMemo} from 'react';
-import {Box, Text, useWindowSize} from 'ink';
+import {Box, Text, useWindowSize, type DOMElement} from 'ink';
 import type {Message, Thread} from '../../chat/types.js';
-import {getChatSettings} from '../../utils/chat-settings.js';
+import {getCopyText, type Highlight} from '../../chat/selection.js';
+import {getChatSettings, formatChatText} from '../../utils/chat-settings.js';
 import {isHiddenReel, isViewable} from '../../chat/viewable.js';
 import {
 	countReactions,
@@ -24,6 +25,8 @@ type MessageListProperties = {
 	readonly messages: Message[];
 	readonly currentThread?: Thread;
 	readonly selectedMessageId?: string | undefined;
+	readonly highlights?: ReadonlyMap<string, Highlight>;
+	readonly cursorRef?: React.Ref<DOMElement>;
 	/** Numbers of the messages that `:view` can open */
 	readonly viewNumbers?: ReadonlyMap<string, number>;
 	/** Those of the service, around photos and videos */
@@ -47,6 +50,8 @@ export default function MessageList({
 	messages,
 	currentThread,
 	selectedMessageId,
+	highlights,
+	cursorRef,
 	viewNumbers,
 	colors = appColors,
 }: MessageListProperties) {
@@ -55,22 +60,56 @@ export default function MessageList({
 	const isWide = columns >= WIDE_COLUMNS;
 	const seenMessageId = getSeenMessageId(messages, currentThread);
 
-	const renderMedia = (message: Message) => (
-		<MediaPreview
-			{...getMediaTexts(message)}
-			colors={colors}
-			image={getThumbnail(message)}
-			viewNumber={
-				isViewable(message, settings) ? viewNumbers?.get(message.id) : undefined
-			}
-			size={isWide ? settings.previews : 'off'}
-		/>
-	);
+	const renderBody = (message: Message, text: string) => {
+		const range = highlights?.get(message.id);
+		if (!range) return <Text>{formatChatText(text)}</Text>;
+		return (
+			<Box flexDirection="column">
+				{text.split('\n').map((line, index) => {
+					const selected = index >= range.first && index <= range.last;
+					const atCursor = index === range.cursor;
+					return (
+						<Box
+							key={`${message.id}-${index}`}
+							ref={atCursor ? cursorRef : undefined}
+							backgroundColor={
+								selected ? (atCursor ? '#21607a' : '#354769') : undefined
+							}
+						>
+							<Text bold={atCursor} underline={atCursor}>
+								{formatChatText(line) || ' '}
+							</Text>
+						</Box>
+					);
+				})}
+			</Box>
+		);
+	};
+
+	const renderMedia = (message: Message) => {
+		const {label, caption, text} = getMediaTexts(message);
+		return (
+			<MediaPreview
+				label={formatChatText(label)}
+				caption={caption && formatChatText(caption)}
+				colors={colors}
+				image={getThumbnail(message)}
+				viewNumber={
+					isViewable(message, settings)
+						? viewNumbers?.get(message.id)
+						: undefined
+				}
+				size={isWide ? settings.previews : 'off'}
+			>
+				{text && renderBody(message, text)}
+			</MediaPreview>
+		);
+	};
 
 	const renderMessageContent = (message: Message) => {
 		switch (message.itemType) {
 			case 'text': {
-				return <Text>{message.text}</Text>;
+				return renderBody(message, message.text);
 			}
 
 			case 'share': {
@@ -97,37 +136,41 @@ export default function MessageList({
 
 			case 'file': {
 				return (
-					<Text>
-						{message.name}
-						<Text dimColor>
-							{'  '}
-							{message.size !== undefined && `${formatSize(message.size)}, `}
-							press d to save it
+					<>
+						<Text>
+							{formatChatText(message.name)}
+							<Text dimColor>
+								{'  '}
+								{message.size !== undefined && `${formatSize(message.size)}, `}
+								press d to save it
+							</Text>
 						</Text>
-						{message.caption && `\n${message.caption}`}
-					</Text>
+						{message.caption && renderBody(message, message.caption)}
+					</>
 				);
 			}
 
 			case 'link': {
+				if (highlights?.has(message.id))
+					return renderBody(message, getCopyText(message, settings.reels)!);
 				return (
 					<Text>
-						{message.link.text}
+						{formatChatText(message.link.text)}
 						{!message.link.text.includes(message.link.url) && (
-							<Text dimColor> ({message.link.url})</Text>
+							<Text dimColor> ({formatChatText(message.link.url)})</Text>
 						)}
 					</Text>
 				);
 			}
 
 			default: {
-				return <Text dimColor>{message.text}</Text>;
+				return <Text dimColor>{formatChatText(message.text)}</Text>;
 			}
 		}
 	};
 
 	const senderWidth = getColumnWidth(
-		messages.map(message => getSenderName(message)),
+		messages.map(message => formatChatText(getSenderName(message))),
 		isWide ? 18 : 10,
 	);
 
@@ -149,10 +192,14 @@ export default function MessageList({
 								<Text dimColor>{formatDay(message.timestamp)}</Text>
 							</Box>
 						)}
-						<Box backgroundColor={isSelected ? '#3a3a3a' : undefined}>
+						<Box
+							backgroundColor={
+								isSelected && !highlights ? '#3a3a3a' : undefined
+							}
+						>
 							<Box width={isWide ? 4 : 2} flexShrink={0}>
 								<Text bold color="cyan">
-									{isSelected ? '>' : ' '}
+									{isSelected ? '>' : highlights?.has(message.id) ? '|' : ' '}
 								</Text>
 							</Box>
 							<Box width={senderWidth} flexShrink={0} marginRight={2}>
@@ -162,7 +209,7 @@ export default function MessageList({
 										color={message.isOutgoing ? 'cyan' : 'greenBright'}
 										wrap="truncate"
 									>
-										{getSenderName(message)}
+										{formatChatText(getSenderName(message))}
 									</Text>
 								)}
 							</Box>
@@ -174,19 +221,28 @@ export default function MessageList({
 							>
 								{message.repliedTo && (
 									<Text dimColor wrap="truncate">
-										↪ {message.repliedTo.username}:{' '}
+										↪ {formatChatText(message.repliedTo.username)}:{' '}
 										{message.repliedTo.itemType === 'text'
-											? truncateText(message.repliedTo.text ?? '', 40)
+											? truncateText(
+													formatChatText(message.repliedTo.text ?? ''),
+													40,
+												)
 											: `[A ${message.repliedTo.itemType}]`}
 									</Text>
 								)}
 								{renderMessageContent(message)}
 							</Box>
 							{reactionCounts.size > 0 && (
-								<Box flexShrink={0} marginLeft={2} columnGap={1}>
+								<Box
+									flexShrink={0}
+									marginLeft={2}
+									maxWidth="30%"
+									overflow="hidden"
+									columnGap={1}
+								>
 									{[...reactionCounts].map(([emoji, count]) => (
-										<Text key={emoji}>
-											{emoji.replaceAll(/\s+/g, ' ')}
+										<Text key={emoji} wrap="truncate">
+											{formatChatText(emoji.replaceAll(/\s+/g, ' '))}
 											{count > 1 && <Text dimColor> {count}</Text>}
 										</Text>
 									))}

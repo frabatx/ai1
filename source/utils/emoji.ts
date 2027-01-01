@@ -1,75 +1,78 @@
 import emojiData from 'unicode-emoji-json/data-by-emoji.json' with {type: 'json'};
 import EmojiNameMap from 'emoji-name-map';
 import Fuse from 'fuse.js';
+import {splitCharacters} from './text-utils.js';
 
-const {emoji: emojiAliases} = EmojiNameMap;
+const byName = new Map<string, string>();
+const bySymbol = new Map<string, string>();
+const normalize = (name: string) =>
+	name === '-1' ? name : name.toLowerCase().replaceAll('-', '_');
+const symbolKey = (emoji: string) => emoji.replaceAll('\uFE0F', '');
 
-type EmojiEntry = {
-	name: string;
-	emoji: string;
-};
-
-const emojiAliasesEntries = Object.entries(emojiAliases).map(
-	([name, emoji]) => ({
-		name: name.replaceAll('-', '_'),
-		emoji,
-	}),
-);
-
-const emojiNamesEntries = Object.entries(
-	emojiData as Record<string, {slug: string}>,
-).map(([emoji, data]) => ({name: data.slug.replaceAll('-', '_'), emoji}));
-
-const emojiEntries: EmojiEntry[] = [
-	...emojiAliasesEntries,
-	...emojiNamesEntries,
-];
-
-const fuseExact = new Fuse(emojiEntries, {
-	keys: ['name'],
-	threshold: 0,
-});
-
-const fuseDefault = new Fuse(emojiEntries, {
-	keys: ['name'],
-	threshold: 0.3,
-});
-
-type Options = {
-	exact?: boolean;
-	threshold?: number;
-};
-
-const defaultOptions: Options = {
-	exact: false,
-	threshold: 0.3,
-};
-
-export function getEmojiByName(
-	name: string,
-	options: Options = defaultOptions,
-): string | undefined {
-	const {exact = false, threshold = 0.3} = options;
-	const fuse = exact
-		? fuseExact
-		: threshold === 0.3
-			? fuseDefault
-			: new Fuse(emojiEntries, {
-					keys: ['name'],
-					threshold,
-				});
-
-	const result = fuse.search(name);
-	if (!result || result.length === 0 || !result[0]?.item) {
-		return undefined;
-	}
-
-	return result[0].item.emoji;
+function add(alias: string, emoji: string) {
+	const name = normalize(alias);
+	if (!/^[\w+-]+$/.test(name) || byName.has(name)) return;
+	byName.set(name, emoji);
+	const key = symbolKey(emoji);
+	if (!bySymbol.has(key)) bySymbol.set(key, name);
 }
 
-/** Puts the emojis in place of their names, as in `:heart:`. */
+// Keep the familiar short names first, e.g. :heart: and :smile:.
+for (const [name, emoji] of Object.entries(EmojiNameMap.emoji))
+	add(name, emoji);
+for (const [emoji, {slug}] of Object.entries(emojiData)) add(slug, emoji);
+add('thumbsup', '👍');
+add('thumbsdown', '👎');
+
+const names = new Fuse([...byName.keys()], {
+	threshold: 0.3,
+	includeScore: true,
+});
+
+export const getEmojiByName = (name: string) => byName.get(normalize(name));
+
+/** Approximate matches belong in the picker. Never guess what to send. */
+export function suggestEmoji(query: string) {
+	const matches = names.search(normalize(query), {limit: 40});
+	matches.sort((a, b) => a.score! - b.score! || a.item.length - b.item.length);
+	const choices = new Map<string, string>();
+	for (const {item} of matches) {
+		const emoji = byName.get(item)!;
+		if (!choices.has(emoji)) choices.set(emoji, item);
+		if (choices.size === 8) break;
+	}
+
+	return [...choices].map(([emoji, name]) => ({emoji, name}));
+}
+
+export function startsWithEmojiName(text: string): boolean {
+	const name = /^:([\w+-]+):/.exec(text)?.[1];
+	return Boolean(name && getEmojiByName(name));
+}
+
 export const expandEmojis = (text: string): string =>
 	text.replaceAll(
-		/:(\w+):/g,
-		(tag, emojiName: string) => getEmojiByName(emojiName) ?? tag,
+		/:([\w+-]+):/g,
+		(tag, name: string) => getEmojiByName(name) ?? tag,
 	);
+
+/** For terminals missing emoji fonts. Keep joined symbols together, and
+ * don't turn text characters like ordinary digits into emoji. */
+export function emojiNames(text: string): string {
+	if (
+		!/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3\p{Emoji_Modifier}]/u.test(
+			text,
+		)
+	)
+		return text;
+	return splitCharacters(text)
+		.map(({segment}) => {
+			const key = symbolKey(segment);
+			const name = bySymbol.get(key);
+			if (name) return `:${name}:`;
+			const toned = bySymbol.get(key.replaceAll(/\p{Emoji_Modifier}/gu, ''));
+			if (toned) return `:${toned}:`;
+			return /\p{Emoji_Presentation}/u.test(segment) ? ':emoji:' : segment;
+		})
+		.join('');
+}

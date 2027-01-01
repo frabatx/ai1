@@ -1,5 +1,6 @@
 import React from 'react';
 import {Box, Text, useWindowSize} from 'ink';
+import {formatChatText} from '../../utils/chat-settings.js';
 import type {ConnectionStatus, ServiceInfo} from '../../chat/connector.js';
 import type {Place, Tab} from '../../chat/tabs.js';
 import type {Thread} from '../../chat/types.js';
@@ -237,7 +238,7 @@ export default function ChatHeader({
 			detail={
 				news ? (
 					<Text bold color="green">
-						{news}
+						{formatChatText(news)}
 					</Text>
 				) : (
 					checked
@@ -250,7 +251,7 @@ export default function ChatHeader({
 						<ServiceBadge service={service} />{' '}
 					</>
 				)}
-				{thread.title}
+				{formatChatText(thread.title)}
 				{thread.isRequest && <Text color="yellow"> (request)</Text>}
 				{thread.muted && <Text dimColor> (muted)</Text>}
 			</Text>

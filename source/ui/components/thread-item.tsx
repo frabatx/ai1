@@ -1,5 +1,6 @@
 import React from 'react';
 import {Box, Text} from 'ink';
+import {formatChatText} from '../../utils/chat-settings.js';
 import type {ServiceInfo} from '../../chat/connector.js';
 import type {Thread} from '../../chat/types.js';
 import {getMessagePreviewText} from '../../chat/thread-utils.js';
@@ -62,7 +63,7 @@ export default function ThreadItem({
 					color={isSelected ? 'cyan' : undefined}
 					wrap="truncate"
 				>
-					{thread.title}
+					{formatChatText(thread.title)}
 				</Text>
 			</Box>
 			<Box flexGrow={1} flexShrink={1} flexBasis={0}>
@@ -70,14 +71,14 @@ export default function ThreadItem({
 					{draft === undefined ? (
 						sender && (
 							<Text dimColor>
-								{sender}
+								{formatChatText(sender)}
 								{'  '}
 							</Text>
 						)
 					) : (
 						<Text color="yellow">Draft{'  '}</Text>
 					)}
-					{text.replaceAll(/\s+/g, ' ')}
+					{formatChatText(text.replaceAll(/\s+/g, ' '))}
 				</Text>
 			</Box>
 			<Box flexShrink={0} marginLeft={2} marginRight={1}>

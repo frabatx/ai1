@@ -111,6 +111,16 @@ export const appSettings: readonly AppSetting[] = [
 		options: onOff,
 	},
 	{
+		key: 'chat.emoji',
+		label: 'Emoji',
+		help: 'Show symbols or names like :smile: in chats. Both send the same emoji.',
+		defaultValue: 'symbols',
+		options: [
+			{value: 'symbols', label: 'symbols'},
+			{value: 'names', label: 'names'},
+		],
+	},
+	{
 		key: 'notifications.desktop',
 		label: 'Desktop notifications',
 		help: 'Shows who writes to you, and what, when you are not looking at that chat.',

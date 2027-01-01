@@ -10,7 +10,7 @@ You need:
 - **[FFmpeg](https://ffmpeg.org)** 4.4 or later, for videos and voice messages (`brew install ffmpeg`);
 - **a terminal with the Kitty graphics protocol**, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/), for videos and sharp photos. In the others photos are drawn as well as they can, and videos don't play.
 
-On Linux, use FFmpeg with PulseAudio output and a PulseAudio server or PipeWire's PulseAudio compatibility service. Pasting photos uses `wl-paste` on Wayland or `xclip` on X11. The following commands work on macOS and Linux.
+On Linux, use FFmpeg with PulseAudio output and a PulseAudio server or PipeWire's PulseAudio compatibility service. On Wayland, install `wl-clipboard` for `wl-copy` and `wl-paste`. On X11, install `xclip` for both copying text and pasting photos. The following commands work on macOS and Linux.
 
 ```bash
 git clone https://github.com/frabatx/ai1.git
@@ -74,6 +74,22 @@ The bottom row suggests the keys that are useful at that moment, as many as fit.
 
 For who is used to vim, `chat.vimKeys` makes `Esc` go from writing to the messages, and `i` back. The mouse works too: click a chat, a message or a point of the text, and scroll.
 
+### Copy lines
+
+Press `Tab` to move to the messages. Choose one and press `y` to copy its entire text to the system clipboard. To copy a range, press `v`. The selection starts at the first line of the message.
+
+- Use `j`/`k` or the arrows to extend or shrink the selection, even across messages. `g` and `G` go to the first and last loaded lines.
+- Press `o` to move the other end. To copy just the second line of a message, press `v`, `j`, `o`, `j`, `y`.
+- Press `y` to copy, or `Esc` or `v` to cancel. Both return to the messages. Press `i` to resume writing.
+
+The copy keeps line breaks, blank lines, links, captions and emoji in reading order. A long line wrapped by the terminal still counts as one line. Names, times, quoted replies, reactions and media are left out. A selection skips messages without text. `Enter` still opens media outside visual mode.
+
+### Emoji in messages
+
+Type `:smi` and choose with ↑ or ↓. `Tab` or `Enter` inserts the emoji. Press `Enter` again to send, or `Esc` to close the suggestions before choosing. You can also type a complete name like `:heart:`, `:smile:` or `:+1:`, even as the first word. Only known names between colons expand. Commands like `:reply` keep priority while their names match.
+
+If your terminal shows empty boxes, choose **Emoji → names** in settings or run `ai1 config chat.emoji names`. You will see names like `:heart:` in the conversation. Your contacts receive the actual emoji and copying keeps it too. Use `ai1 config chat.emoji symbols` to see the symbols again.
+
 ### Mention someone
 
 Type `@` in the message box, then part of a name or username. Use ↑ and ↓ to choose and `Tab` or `Enter` to insert the mention. The selected name appears in cyan. Press `Enter` again to send. `Esc` closes the suggestions. Editing inside a selected name removes its link to that person.
@@ -125,6 +141,7 @@ Press `s` in the list for those about the chats, the notifications and each serv
 | `chat.sound`                                                   | `true`, `false`                                             | `true`       | Play videos with sound                                             |
 | `chat.voiceSpeed`                                              | `1`, `1.5`, `2`                                             | `1`          | How fast voice messages play                                       |
 | `chat.voiceAutoplay`                                           | `true`, `false`                                             | `true`       | Go on with the voice message sent right after                      |
+| `chat.emoji`                                                   | `symbols`, `names`                                          | `symbols`    | Show emoji or their names in chats                                 |
 | `chat.vimKeys`                                                 | `true`, `false`                                             | `false`      | `Esc` goes from writing to the messages                            |
 | `notifications.desktop`                                        | `true`, `false`                                             | `false`      | Notify new messages in chats you aren't looking at                 |
 | `notifications.sound`                                          | `true`, `false`                                             | `false`      | Play a sound with the notifications                                |

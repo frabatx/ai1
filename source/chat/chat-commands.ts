@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {ConfigManager} from '../config.js';
 import {createContextualLogger} from '../utils/logger.js';
-import {getEmojiByName} from '../utils/emoji.js';
+import {getEmojiByName, startsWithEmojiName} from '../utils/emoji.js';
 import {getErrorText, notLoadedMessage} from '../utils/error-text.js';
 import {getChatSettings} from '../utils/chat-settings.js';
 import {findDroppedFiles, resolveUserPath} from '../utils/path-utils.js';
@@ -319,7 +319,10 @@ const isSettings = (text: string) => text.trim().toLowerCase() === '/settings';
 
 /** Whether a text is for the app, and not for the other person. */
 export const isChatCommand = (text: string): boolean =>
-	isSettings(text) || (text.startsWith(':') && !text.startsWith('::'));
+	isSettings(text) ||
+	(text.startsWith(':') &&
+		!text.startsWith('::') &&
+		!startsWithEmojiName(text));
 
 export async function parseAndDispatchChatCommand(
 	text: string,

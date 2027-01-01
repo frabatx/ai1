@@ -18,14 +18,18 @@ import {
 	expiredViewOnce,
 	makeConnector,
 	makeGate,
+	makeHub,
 	makeMessage,
 	makeThread,
 	open,
 	openAlice,
+	openApp,
 	paste,
 	viewOnce,
 } from './_fake-chat.js';
 import {dataDir} from './_temporary-home.js';
+
+const {ConfigManager} = await import('../source/config.js');
 
 // What the chat screen does with each key, and with what arrives
 test.serial(
@@ -903,7 +907,7 @@ test.serial('a view-once photo seen elsewhere is over for good', async t => {
 	const other = {...viewOnce, id: 'other'};
 	connector.receive(other);
 	await waitFor('View once photo, opening tells alice');
-	await press(TAB, 'v');
+	await press(TAB, ENTER);
 	await waitFor('alice will be told');
 	connector.emit('message', {...over, id: 'other', openCount: 1});
 	await waitFor(/^(?![^]*opening tells)/);
@@ -1060,3 +1064,73 @@ test.serial(
 		]);
 	},
 );
+
+test.serial(
+	'an outgoing message can start with an emoji and keeps it when reopened',
+	async t => {
+		const {press, waitFor, connector} = await openAlice(t);
+		await press(':heart: hi :smile: 🚀', ENTER);
+		await connector.waitForCall('send alice ❤️ hi 😄 🚀');
+		await waitFor(/You +❤️ hi 😄 🚀 +\d\d:\d\d/);
+		await press(ESCAPE);
+		await waitFor(/alice +You +❤️ hi 😄 🚀/);
+		await press(ENTER);
+		await waitFor(/You +❤️ hi 😄 🚀 +\d\d:\d\d/);
+		t.is(connector.textOptions.length, 1);
+	},
+);
+
+test.serial(
+	'emoji completion inserts without sending, preserves mentions and the text after the cursor',
+	async t => {
+		const {press, waitFor, connector} = await openAlice(t);
+		await press(' @al', TAB, '\u0001', ':smi');
+		await waitFor('Tab/Enter emoji');
+		await press(ENTER);
+		await waitFor('> 😄 @alice');
+		t.is(connector.textOptions.length, 0);
+		await press('!', ENTER);
+		await connector.waitForCall('send alice 😄! @alice');
+		t.deepEqual(connector.textOptions[0]?.mentions, [
+			{userId: 'alice', offset: 4, length: 6},
+		]);
+	},
+);
+
+test.serial(
+	'choose the next emoji, dismiss suggestions and leave pasted text intact',
+	async t => {
+		const {press, waitFor, connector} = await openAlice(t);
+		await press('hi :roc');
+		await waitFor(':rocket:');
+		await press(DOWN, TAB, ' :sm', ESCAPE, paste(' :smi'), ENTER);
+		await connector.waitForCall('send alice hi 🚀 :sm :smi');
+		t.is(connector.textOptions.length, 1);
+	},
+);
+
+test.serial('names on screen still send and copy real Unicode', async t => {
+	const settings = ConfigManager.getInstance();
+	await settings.set('chat.emoji', 'names');
+	t.teardown(async () => settings.set('chat.emoji', undefined));
+	const connector = makeConnector();
+	let copied = '';
+	const {press, waitFor, getFrame} = await openApp(t, makeHub(connector), {
+		async writeClipboard(text) {
+			copied = text;
+		},
+	});
+	await waitFor('hello from alice');
+	await press(ENTER);
+	await waitFor('Today');
+	await press(':hea');
+	await waitFor('> :heart:');
+	t.false(getFrame().includes('❤️'));
+	await press(TAB, ENTER);
+	await connector.waitForCall('send alice ❤️');
+	await waitFor(/You +:heart: +\d\d:\d\d/);
+	t.false(getFrame().includes('❤️'));
+	await press(TAB, 'y');
+	await waitFor('Copied 1 line');
+	t.is(copied, '❤️');
+});

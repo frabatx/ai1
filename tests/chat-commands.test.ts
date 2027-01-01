@@ -17,7 +17,9 @@ import {FakeConnector, makeMessage, makeThread} from './_fake-chat.js';
 import {makeVideo} from './_made-up-video.js';
 import {dataDir} from './_temporary-home.js';
 
-const {chatCommands, parseAndDispatchChatCommand} =
+const {expandEmojis, emojiNames, suggestEmoji} =
+	await import('../source/utils/emoji.js');
+const {chatCommands, isChatCommand, parseAndDispatchChatCommand} =
 	await import('../source/chat/chat-commands.js');
 
 const thread = makeThread('alice');
@@ -282,4 +284,19 @@ test('portable - the clipboard handles one copied file as a list, a PNG or Unico
 		picture: Buffer.from('abc'),
 	});
 	t.deepEqual(parseClipboard('{"text":"  è  "}'), {text: '  è  '});
+});
+
+test('only complete known shortcodes can turn a leading colon into a message', t => {
+	t.false(isChatCommand(':heart: hi'));
+	t.false(isChatCommand(':+1:'));
+	t.true(isChatCommand(':reply :heart:'));
+	t.true(isChatCommand(':unsend'));
+	t.true(isChatCommand(':smile'));
+	t.true(isChatCommand(':unknown_name:'));
+	t.is(
+		expandEmojis(':smile: :smiile: :+1: :-1: 10:30:45'),
+		'😄 :smiile: 👍 👎 10:30:45',
+	);
+	t.is(emojiNames('hello 👨‍👩‍👧‍👦 ❤️ 123'), 'hello :man_woman_girl_boy: :heart: 123');
+	t.is(suggestEmoji('smi')[0]?.emoji, '😄');
 });

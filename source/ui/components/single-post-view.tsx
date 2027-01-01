@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import {Box, Text, useInput} from 'ink';
 import open from 'open';
 import type {ImageProtocolName} from 'ink-picture';
+import {formatChatText} from '../../utils/chat-settings.js';
 import type {Post} from '../../chat/types.js';
 import {toViewerItem} from '../../chat/viewable.js';
 import {noBrowserMessage} from '../../utils/error-text.js';
@@ -56,7 +57,7 @@ export default function SinglePostView({
 			<Box flexDirection="column" height="100%" width="100%">
 				<Box borderStyle="round" borderColor="blue" paddingX={1}>
 					<Text bold color="blue">
-						Shared post by @{author}
+						Shared post by @{formatChatText(author)}
 					</Text>
 				</Box>
 
@@ -76,12 +77,12 @@ export default function SinglePostView({
 						justifyContent="flex-start"
 					>
 						<Box flexDirection="row" marginBottom={1}>
-							<Text color="green">{author}</Text>
+							<Text color="green">{formatChatText(author)}</Text>
 							{publishedAt && (
 								<Text color="gray"> ({publishedAt.toLocaleString()})</Text>
 							)}
 						</Box>
-						<Text wrap="wrap">{caption ?? 'No caption'}</Text>
+						<Text wrap="wrap">{formatChatText(caption ?? 'No caption')}</Text>
 
 						<Box flexDirection="row" marginTop={1}>
 							<Text>♡ {post.likeCount} </Text>

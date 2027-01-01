@@ -67,6 +67,7 @@ import {
 	useVoicePlayback,
 	useVoicePlayer,
 } from '../hooks/use-voice-player.js';
+import {useVisualSelection} from '../hooks/use-visual-selection.js';
 import {useWindowFocus} from '../hooks/use-window-focus.js';
 import {useChatSearch} from '../hooks/use-chat-search.js';
 import {useSeenMarker} from '../hooks/use-seen-marker.js';
@@ -74,13 +75,17 @@ import {replaceMessage} from '../../chat/chat-updates.js';
 import {History} from '../../chat/history.js';
 import {Inbox} from '../../chat/inbox.js';
 import {getNextPlace, type Place} from '../../chat/tabs.js';
+import {getCopyText} from '../../chat/selection.js';
 import {getMessagePreviewText} from '../../chat/thread-utils.js';
-import {readClipboard as readSystemClipboard} from '../../media/clipboard.js';
+import {
+	readClipboard as readSystemClipboard,
+	writeClipboard as writeSystemClipboard,
+} from '../../media/clipboard.js';
 import {describeMedia} from '../../media/to-send.js';
 import {sendDesktopNotification} from '../../utils/desktop-notifier.js';
 import {appColors} from '../../utils/colors.js';
 import {getErrorText} from '../../utils/error-text.js';
-import {getChatSettings} from '../../utils/chat-settings.js';
+import {formatChatText, getChatSettings} from '../../utils/chat-settings.js';
 import {getKeyHints, getSelectionStep} from '../../utils/key-hints.js';
 import type {startPlayback} from '../../media/video-player.js';
 import {
@@ -110,11 +115,13 @@ const describeReturned = (count: number) =>
 
 type ChatViewProps = {
 	readonly readClipboard?: typeof readSystemClipboard;
+	readonly writeClipboard?: typeof writeSystemClipboard;
 	readonly playVoice?: typeof startPlayback;
 };
 
 export default function ChatView({
 	readClipboard = readSystemClipboard,
+	writeClipboard = writeSystemClipboard,
 	playVoice,
 }: ChatViewProps) {
 	const {exit} = useApp();
@@ -148,7 +155,7 @@ export default function ChatView({
 	const [isSelecting, setIsSelecting] = useState(false);
 
 	const drafts = useMemo(() => new Drafts(), []);
-	const [isMentioning, setIsMentioning] = useState(false);
+	const [menu, setMenu] = useState<'mention' | 'emoji'>();
 	const [isReacting, setIsReacting] = useState(false);
 
 	const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -418,8 +425,24 @@ export default function ChatView({
 		setSelectedId(messageId);
 	};
 
+	const settings = getChatSettings();
+	const visual = useVisualSelection({
+		messages,
+		reels: settings.reels,
+		select,
+		scroll: scrollViewRef,
+		loadOlder() {
+			void chat.loadOlder();
+		},
+		writeClipboard,
+		showMessage,
+		showError,
+		getVisit: chat.getVisit,
+	});
+
 	/** What belongs to a chat and is not kept for the next time */
 	const forgetPlace = () => {
+		visual.cancel();
 		scrollPositionRef.current = undefined;
 		viewNumbersRef.current = new Map();
 		setIsAtEnd(false);
@@ -634,13 +657,12 @@ export default function ChatView({
 		if (!currentThread || !selectedMessage) return;
 		try {
 			await hub.sendReaction(currentThread.id, selectedMessage.id, emoji);
-			showMessage(`${emoji} sent`);
+			showMessage(`${formatChatText(emoji)} sent`);
 		} catch (error) {
 			showError(getErrorText(error));
 		}
 	};
 
-	const settings = getChatSettings();
 	const voiceRows = hasVoiceBar ? 1 : 0;
 	const canOpen = (message?: Message) =>
 		message !== undefined && isViewable(message, settings);
@@ -678,17 +700,6 @@ export default function ChatView({
 	const handleMessageAction = (input: string, message: Message) => {
 		const refusal = currentThread && getRefusal(currentThread);
 		switch (input) {
-			case 'v': {
-				// If not, it is chosen for a command such as :react
-				if (canOpen(message) || canStillOpen(message)) {
-					void media.openOrExplain(message);
-				} else {
-					leaveMessages(true);
-				}
-
-				break;
-			}
-
 			case 'd': {
 				if (currentThread && canDownload(message)) {
 					void downloadSelected(currentThread);
@@ -740,6 +751,8 @@ export default function ChatView({
 		const {escape = false, meta = false, return: isEnter = false} = key;
 		const isEscape = escape || (meta && (isEnter || input !== ''));
 		if (isEscape) lock();
+		const selected = messages.find(({id}) => id === selectedIdRef.current);
+		if (visual.handleKey(input, key, isEscape, selected)) return;
 		if (isEscape && settings.vimKeys) {
 			closeThread();
 			return;
@@ -756,9 +769,13 @@ export default function ChatView({
 			return;
 		}
 
-		const selected = messages.find(({id}) => id === selectedIdRef.current);
-		if (selected && selected.delivery !== 'sending') {
-			handleMessageAction(key.return ? 'v' : input, selected);
+		if (!selected || selected.delivery === 'sending') return;
+		if (!isEnter) handleMessageAction(input, selected);
+		else if (canOpen(selected) || canStillOpen(selected)) {
+			void media.openOrExplain(selected);
+		} else {
+			// Keep it chosen for a command such as :react.
+			leaveMessages(true);
 		}
 	};
 
@@ -850,6 +867,7 @@ export default function ChatView({
 	});
 
 	const handleMessageClick = (index: number) => {
+		if (visual.range) return;
 		const clicked = messages[index];
 		if (!clicked) return;
 		select(clicked.id);
@@ -1011,8 +1029,11 @@ export default function ChatView({
 				)}
 				{replyTo && (
 					<Text color="magenta" wrap="truncate">
-						↪ {replyTo.isOutgoing ? 'You' : replyTo.username}:{' '}
-						{getMessagePreviewText(replyTo).replaceAll(/\s+/g, ' ')}
+						↪ {replyTo.isOutgoing ? 'You' : formatChatText(replyTo.username)}:{' '}
+						{formatChatText(getMessagePreviewText(replyTo)).replaceAll(
+							/\s+/g,
+							' ',
+						)}
 					</Text>
 				)}
 				{attachments.current && (
@@ -1031,7 +1052,7 @@ export default function ChatView({
 					placeholder={getPlaceholder(thread)}
 					getMentionUsers={() => hub.getMentionUsers(thread, messages)}
 					getMentions={() => drafts.get(thread.id).mentions}
-					onMentionMenu={setIsMentioning}
+					onMenu={setMenu}
 					onChange={(text, cursor, added) => {
 						drafts.write(thread.id, text, cursor, added);
 						if (isTextUncertain) showChanges();
@@ -1087,6 +1108,8 @@ export default function ChatView({
 								currentThread={thread}
 								messages={messages}
 								selectedMessageId={selectedId ?? replyTo?.id}
+								highlights={visual.range?.highlights}
+								cursorRef={visual.cursor}
 								viewNumbers={viewNumbers}
 								colors={hub.getService(thread.id).colors}
 							/>
@@ -1246,12 +1269,16 @@ export default function ChatView({
 		),
 		isRequest: Boolean(currentThread?.isRequest),
 		isReplying: replyTo !== undefined,
-		isMentioning,
+		menu,
 		attached: attachments.current && describeMedia(attachments.current.media),
 		canChangeView: attachments.views.length > 1,
 		isReacting,
 		isOpeningViewOnce: viewOnce !== undefined,
 		isSelecting,
+		selectedLines: visual.range?.selected.length,
+		canCopySelected: Boolean(
+			selectedMessage && getCopyText(selectedMessage, settings.reels),
+		),
 		canOpenSelected: canOpen(selectedMessage),
 		voiceAction:
 			selectedMessage?.itemType === 'voice'
@@ -1263,6 +1290,11 @@ export default function ChatView({
 			selectedMessage !== undefined && canDownload(selectedMessage),
 	});
 	const statusMessage = getStatusMessage();
+	const statusText = visual.range
+		? statusMessage?.isError
+			? `VISUAL ${visual.range.selected.length}   ${statusMessage.text}`
+			: undefined
+		: statusMessage?.text;
 
 	const overlay = renderOverlay();
 	if (overlay) return overlay;
@@ -1280,7 +1312,7 @@ export default function ChatView({
 					<KeyHelp
 						hints={hints}
 						back={back}
-						message={statusMessage?.text}
+						message={statusText}
 						isError={statusMessage?.isError}
 					/>
 				</Box>

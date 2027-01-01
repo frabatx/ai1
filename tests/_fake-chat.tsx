@@ -432,7 +432,12 @@ export const openApp = async (
 		<InkPictureProvider>
 			<MouseProvider>
 				<HubContext.Provider value={hub}>
-					<ChatView {...properties} />
+					<ChatView
+						writeClipboard={async () => {
+							throw new Error('No test clipboard');
+						}}
+						{...properties}
+					/>
 				</HubContext.Provider>
 			</MouseProvider>
 		</InkPictureProvider>,

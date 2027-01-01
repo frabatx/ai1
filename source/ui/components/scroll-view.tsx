@@ -22,6 +22,8 @@ export type ScrollViewRef = {
 	scrollToEnd: () => void;
 	/** Scroll just enough to show a child, by index */
 	scrollToChild: (index: number) => void;
+	/** A single line inside a message taller than the viewport. */
+	scrollToElement: (element: DOMElement) => void;
 	/** Index of the lowest child on screen, or -1 */
 	getLastVisibleChild: () => number;
 };
@@ -160,20 +162,30 @@ const ScrollView = forwardRef<ScrollViewRef | undefined, Props>(
 			[move, onScrollToStart],
 		);
 
+		const reveal = (top: number, rows: number) => {
+			const {offset: current} = latestRef.current;
+			move(
+				top < current || rows > height
+					? top
+					: Math.max(current, top + rows - height),
+			);
+		};
+
 		useImperativeHandle(ref, () => ({
 			scrollTo,
 			scrollToEnd() {
 				move(Number.MAX_SAFE_INTEGER);
 			},
+			scrollToElement(element) {
+				const line = measureAbsoluteLayout(element);
+				reveal(
+					line.y - measureAbsoluteLayout(containerRef.current).y,
+					line.height,
+				);
+			},
 			scrollToChild(index) {
 				const child = getChildLayout(containerRef.current, index);
-				if (!child) return;
-				const {offset: current} = latestRef.current;
-				move(
-					child.y < current || child.height > height
-						? child.y
-						: Math.max(current, child.y + child.height - height),
-				);
+				if (child) reveal(child.y, child.height);
 			},
 			getLastVisibleChild: () =>
 				findLastChildBefore(

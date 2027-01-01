@@ -120,6 +120,10 @@ When the live connection drops, the connector says why in plain words and the sc
 
 The composer looks up people in the open chat when the user types `@` at a word boundary. It stores a selection as a user id and a UTF-16 range in the draft. Changing text before the tag moves the range. Editing the tag drops it. Pasting plain text never selects a person. Removing attachment paths, expanding emoji names and stripping a reply command all preserve selected ranges. Failed sends keep them with the draft.
 
+### Emoji in messages
+
+The composer suggests emoji after a colon and two characters at a word boundary. Commands have priority at the start of the message. Suggestions can include near matches, but only a complete known name between colons expands on send. The outbox uses the same Unicode text for the pending message and for the service. `chat.emoji` changes the rendering of chat text and the suggestions. A copy always uses the original text.
+
 ### Photos to send
 
 `Ctrl+G` prepares all attached photos again from their in-memory sources. The draft keeps its current set until the entire replacement is ready. This preserves order, videos and the chosen lifetime. An uncertain send locks both quality and lifetime. Explicit `:upload --full` also selects full resolution. Inline paths follow the attached photos or use Standard when no photos are attached.
@@ -152,6 +156,8 @@ A big photo takes a second or two to prepare, so it is done on a thread of its o
 ### Navigation
 
 - `Tab` moves from the composer to the messages, where single keys work on the selected one: `r` reply, `a` react, `d` download, `Enter` open, `:` command. `i`, `Tab` or `Esc` go back to the composer.
+- `v` starts a visual selection. Its ends are message IDs and line numbers within the text, so wrapping and loading older messages leave the selection in place. `j` and `k` move by line, `o` swaps ends and `y` copies in reading order. Without a range `y` copies the selected message. The selection skips messages without a visible text body. A missing endpoint cancels the selection. A clipboard failure leaves it ready for another try.
+- In visual mode `Esc` and `v` cancel and the keys for opening, replying, downloading and reacting do nothing. The draft stays in place.
 - With `chat.vimKeys`, `Esc` goes from the composer to the messages and from there to the list, after removing the photos or a reply not sent yet. A key pressed right after `Esc` reaches the app together with it, as if with `Alt`: it counts as `Esc` and then that key, and is never typed. In both cases an `Enter` that comes together with `Esc` doesn't send, whatever is between the two: `useEscapeLock` ignores the keys until what `Esc` did is on screen, and `useEscapeSequences` recognizes those that Ink gives as if pressed on their own. It holds each `Enter` for 25 ms: if a paste or an unknown sequence comes within that time, before or after, the `Enter` counts for nothing.
 - Pasted text goes only where something can be written: elsewhere it is ignored, so that its letters don't act as keys.
 - `Enter` on a message that can't be opened goes back to the composer and keeps it selected, for commands such as `:react`.
@@ -160,7 +166,7 @@ A big photo takes a second or two to prepare, so it is done on a thread of its o
 
 ### Commands
 
-`:` at the start of a text is a command (`chat/chat-commands.ts`). A handler returns a text to show, nothing, or `{notDone: reason}`: then the command goes back to the composer so that it can be corrected, and the reason is shown. In a request not accepted yet only those with `isQuiet` work, and so while the chat is loading: the ones that the other person would notice must leave it out.
+A single `:` at the start of a text, unless it starts a complete emoji name, introduces a command (`chat/chat-commands.ts`). A handler returns a text to show, nothing, or `{notDone: reason}`: then the command goes back to the composer so that it can be corrected, and the reason is shown. In a request not accepted yet only those with `isQuiet` work, and so while the chat is loading: the ones that the other person would notice must leave it out.
 
 `:` and `#` open the suggestions for commands and paths, chosen with the arrows and `Tab` or `Enter`. A complete command is sent by `Enter` at once.
 
