@@ -37,7 +37,7 @@ With more than one service the first number has the chats of all of them togethe
 
 - **First row** shows the folders or the open chat, alerts from other chats and the connection status. An alert counts new messages still unread. Opening or muting the chat clears its alert. Reading elsewhere or withdrawing a message removes it from the count. Groups show `Group · title`. When the chat is unknown, the label is `New chat` until its title arrives. The sender alone cannot identify the chat. With more services, `Live` means all are connected.
 - **Rows of the list**: `>` selected, `*` unread, `m` muted. These symbols also appear in the first section of `h` and `:help`. The number of new messages of a folder is known only after loading it; before that there is a `?`.
-- **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Photos, videos, posts, reels and stories have a thin frame (`PixelFrame`) in the colours of their service. The frame follows the proportions of the loaded thumbnail and leaves room for the label, time and composer. Medium previews fit within 34 columns and 12 rows, large ones within 40 columns and 16 rows. Small thumbnails have no frame. Narrow windows show only the description. Kitty and iTerm2 receive the same dimensions in terminal cells as the inside of the frame, so zooming keeps the picture within the border. The number in brackets is the one for `:view` and never changes while the chat is open.
+- **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Photos, stickers, videos, posts, reels and stories have a thin frame (`PixelFrame`) in the colours of their service. The frame follows the proportions of the loaded thumbnail and leaves room for the label, time and composer. Medium previews fit within 34 columns and 12 rows, large ones within 40 columns and 16 rows. Small thumbnails have no frame. Narrow windows show only the description. Kitty and iTerm2 receive the same dimensions in terminal cells as the inside of the frame, so zooming keeps the picture within the border. The number in brackets is the one for `:view` and never changes while the chat is open.
 - **Last row**: the keys that work at that moment, or for a few seconds the result of the last action.
 
 ## Behavior
@@ -128,6 +128,12 @@ The composer looks up people in the open chat when the user types `@` at a word 
 The composer previews standalone emoticons such as `<3`, `:-)` and `:D`. The preview keeps the offsets in the original draft for mentions, cursor movement and mouse clicks. The sender expands them before delivery. Older messages, previews and replies use the same local translation for display only. Text inside backticks keeps its emoticons.
 
 The composer suggests emoji after a colon and two characters at a word boundary. Commands have priority at the start of the message. Suggestions can include near matches, but only a complete known name between colons expands on send. The outbox uses the same Unicode text for the pending message and for the service. `chat.emoji` changes the rendering of chat text and the suggestions. A copy always uses the original text.
+
+### Sticker previews
+
+A sticker uses the photo frame and the `chat.previews` setting. The first picture is the preview. `Enter` opens the best available version. `:download` saves the received file, which can be a still if that is all the service provided. When a preview fails, the label and any caption stay visible.
+
+FFmpeg converts WebP to PNG for display, keeping transparent pixels. Animated WebP needs an FFmpeg build with the `webp_anim` demuxer. One decoder runs at a time, with a five-second timeout and limits of 4 MiB and 2048 pixels per side. Closing the preview stops it.
 
 ### Photos to send
 

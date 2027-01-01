@@ -42,14 +42,29 @@ function getColor(x: number, y: number, ratio: number): Color {
 }
 
 /** A view that is nowhere: mountains in front of the sun. */
-async function makePhoto(width: number, height: number): Promise<Uint8Array> {
+async function makePhoto(
+	width: number,
+	height: number,
+	isSticker = false,
+): Promise<Uint8Array> {
 	const image = new Jimp({width, height});
 	image.scan((x, y, index) => {
+		if (isSticker) {
+			const radius = Math.hypot(x / width - 0.5, y / height - 0.5);
+			if (radius > 0.49) return;
+			if (radius > 0.46) {
+				image.bitmap.data.writeUInt32BE(0xff_ff_ff_ff, index);
+				return;
+			}
+		}
+
 		const color = getColor(x / width, y / height, width / height);
 		const [red, green, blue] = color.map(value => Math.round(value));
 		image.bitmap.data.writeUInt32BE(rgbaToInt(red!, green!, blue!, 255), index);
 	});
-	return image.getBuffer('image/jpeg');
+	return isSticker
+		? image.getBuffer('image/png')
+		: image.getBuffer('image/jpeg');
 }
 
 /** How loud a made-up voice is at each moment, from 0 to 1 */
@@ -96,6 +111,10 @@ export async function makeFile(ref: string): Promise<Uint8Array> {
 
 		case 'portrait': {
 			return makePhoto(800, 1200);
+		}
+
+		case 'sticker': {
+			return makePhoto(256, 256, true);
 		}
 
 		case 'voice': {

@@ -13,6 +13,8 @@ export type MediaFile = {
 export type Media = {
 	readonly id: string;
 	readonly kind: 'photo' | 'video';
+	/** A sticker can be a picture or a video with a still. */
+	readonly isSticker?: boolean;
 	/** The photo, or a still of the video, in every size there is */
 	readonly photos: readonly MediaFile[];
 	readonly videos: readonly MediaFile[];

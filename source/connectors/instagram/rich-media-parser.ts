@@ -49,6 +49,7 @@ type RawXmaShare = {
 
 type RawAnimatedImage = {
 	url?: string;
+	webp?: string;
 	mp4?: string;
 	width?: string | number;
 	height?: string | number;
@@ -74,7 +75,16 @@ export type RawRichItem = {
 			};
 		};
 	};
-	animated_media?: {id?: string; images?: {fixed_height?: RawAnimatedImage}};
+	animated_media?: {
+		id?: string;
+		is_sticker?: boolean | string | number;
+		images?: Partial<
+			Record<
+				'fixed_height' | 'fixed_height_still' | 'fixed_width' | 'original',
+				RawAnimatedImage
+			>
+		>;
+	};
 	clip?: RawMedia & {clip?: RawMedia};
 	felix_share?: {video?: RawMedia};
 	story_share?: {
@@ -399,22 +409,38 @@ function parseVisualMedia(
 	};
 }
 
-function parseAnimatedMedia(item: RawRichItem): RichContent | undefined {
-	const image = item.animated_media?.images?.fixed_height;
-	if (!image?.url && !image?.mp4) return undefined;
-
-	const size = {
+function parseAnimatedMedia({
+	animated_media: animated,
+}: RawRichItem): RichContent | undefined {
+	const {id, images, is_sticker: flag} = animated ?? {};
+	const isSticker =
+		flag === true || flag === 1 || flag === '1' || flag === 'true';
+	const sizes = [images?.fixed_height, images?.fixed_width, images?.original];
+	const pictures = isSticker
+		? [images?.fixed_height_still, ...sizes]
+		: [...sizes, images?.fixed_height_still];
+	const file = (image: RawAnimatedImage, url: string) => ({
+		url,
 		width: Number(image.width ?? 0),
 		height: Number(image.height ?? 0),
-	};
-	return {
-		itemType: 'media',
-		media: toMedia({
-			id: item.animated_media?.id,
-			image_versions2: {candidates: [{url: image.url, ...size}]},
-			video_versions: [{url: image.mp4, ...size}],
-		}),
-	};
+	});
+	const candidates = pictures.flatMap(image => {
+		const url = [image?.url, image?.webp].find(Boolean);
+		return image && url ? [file(image, url)] : [];
+	});
+	const video = sizes.find(image => image?.mp4);
+	if (candidates.length === 0 && !video) {
+		return isSticker ? {itemType: 'placeholder', text: 'Sticker'} : undefined;
+	}
+
+	const media = toMedia({
+		id,
+		image_versions2: {
+			candidates: isSticker ? candidates : candidates.slice(0, 1),
+		},
+		video_versions: video?.mp4 ? [file(video, video.mp4)] : [],
+	});
+	return {itemType: 'media', media: isSticker ? {...media, isSticker} : media};
 }
 
 // Ten for each second: far longer than any voice message

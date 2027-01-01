@@ -240,23 +240,58 @@ test('a link that is hidden behind words is shown', t => {
 	t.like(parsed[2], {itemType: 'text', text: 'Open (tg://settings)'});
 });
 
+const sticker: tl.RawDocumentAttributeSticker = {
+	_: 'documentAttributeSticker',
+	alt: '🐢',
+	stickerset: {_: 'inputStickerSetEmpty'},
+};
+
+function makeSticker(
+	mimeType: string,
+	withThumb = true,
+): tl.RawMessageMediaDocument {
+	const {document} = makeDocument([
+		sticker,
+		{_: 'documentAttributeImageSize', w: 512, h: 400},
+	]);
+	if (document?._ !== 'document') throw new Error('Missing document');
+	return {
+		_: 'messageMediaDocument',
+		document: {...document, mimeType, thumbs: withThumb ? document.thumbs : []},
+	};
+}
+
+test('a sticker uses the WebP original, or only the still of an animation', t => {
+	for (const mime of ['image/webp', 'application/x-tgsticker', 'video/webm']) {
+		const {memory, first} = read(
+			makeMessage(5, ALICE, {message: '', media: makeSticker(mime)}),
+		);
+		if (first.itemType !== 'media') throw new Error('Missing sticker picture');
+		const original = mime === 'image/webp';
+		t.true(first.media.isSticker);
+		t.is(first.caption, '🐢');
+		t.is(first.media.photos.length, 1);
+		const [photo] = first.media.photos;
+		t.is(photo?.width, original ? 512 : 32);
+		t.is(memory.getFile(photo!.ref)?.location.thumbSize, original ? '' : 'm');
+		t.is(Boolean(memory.getFile(`${first.id}#document-77-`)), original);
+	}
+
+	const {first, memory} = read(
+		makeMessage(5, ALICE, {
+			message: '',
+			media: {...makeSticker('image/webp'), ttlSeconds: 30},
+		}),
+	);
+	t.is(first.itemType, 'placeholder');
+	t.is(memory.getFile(`${first.id}#document-77-`), undefined);
+	t.is(memory.getFile(`${first.id}#document-77-m`), undefined);
+});
+
 test('what this app cannot show says what it is', t => {
 	const text = (message: Message) =>
 		message.itemType === 'placeholder' ? message.text : message.itemType;
-	t.is(
-		text(
-			show(
-				makeDocument([
-					{
-						_: 'documentAttributeSticker',
-						alt: '🐢',
-						stickerset: {_: 'inputStickerSetEmpty'},
-					},
-				]),
-			),
-		),
-		'🐢 Sticker',
-	);
+	t.is(text(show(makeSticker('application/x-tgsticker', false))), '🐢 Sticker');
 	t.is(
 		text(
 			show({

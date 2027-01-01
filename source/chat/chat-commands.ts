@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {fileTypeFromBuffer} from 'file-type';
 import {ConfigManager} from '../config.js';
 import {createContextualLogger} from '../utils/logger.js';
 import {expandEmoticons, startsWithEmoticon} from '../utils/emoticons.js';
@@ -115,6 +116,14 @@ function getFile(message: Message) {
 	};
 }
 
+/** A sticker may be a thumbnail or an original in a different format. */
+async function stickerExtension(data: Uint8Array): Promise<string> {
+	const {ext} = (await fileTypeFromBuffer(data)) ?? {};
+	return ext && ['webp', 'png', 'gif', 'jpg', 'mp4'].includes(ext)
+		? `.${ext}`
+		: '.bin';
+}
+
 /** The files that follow a command, however the terminal writes them */
 async function getPaths(argument: string): Promise<string[]> {
 	const dropped = await findDroppedFiles(argument);
@@ -214,7 +223,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	view: {
 		description:
-			'Open a photo, video or reel, or play a voice message. Usage: :view [number], where the number is shown in the message',
+			'Use :view [number] to open a photo, sticker, video or reel, or to play a voice message',
 		isQuiet: true,
 		async handler(number, context) {
 			const {messages, viewNumbers, onOpenMessage} = context;
@@ -283,13 +292,14 @@ export const chatCommands: Record<string, ChatCommand> = {
 	},
 	download: {
 		description:
-			'Save the selected photo, video or file. Usage: :download [path]. A file that is already there is left as it is',
+			'Use :download [path] to save the selected photo, sticker, video or file without overwriting existing files',
 		isQuiet: true,
 		async handler(typed, context) {
 			const message = getSelected(context);
 			if (!message) return selectFirstMessage;
 			const found = getFile(message);
-			if (!found) return 'Only photos, videos and files can be saved.';
+			if (!found)
+				return 'Only photos, stickers, videos and files can be saved.';
 			const {file, name, extension} = found;
 			if (!file) return 'This media is no longer available.';
 			if (isOwnRef(file.ref)) return 'Just sent: it can be saved in a moment.';
@@ -297,10 +307,12 @@ export const chatCommands: Record<string, ChatCommand> = {
 			const filePath = typed
 				? resolveUserPath(typed.replace(/^(["'])(.*)\1$/, '$2'))
 				: path.join(ConfigManager.getInstance().getDownloadDir(), name);
-			const target = path.extname(filePath)
-				? filePath
-				: `${filePath}${extension}`;
 			const data = await readAll(context.hub.download(file));
+			const suffix =
+				message.itemType === 'media' && message.media.isSticker
+					? await stickerExtension(data)
+					: extension;
+			const target = path.extname(filePath) ? filePath : `${filePath}${suffix}`;
 			await fs.mkdir(path.dirname(target), {recursive: true});
 			try {
 				await fs.writeFile(target, data, {flag: 'wx', mode: 0o600});

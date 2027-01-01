@@ -41,16 +41,32 @@ const isGif = ({photos, videos}: Media) =>
 export function trustMessage(message: Message): Message {
 	switch (message.itemType) {
 		case 'media': {
-			if (isGif(message.media) && !areGifsShown()) {
-				const {media, ...rest} = message;
+			const media = trustMedia(message.media);
+			// A sticker can also have a still on Instagram itself.
+			if (
+				media.isSticker &&
+				(media.photos.length > 0 || media.videos.length > 0)
+			) {
 				return {
-					...rest,
-					itemType: 'placeholder',
-					text: '[GIF] Turn on GIFs in :settings to see it',
+					...message,
+					media: {...media, kind: media.videos.length > 0 ? 'video' : 'photo'},
 				};
 			}
 
-			return {...message, media: trustMedia(message.media)};
+			const blocked = isGif(message.media) && !areGifsShown();
+			if (blocked || media.isSticker) {
+				const {media: original, ...rest} = message;
+				const label = original.isSticker ? 'Sticker' : 'GIF';
+				return {
+					...rest,
+					itemType: 'placeholder',
+					text: blocked
+						? `[${label}] Turn on GIFs in :settings to see it`
+						: label,
+				};
+			}
+
+			return {...message, media};
 		}
 
 		case 'view_once': {

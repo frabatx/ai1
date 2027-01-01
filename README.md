@@ -100,7 +100,7 @@ flowchart LR
 - **Your messages are not written to the disk.** Messages, photos, videos and voices stay in memory and go away when you close it. Only what you choose to download is saved. Desktop notifications start turned off, because the system can keep them.
 - **What keeps you logged in is encrypted.** On a Mac the key is in the Keychain. Passwords are never kept.
 - **WhatsApp stays apart.** The library that speaks its language runs in a process of its own, that can't read your files, start programs or see the other chats.
-- **Nobody else is told.** There is no telemetry and no server of this project. The app talks only to the services you logged in to. The GIFs of Instagram are the one exception: they are kept by Giphy, so they are not loaded until you turn them on.
+- **Nobody else is told.** There is no telemetry and no server of this project. The app talks only to the services you logged in to. Instagram GIFs and stickers hosted by Giphy load only when you turn on GIFs.
 - **The logs don't know your friends.** No messages and no names in them. Those older than two weeks are deleted when you open the app.
 - **Background activity.** New messages arrive over a live connection. WhatsApp also checks recent history one chat at a time. When a connection drops, AI1 retries at increasing intervals.
 
@@ -128,7 +128,7 @@ npm run demo
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 22 or 24, up to date, [FFmpeg](https://ffmpeg.org) for videos and voice messages, and a terminal that can show pictures, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/). From the same folder:
+You need [Node.js](https://nodejs.org) 22 or 24, up to date, [FFmpeg](https://ffmpeg.org) for videos, voice messages and WebP stickers, and a terminal that can show pictures, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/). From the same folder:
 
 ```bash
 npm run build
@@ -169,7 +169,7 @@ The mouse works too. All the keys, the commands and the settings are in the [gui
 
 - **Chats encrypted end to end** on Instagram, and the secret ones on Telegram, are not supported.
 - **The old messages of WhatsApp** are only on your phone: it has to be on and connected to show them. WhatsApp also works in one window of AI1 at a time.
-- **Stickers** are shown only when they come with a normal picture: the others are told in words.
+- **Stickers** appear in WhatsApp, Telegram and Instagram chats when a picture or a still is available. Animated stickers show a still when possible. For stickers hosted by Giphy, turn on `Instagram → GIFs` in `:settings` and reopen the chat.
 - **Calls, the feed and browsing stories** are left out on purpose. A story that someone sends you in a chat is there on Instagram; Telegram only says that there is one.
 - **Videos** need a terminal with the Kitty graphics protocol. Without it you still have the rest.
 - **It is a chat for people.** Contributions for bots, mass messages or collecting data are not accepted.
@@ -192,7 +192,7 @@ The same controls should work across services wherever they accept the media. Th
 | Linux   | PipeWire or PulseAudio for sound, V4L2 for cameras | whisper.cpp on CPU, optional GPU acceleration |
 | Windows | WASAPI for sound, Media Foundation for cameras     | whisper.cpp on CPU, optional GPU acceleration |
 
-Also planned are richer stickers, the original sender of forwarded messages and reaction counts in large groups.
+Also planned are sticker animations, the original sender of forwarded messages and reaction counts in large groups.
 
 ---
 

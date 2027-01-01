@@ -94,7 +94,7 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 - When you reply in AI1, WhatsApp can update the chat preview before confirming the send. AI1 matches the two by id. The asterisk clears once the messages you saw are marked as read. New arrivals and messages missing from the screen stay unread.
 - A selected mention uses the person's current address, preferring their hidden id. The text and `mentionedJid` travel together with any reply context. Photo uploads use the chosen JPEG size, including for view once.
 
-- Texts, links, answers, reactions, photos, videos, GIFs, voice messages, files, and stickers when a picture comes with them.
+- Texts, links, answers, reactions, photos, videos, GIFs, voice messages, files and stickers. Sticker previews use the included PNG first or the downloadable WebP. Lottie stickers need an included picture.
 - Messages changed, deleted for everyone or that disappear do the same here.
 - Who has read, chats read or muted from the phone, and the archived ones in a folder of their own.
 - Sending texts, answers, reactions, photos and videos, also to view once, and taking back a message for everyone.

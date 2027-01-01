@@ -16,7 +16,7 @@ export const instagram: ServiceInfo = {
 const gifs: AppSetting = {
 	key: 'instagram.gifs',
 	label: 'GIFs',
-	help: 'They are kept by Giphy, not by Instagram: when on, Giphy sees your address and which GIF you look at. Shows when you open the chat again.',
+	help: 'Show GIFs and stickers hosted by Giphy. Giphy sees your IP address and what you view. Reopen the chat to apply.',
 	defaultValue: false,
 	options: onOff,
 };

@@ -67,7 +67,7 @@ export default function MediaPreview({
 	const imageProtocol = getImageProtocol();
 	const headerRows = useVoicePlayback(Boolean) ? HEADER_ROWS + 1 : HEADER_ROWS;
 	const {cellWidth, cellHeight} = useTerminalInfo();
-	const {data} = usePhotoFile(size === 'off' ? undefined : image);
+	const {data, problem} = usePhotoFile(size === 'off' ? undefined : image);
 	const thumbnail = useMemo(() => thumbnailSize(data), [data]);
 	const dimensions = thumbnail ?? image;
 	const container = useRef<DOMElement>(null);
@@ -97,7 +97,7 @@ export default function MediaPreview({
 		</Box>
 	);
 
-	if (size === 'off' || !image) {
+	if (size === 'off' || !image || problem) {
 		return description;
 	}
 

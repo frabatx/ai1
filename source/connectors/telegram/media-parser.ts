@@ -222,7 +222,36 @@ export function parseDocument(
 	}
 
 	const sticker = findAttribute(document, 'documentAttributeSticker');
-	if (sticker) return placeholder(`${sticker.alt} Sticker`.trim());
+	if (sticker) {
+		const description = `${sticker.alt} Sticker`.trim();
+		if (ttlSeconds) return placeholder(description);
+
+		// Vector animations and video stickers can have a separate, ordinary still.
+		const {id, mimeType, size} = document;
+		const dimensions = findAttribute(document, 'documentAttributeImageSize');
+		const photos = ['image/webp', 'image/png', 'image/jpeg'].includes(mimeType)
+			? [
+					{
+						ref: keepDocument(document, {size}, keep),
+						width: dimensions?.w,
+						height: dimensions?.h,
+					},
+				]
+			: toStills(document, keep);
+		if (photos.length === 0) return placeholder(description);
+
+		return {
+			itemType: 'media',
+			media: {
+				id: id.toString(),
+				kind: 'photo',
+				isSticker: true,
+				photos,
+				videos: [],
+			},
+			...toCaption(caption || sticker.alt),
+		};
+	}
 
 	const audio = findAttribute(document, 'documentAttributeAudio');
 	if (audio?.voice) {

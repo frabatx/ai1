@@ -133,19 +133,31 @@ function parsePhotoOrVideo(
 }
 
 function parseSticker(
-	{pngThumbnail, emojis, accessibilityLabel}: proto.Message.IStickerMessage,
-	{makeRef}: ParserContext,
+	node: proto.Message.IStickerMessage,
+	context: ParserContext,
 ): Content {
-	const ref = makeRef('still');
+	const {pngThumbnail, emojis, accessibilityLabel, mediaKey, directPath, url} =
+		node;
 	const label = clip([accessibilityLabel, emojis].find(Boolean), 200);
-	// The whole one is a WebP, which the terminal cannot show
-	return pngThumbnail?.length
-		? {
-				itemType: 'media',
-				media: {id: ref, kind: 'photo', photos: [{ref}], videos: []},
-				caption: label ? `Sticker: ${label}` : 'Sticker',
-			}
-		: placeholder(label ? `Sticker: ${label}` : 'Sticker');
+	const photos: MediaFile[] = [];
+	if (pngThumbnail?.length) photos.push({ref: context.makeRef('still')});
+	const hasFile = Boolean(directPath) || Boolean(url);
+	if (
+		mediaKey?.length &&
+		hasFile &&
+		!node.isLottie &&
+		(!node.mimetype || node.mimetype === 'image/webp')
+	) {
+		photos.push(toFile(node, context));
+	}
+
+	const [first] = photos;
+	if (!first) return placeholder(label ? `Sticker: ${label}` : 'Sticker');
+	return {
+		itemType: 'media',
+		media: {id: first.ref, kind: 'photo', isSticker: true, photos, videos: []},
+		caption: label || undefined,
+	};
 }
 
 function parseAudio(
@@ -441,7 +453,11 @@ export function getDownloadable(message: WAMessage):
 	if (video) return {type: 'video', node: video};
 	if (audioMessage) return {type: 'audio', node: audioMessage};
 	if (documentMessage) return {type: 'document', node: documentMessage};
-	return stickerMessage ? {type: 'sticker', node: stickerMessage} : undefined;
+	if (stickerMessage) return {type: 'sticker', node: stickerMessage};
+	const vector = content.lottieStickerMessage?.message?.stickerMessage;
+	return vector
+		? {type: 'sticker', node: {...vector, isLottie: true}}
+		: undefined;
 }
 
 /** The small picture that came with a message, if there is one. */

@@ -191,6 +191,20 @@ export const whatsappChats: readonly MadeUpChat[] = [
 		members: ['Barbara', 'Edsger'],
 		isUnread: true,
 		lines: [
+			[
+				'Barbara',
+				DAY + 1,
+				{
+					itemType: 'media',
+					media: {
+						id: 'sticker',
+						kind: 'photo',
+						isSticker: true,
+						photos: [{ref: 'sticker', width: 256, height: 256}],
+						videos: [],
+					},
+				},
+			],
 			['Barbara', DAY, text('Saturday, if it is sunny')],
 			['Edsger', DAY - 2, text('I have the rope')],
 		],

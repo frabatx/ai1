@@ -61,7 +61,7 @@ function sections(vim: boolean): Section[] {
 				['Enter', 'Open, play, or choose for a command'],
 				['r', 'Reply'],
 				['a', 'React. Choose with h/l or ←/→, then Enter. Esc cancels'],
-				['d', 'Save the selected photo, video or file'],
+				['d', 'Save the selected photo, sticker, video or file'],
 				[':', 'Start a command for this message'],
 				['v / y', 'Select lines or copy this entire message'],
 				['i / Tab', 'Resume writing'],

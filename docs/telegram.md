@@ -25,15 +25,15 @@ From then on `ai1` opens your chats. To log in again, or with another account: `
 
 ## What works
 
-| What                | How                                                                                                                                      |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| List                | People, groups, channels and Saved Messages; pinned, muted, to read, marked by hand. The folders you made on the phone, and the archive  |
-| Search              | Chats by name, also old ones; people by name or username                                                                                 |
-| Messages            | Texts, photos, videos, round videos, GIFs, voice messages, files, links, replies, captions, reactions, corrected and taken back messages |
-| Live                | What arrives, what is corrected or taken back, reactions, who has read, what you read or mute on the phone                               |
-| Sending             | Texts and replies, reactions, up to 10 photos and videos together. To a person also photos and videos to view once                       |
-| Taking back         | What you sent, for everybody                                                                                                             |
-| After interruptions | It connects again on its own and asks for what was missed. A chat that changed too much meanwhile is asked for again when you open it    |
+| What                | How                                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| List                | People, groups, channels and Saved Messages; pinned, muted, to read, marked by hand. The folders you made on the phone, and the archive                    |
+| Search              | Chats by name, also old ones; people by name or username                                                                                                   |
+| Messages            | Texts, photos, videos, round videos, GIFs, sticker previews, voice messages, files, links, replies, captions, reactions, corrected and taken back messages |
+| Live                | What arrives, what is corrected or taken back, reactions, who has read, what you read or mute on the phone                                                 |
+| Sending             | Texts and replies, reactions, up to 10 photos and videos together. To a person also photos and videos to view once                                         |
+| Taking back         | What you sent, for everybody                                                                                                                               |
+| After interruptions | It connects again on its own and asks for what was missed. A chat that changed too much meanwhile is asked for again when you open it                      |
 
 A link hidden behind other words is written next to them: `here (https://example.com)`.
 
@@ -42,7 +42,7 @@ A link hidden behind other words is written next to them: `here (https://example
 | What                                                          | Why                                                                                                 |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Secret chats                                                  | They live only on the phone that started them                                                       |
-| Stickers show only their emoji                                | They are in a format that the app cannot draw yet, and many of them move                            |
+| Animated and video stickers                                   | The chat shows the supplied still, or the emoji when there is no still                              |
 | Voice messages and files to open once                         | They are gone as soon as they are opened: the app only says that there is one                       |
 | Calls, stories, polls to answer, games, payments, bot buttons | The app says what they are. Open them from the phone                                                |
 | Topics of the big groups                                      | All of them are together, as one chat                                                               |

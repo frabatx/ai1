@@ -2,17 +2,17 @@
 
 ## On this computer
 
-| What                          | Where                                            | How long                                                     |
-| ----------------------------- | ------------------------------------------------ | ------------------------------------------------------------ |
-| Messages, names, drafts       | Memory                                           | Until the app closes                                         |
-| Photos, videos, voices        | Memory                                           | Until something else takes their place, or the app closes    |
-| What `d` and `:download` save | Downloads folder                                 | Until you delete it                                          |
-| Session of Instagram          | `<data>/instagram/<username>/session`, encrypted | Until `ai1 logout`, or until someone else logs in            |
-| Codes and key of Telegram     | `<data>/telegram/session`, encrypted             | Until `ai1 logout`, or until someone else logs in            |
-| Keys and chats of WhatsApp    | `<data>/whatsapp/account`, encrypted             | Until `ai1 logout`, or until the phone unlinks this computer |
-| Pause asked by the service    | Next to the session                              | Has only a time and a number                                 |
-| Settings                      | `config.yaml`                                    | Has the username, no secrets                                 |
-| Logs                          | `<logs>/session-*.log`                           | Those older than two weeks go when the app opens             |
+| What                             | Where                                            | How long                                                     |
+| -------------------------------- | ------------------------------------------------ | ------------------------------------------------------------ |
+| Messages, names, drafts          | Memory                                           | Until the app closes                                         |
+| Photos, stickers, videos, voices | Memory                                           | Until something else takes their place, or the app closes    |
+| What `d` and `:download` save    | Downloads folder                                 | Until you delete it                                          |
+| Session of Instagram             | `<data>/instagram/<username>/session`, encrypted | Until `ai1 logout`, or until someone else logs in            |
+| Codes and key of Telegram        | `<data>/telegram/session`, encrypted             | Until `ai1 logout`, or until someone else logs in            |
+| Keys and chats of WhatsApp       | `<data>/whatsapp/account`, encrypted             | Until `ai1 logout`, or until the phone unlinks this computer |
+| Pause asked by the service       | Next to the session                              | Has only a time and a number                                 |
+| Settings                         | `config.yaml`                                    | Has the username, no secrets                                 |
+| Logs                             | `<logs>/session-*.log`                           | Those older than two weeks go when the app opens             |
 
 On macOS and Linux AI1 requests owner-only permissions for new private files. On Windows the files inherit the permissions of their directory. Keep the data and key in a private local user directory.
 
@@ -24,6 +24,7 @@ Photo preparation keeps the source in memory while its draft needs it to switch 
 - **The file of WhatsApp** has your number, the keys that open its messages, each with the id of who it is for, and for each chat its ids, the id and the time of the last message, how many are to read and for how long messages last. The ids can be phone numbers. No texts and no names, not even yours.
 - **More windows**: a session removed or changed by another window is not written again by the ones still open. They take turns on each file (`storage/with-lock.ts`), and WhatsApp is open in only one of them. The turn is taken only from a program that is over: one that is suspended, or that was open while the computer slept, keeps it.
 - **View-once media** is never saved, and its sender is always told. Of the one of WhatsApp, once it is opened, not even what is needed to get it again stays in memory, and an answer to it never has it inside.
+- **WebP previews** use a local FFmpeg process. It receives bytes through a pipe, with no network or file input. The first frame stays in the same memory cache as photo previews. Only an explicit `:download` writes the received file to disk.
 - **Sounds and videos** go to FFmpeg through a pipe. On Windows, decoded sound goes through another pipe to FFplay. When the index of an MP4 is at its end, `media/mp4-index.ts` moves it first in memory, so that FFmpeg needs no temporary file.
 - **Copying text** with `y` sends the chosen text through a pipe to the system clipboard. Clipboard history and other apps may keep copies. AI1 leaves out view-once media, quotes and hidden reels. Selecting text alone leaves the clipboard untouched.
 - **Windows PowerShell** writes text on a copy request, reads the clipboard on a paste request and checks the start time of processes that hold local file locks. Clipboard contents travel through a pipe and are never inserted into a command.
@@ -52,7 +53,7 @@ Otherwise the connection is closed before anything is sent. A redirect is never 
 
 These checks are code of the app, in the same process as the libraries. They protect from mistakes, from a wrong address and from who gets in the middle. They don't stop a library written on purpose to get around them.
 
-The GIFs of Instagram are kept by Giphy: they are not loaded until `instagram.gifs` is on. What is opened in the browser with `o` follows the rules of the browser.
+Instagram GIFs and stickers hosted by Giphy load only when `instagram.gifs` is on. Enabling this shares your IP address and the requested media with Giphy. What is opened in the browser with `o` follows the rules of the browser.
 
 The settings (`s` in the list) show which servers of Instagram were reached and who they belong to.
 

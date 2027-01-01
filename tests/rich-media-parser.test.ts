@@ -234,6 +234,41 @@ test('voice messages, GIFs and expired stories', t => {
 	t.is(parseRichContent({item_type: 'something_new'}, me), undefined);
 });
 
+test('an Instagram sticker prefers a still and can also arrive as WebP alone', t => {
+	const parse = (images: Record<string, unknown>, flag = '1') =>
+		parseRichContent(
+			{
+				item_type: 'animated_media',
+				animated_media: {id: '7', is_sticker: flag, images},
+			},
+			me,
+		);
+	const still = {
+		url: 'https://cdn.example/still.gif',
+		width: '100',
+		height: '80',
+	};
+	const full = {
+		webp: 'https://cdn.example/b.webp',
+		mp4: 'https://cdn.example/b.mp4',
+	};
+	t.like(parse({fixed_height_still: still, fixed_height: full}), {
+		itemType: 'media',
+		media: {
+			kind: 'video',
+			isSticker: true,
+			photos: [{ref: still.url, width: 100, height: 80}, {ref: full.webp}],
+			videos: [{ref: full.mp4}],
+		},
+	});
+	t.like(parse({fixed_width: {webp: full.webp}}), {
+		media: {kind: 'photo', isSticker: true, photos: [{ref: full.webp}]},
+	});
+	t.deepEqual(parse({}), {itemType: 'placeholder', text: 'Sticker'});
+	const gif = parse({fixed_height: still}, '0');
+	t.true(gif?.itemType === 'media' && !gif.media.isSticker);
+});
+
 test('an answer to a story comes with the story, as long as it is there', t => {
 	const media = {
 		id: '7_1',

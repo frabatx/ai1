@@ -94,6 +94,54 @@ test.serial('GIFs stay closed until someone asks for them', async t => {
 	await ConfigManager.getInstance().set('instagram.gifs', false);
 });
 
+test.serial(
+	'Instagram stickers follow the same host checks as photos and GIFs',
+	async t => {
+		const parse = (webp: string, still?: string) =>
+			parseMessageItem(
+				{
+					item_id: '2',
+					user_id: 1002,
+					timestamp: '1700000000000000',
+					item_type: 'animated_media',
+					animated_media: {
+						is_sticker: '1',
+						images: {fixed_height: {webp}, fixed_height_still: {url: still}},
+					},
+				} as any,
+				'thread',
+				{userCache: new Map([['1002', 'bob']]), currentUserId: '1001'},
+			);
+		const giphy = 'https://media1.giphy.com/cat.webp';
+		const local = 'https://scontent.cdninstagram.com/b.webp';
+		t.like(parse(giphy), {
+			itemType: 'placeholder',
+			text: '[Sticker] Turn on GIFs in :settings to see it',
+		});
+		t.false(JSON.stringify(parse(giphy)).includes('giphy.com'));
+		t.like(parse(local), {media: {isSticker: true, photos: [{ref: local}]}});
+		t.like(parse(giphy, local), {
+			media: {isSticker: true, photos: [{ref: local}]},
+		});
+		t.false(JSON.stringify(parse(giphy, local)).includes('giphy.com'));
+		t.like(parse('https://giphy.com.example/track.webp'), {
+			itemType: 'placeholder',
+			text: 'Sticker',
+		});
+		await ConfigManager.getInstance().set('instagram.gifs', true);
+		try {
+			t.like(parse(giphy), {media: {isSticker: true, photos: [{ref: giphy}]}});
+			t.false(
+				JSON.stringify(parse('https://giphy.com.example/track.webp')).includes(
+					'track.webp',
+				),
+			);
+		} finally {
+			await ConfigManager.getInstance().set('instagram.gifs', false);
+		}
+	},
+);
+
 test.serial('every connection of the app goes through the checks', async t => {
 	process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
 	secureConnections({isStrict: false});

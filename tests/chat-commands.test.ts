@@ -6,7 +6,11 @@ import path from 'node:path';
 import test from 'ava';
 import {Jimp} from 'jimp';
 import type {Hub} from '../source/chat/hub.js';
+import type {MediaMessage} from '../source/chat/types.js';
 import type {ChatCommandContext} from '../source/chat/chat-commands.js';
+import {getMediaTexts, getThumbnail} from '../source/chat/message-display.js';
+import {getMessagePreviewText} from '../source/chat/thread-utils.js';
+import {toViewerItem} from '../source/chat/viewable.js';
 import {parseClipboard} from '../source/media/clipboard.js';
 import {
 	findDroppedFiles,
@@ -125,6 +129,38 @@ test(':upload sends nothing but photos and videos', async t => {
 	t.deepEqual(connector.names(), []);
 	await upload(video);
 	t.deepEqual(connector.names(), ['video alice 640x360 keep']);
+});
+
+test('a sticker uses its thumbnail in chat and the original format for downloads', async t => {
+	const message: MediaMessage = {
+		...makeMessage('alice', ''),
+		id: 'sticker',
+		itemType: 'media' as const,
+		caption: '🐢',
+		media: {
+			id: 'm',
+			isSticker: true,
+			kind: 'photo' as const,
+			photos: [{ref: 'still'}, {ref: 'picture', width: 512, height: 512}],
+			videos: [],
+		},
+	};
+	t.is(getThumbnail(message)?.ref, 'still');
+	t.is(toViewerItem(message.media, 'Sticker')?.file.ref, 'picture');
+	t.is(getMessagePreviewText(message), 'Sticker: 🐢');
+	t.deepEqual(getMediaTexts(message), {label: 'Sticker', text: '🐢'});
+
+	const {context} = makeContext({
+		messages: [message],
+		selectedMessageId: message.id,
+	});
+	const saved = path.join(dataDir, 'downloads/media_sticker.png');
+	t.is(
+		await chatCommands['download']!.handler('', context),
+		`Saved in ${saved}`,
+	);
+	const bytes = await fs.readFile(saved);
+	t.is(bytes.toString('ascii', 1, 4), 'PNG');
 });
 
 test(':download never writes over a file', async t => {

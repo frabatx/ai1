@@ -18,6 +18,8 @@ import {
 	uploadPhoto,
 } from '../source/connectors/instagram/photo-sender.js';
 import {isUncertain} from '../source/chat/send-problem.js';
+import {preparePreview} from '../source/media/photo-preview.js';
+import {isPlayerInstalled} from '../source/media/video-player.js';
 import {makeVideo} from './_made-up-video.js';
 
 const makePicture = async (
@@ -27,6 +29,8 @@ const makePicture = async (
 ): Promise<Uint8Array> =>
 	new Jimp({width, height, color}).getBuffer('image/png');
 
+const testWithFfmpeg = (await isPlayerInstalled()) ? test : test.skip;
+
 test('the Instagram library reads photo dimensions with the installed image-size', async t => {
 	const ig = new IgApiClient();
 	Object.assign(ig.upload, {photo: () => ({upload_id: '1'})});
@@ -35,6 +39,40 @@ test('the Instagram library reads photo dimensions with the installed image-size
 	const file = Buffer.from(await makePicture(23, 17, 0xff_00_00_ff));
 	t.like(await ig.publish.photo({file}), {width: 23, height: 17});
 });
+
+// A 12 by 8 rectangle with partial transparency.
+const sticker = Buffer.from(
+	'UklGRh4AAABXRUJQVlA4TBEAAAAvC8ABEAfQiP5XpHeBiOh/AAA=',
+	'base64',
+);
+
+test('sticker previews leave ordinary pictures alone and reject oversized or cancelled WebP files', async t => {
+	const controller = new AbortController();
+	const {signal} = controller;
+	const png = await makePicture(10, 10, 0xff_11_22_77);
+	t.is(await preparePreview(png, signal), png);
+	const oversized = Buffer.concat([sticker, Buffer.alloc(4 * 1024 * 1024)]);
+	await t.throwsAsync(preparePreview(oversized, signal), {message: /too big/});
+	const wide = Buffer.from(sticker);
+	wide.writeUInt16LE(4095, 21);
+	await t.throwsAsync(preparePreview(wide, signal), {message: /too big/});
+	controller.abort();
+	await t.throwsAsync(preparePreview(sticker, signal), {name: 'AbortError'});
+});
+
+testWithFfmpeg(
+	'WebP becomes a transparent PNG in memory without changing the original',
+	async t => {
+		const original = Buffer.from(sticker);
+		const png = await preparePreview(sticker, new AbortController().signal);
+		t.deepEqual(sticker, original);
+		const image = await Jimp.read(Buffer.from(png));
+		t.is(image.mime, 'image/png');
+		t.is(image.width, 12);
+		t.is(image.height, 8);
+		t.is(image.getPixelColor(2, 2), 0xff_11_22_77);
+	},
+);
 
 test('full resolution keeps the pixels and strips the original metadata', async t => {
 	const input = await new Jimp({

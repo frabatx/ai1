@@ -143,6 +143,47 @@ test('a sticker is a picture if one came with it, or says what it is', t => {
 	});
 });
 
+test('a WebP sticker can be opened even without an embedded thumbnail', t => {
+	const stickerMessage = {
+		mediaKey: toBytes('key'),
+		directPath: '/photo',
+		mimetype: 'image/webp',
+		width: 512,
+		height: 480,
+		emojis: '😺',
+	};
+	const file = {ref: 'ref-file', width: 512, height: 480};
+	t.like(parse({stickerMessage}), {
+		itemType: 'media',
+		caption: '😺',
+		media: {isSticker: true, photos: [file]},
+	});
+	const both = {
+		stickerMessage: {...stickerMessage, pngThumbnail: toBytes('small')},
+	};
+	t.like(parse(both), {
+		media: {isSticker: true, photos: [{ref: 'ref-still'}, file]},
+	});
+	t.like(parse({viewOnceMessageV2: {message: both}}), {
+		itemType: 'placeholder',
+	});
+	t.like(parse({stickerMessage: {...stickerMessage, mediaKey: null}}), {
+		itemType: 'placeholder',
+	});
+
+	const vector = {lottieStickerMessage: {message: both}};
+	t.like(parse(vector), {
+		media: {isSticker: true, photos: [{ref: 'ref-still'}]},
+	});
+	t.deepEqual(
+		[...getStill(makeMessage({id: 'A'}, vector))!],
+		[...toBytes('small')],
+	);
+	t.like(parse({lottieStickerMessage: {message: {stickerMessage}}}), {
+		itemType: 'placeholder',
+	});
+});
+
 test('view once: with the photo if it came, and without making it up', t => {
 	const photo = {imageMessage: {mediaKey: toBytes('key'), viewOnce: true}};
 	const open = parse({viewOnceMessageV2: {message: photo}});

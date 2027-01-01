@@ -50,6 +50,8 @@ export function getThumbnail(message: Message): MediaFile | undefined {
 
 	const media =
 		message.itemType === 'media' ? message.media : message.post.items[0];
+	// A sticker may already carry a small image, with the original kept for Enter.
+	if (media?.isSticker) return media.photos[0];
 	return media && pickFile(media.photos, THUMBNAIL_WIDTH);
 }
 

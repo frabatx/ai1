@@ -4,6 +4,7 @@ import type {Hub} from '../../chat/hub.js';
 import type {MediaFile} from '../../chat/types.js';
 import {isOwnRef} from '../../chat/chat-updates.js';
 import {readAll} from '../../media/media-download.js';
+import {preparePreview} from '../../media/photo-preview.js';
 import {getErrorText} from '../../utils/error-text.js';
 import {remember} from '../../utils/remember.js';
 import {useHub} from '../context/hub-context.js';
@@ -56,21 +57,25 @@ export function usePhotoFile(file: MediaFile | undefined): PhotoFile {
 		// What was sent from here is nowhere else
 		if (ref === undefined || photos.has(ref) || isOwnRef(ref)) return;
 
-		let isCurrent = true;
+		const controller = new AbortController();
+		const {signal} = controller;
 		const download = hub.download({ref});
 		const load = async () => {
 			try {
-				const data = Buffer.from(await readAll(download));
+				const bytes = await readAll(download);
+				if (signal.aborted) return;
+				const data = Buffer.from(await preparePreview(bytes, signal));
+				if (signal.aborted) return;
 				keepPhoto(hub, ref, data);
-				if (isCurrent) setLoaded({ref, data});
+				setLoaded({ref, data});
 			} catch (error) {
-				if (isCurrent) setLoaded({ref, problem: getErrorText(error)});
+				if (!signal.aborted) setLoaded({ref, problem: getErrorText(error)});
 			}
 		};
 
 		void load();
 		return () => {
-			isCurrent = false;
+			controller.abort();
 			download.stop();
 		};
 	}, [hub, photos, ref]);

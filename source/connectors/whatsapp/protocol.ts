@@ -82,6 +82,7 @@ const mediaFile = zod.object({
 const media = zod.object({
 	id,
 	kind: zod.enum(['photo', 'video']),
+	isSticker: zod.boolean().optional(),
 	photos: zod.array(mediaFile).max(10),
 	videos: zod.array(mediaFile).max(10),
 });

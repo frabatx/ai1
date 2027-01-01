@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-call */
 
+import {Buffer} from 'node:buffer';
 import {setInterval} from 'node:timers/promises';
 import {stripVTControlCharacters} from 'node:util';
 import React from 'react';
@@ -9,6 +10,8 @@ import {InkPictureProvider} from 'ink-picture';
 import {Jimp} from 'jimp';
 import {render} from 'ink-testing-library';
 import {Hub} from '../source/chat/hub.js';
+import {startDownload} from '../source/media/media-download.js';
+import {isPlayerInstalled} from '../source/media/video-player.js';
 import {HubContext} from '../source/ui/context/hub-context.js';
 import {keepPhoto} from '../source/ui/hooks/use-photo-file.js';
 import PixelFrame from '../source/ui/components/pixel-frame.js';
@@ -18,6 +21,8 @@ import './_temporary-home.js';
 
 const {default: MediaPreview} =
 	await import('../source/ui/components/media-preview.js');
+
+const testWithFfmpeg = (await isPlayerInstalled()) ? test : test.skip;
 
 test('colours fade into each other along a line', t => {
 	const colors = ['#000000', '#ffffff', '#ff0000'];
@@ -65,6 +70,58 @@ async function waitFor(frames: string[], command: string) {
 
 	throw new Error(`Missing terminal image command ${command}`);
 }
+
+testWithFfmpeg(
+	'a WebP sticker goes through the photo cache and fits its frame in the terminal',
+	async t => {
+		const hub = new Hub([]);
+		let downloads = 0;
+		hub.download = () => {
+			downloads++;
+			return startDownload(async function* () {
+				yield Buffer.from(
+					'UklGRh4AAABXRUJQVlA4TBEAAAAvC8ABEAfQiP5XpHeBiOh/AAA=',
+					'base64',
+				);
+			});
+		};
+
+		const chat = (size: 'medium' | 'off') => (
+			<InkPictureProvider
+				terminalInfo={{
+					cellWidth: 10,
+					cellHeight: 20,
+					supportsKittyGraphics: true,
+					supportsITerm2Graphics: false,
+				}}
+			>
+				<HubContext.Provider value={hub}>
+					<Box width={60}>
+						<MediaPreview
+							label="Sticker"
+							image={{ref: 'sticker'}}
+							colors={['#ff0000']}
+							size={size}
+							viewportRows={28}
+						/>
+					</Box>
+				</HubContext.Provider>
+			</InkPictureProvider>
+		);
+		const app = render(chat('off'));
+		t.teardown(app.unmount);
+		t.is(downloads, 0);
+		const {frames}: {frames: string[]} = app;
+		app.rerender(chat('medium'));
+		await waitFor(frames, ',c=34,r=12,');
+		t.true(frames.some(frame => frame.includes('Sticker')));
+		app.rerender(chat('off'));
+		frames.length = 0;
+		app.rerender(chat('medium'));
+		await waitFor(frames, ',c=34,r=12,');
+		t.is(downloads, 1);
+	},
+);
 
 for (const protocol of ['kitty', 'iterm2']) {
 	test(`${protocol} places each thumbnail in exactly the cells inside its frame`, async t => {

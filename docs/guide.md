@@ -7,7 +7,7 @@
 You need:
 
 - **[Node.js](https://nodejs.org)** 22 or 24, up to date: at least 22.20 or 24.12;
-- **[FFmpeg](https://ffmpeg.org)** 4.4 or later, for videos and voice messages (`brew install ffmpeg`);
+- **[FFmpeg](https://ffmpeg.org)** 4.4 or later, for videos, voice messages and WebP stickers (`brew install ffmpeg`);
 - **a terminal with the Kitty graphics protocol**, such as [Ghostty](https://ghostty.org) or [Kitty](https://sw.kovidgoyal.net/kitty/), for videos and sharp photos. In the others photos are drawn as well as they can, and videos don't play.
 
 On Linux, use FFmpeg with PulseAudio output and a PulseAudio server or PipeWire's PulseAudio compatibility service. On Wayland, install `wl-clipboard` for `wl-copy` and `wl-paste`. On X11, install `xclip` for both copying text and pasting photos. The following commands work on macOS and Linux.
@@ -116,18 +116,18 @@ Both choices make a fresh JPEG without camera metadata. Full resolution can take
 
 ### Commands while writing
 
-| Command                        | What it does                                                                                                    |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `:reply <text>`, `:react [😀]` | Answers or reacts to the selected message; `:react :heart:` works too                                           |
-| `:unsend`                      | Takes back the selected message                                                                                 |
-| `:view [number]`               | Opens a photo, video or reel, or plays a voice message: the number is next to it                                |
-| `:download [path]`             | Saves the selected photo or video, unless it is one to view once; a file that is already there is left as it is |
-| `:upload [--full] <path>`      | Sends one or more photos or MP4 or MOV videos. Use `:upload --full "my photo.jpg"` for full resolution          |
-| `:accept`                      | Accepts a request, which can't be answered before                                                               |
-| `:help`                        | Opens the keyboard shortcuts and commands without sending a message                                             |
-| `:settings`                    | Changes the settings without leaving the app                                                                    |
-| `:check`                       | Reloads recent messages in this chat. On WhatsApp it asks the phone even if the page looks complete             |
-| `#path/to/photo` in a text     | Sends that photo or video, as many as you want, and then the text                                               |
+| Command                        | What it does                                                                                           |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `:reply <text>`, `:react [😀]` | Answers or reacts to the selected message; `:react :heart:` works too                                  |
+| `:unsend`                      | Takes back the selected message                                                                        |
+| `:view [number]`               | Opens a photo, sticker, video or reel, or plays a voice message by number                              |
+| `:download [path]`             | Saves the selected photo, sticker, video or file. Skips view-once media and never overwrites a file.   |
+| `:upload [--full] <path>`      | Sends one or more photos or MP4 or MOV videos. Use `:upload --full "my photo.jpg"` for full resolution |
+| `:accept`                      | Accepts a request, which can't be answered before                                                      |
+| `:help`                        | Opens the keyboard shortcuts and commands without sending a message                                    |
+| `:settings`                    | Changes the settings without leaving the app                                                           |
+| `:check`                       | Reloads recent messages in this chat. On WhatsApp it asks the phone even if the page looks complete    |
+| `#path/to/photo` in a text     | Sends that photo or video, as many as you want, and then the text                                      |
 
 What could not be sent comes back to where you wrote it, to be sent again or changed. If you are writing something else it waits, and `Enter` with nothing written brings it back. When the app says that something may have been sent, look at the chat first: if it is there, `Esc` takes away its photos and `Ctrl+C` its text.
 
@@ -149,7 +149,7 @@ Press `s` in the list for those about the chats, the notifications and each serv
 
 | Setting                                                        | Values                                                      | Default      | What it does                                                       |
 | -------------------------------------------------------------- | ----------------------------------------------------------- | ------------ | ------------------------------------------------------------------ |
-| `chat.previews`                                                | `off`, `small`, `medium`, `large`                           | `medium`     | Size of photos and videos in conversations; `small` has no frame   |
+| `chat.previews`                                                | `off`, `small`, `medium`, `large`                           | `medium`     | Photo, video and sticker sizes. Small previews have no frame       |
 | `chat.chatsAtOnce`, `chat.messagesAtOnce`                      | a number from 10 to 200                                     | `30`         | How many load together, at the beginning and going back            |
 | `chat.reels`                                                   | `true`, `false`                                             | `true`       | Show the reels people send you                                     |
 | `chat.viewOnce`                                                | `true`, `false`                                             | `true`       | Allow opening view-once media                                      |
@@ -160,7 +160,7 @@ Press `s` in the list for those about the chats, the notifications and each serv
 | `chat.vimKeys`                                                 | `true`, `false`                                             | `false`      | `Esc` goes from writing to the messages                            |
 | `notifications.desktop`                                        | `true`, `false`                                             | `false`      | Notify new messages in chats you aren't looking at                 |
 | `notifications.sound`                                          | `true`, `false`                                             | `false`      | Play a sound with the notifications                                |
-| `instagram.gifs`                                               | `true`, `false`                                             | `false`      | Show GIFs, which are kept by Giphy                                 |
+| `instagram.gifs`                                               | `true`, `false`                                             | `false`      | Show GIFs and stickers hosted by Giphy                             |
 | `instagram.backgroundLimit`                                    | a number, `0` for no limit                                  | `20`         | Most requests the app makes on its own in an hour                  |
 | `instagram.strictConnection`                                   | `true`, `false`                                             | `true`       | Talk only to the servers of Instagram, and of Giphy if GIFs are on |
 | `telegram.backgroundLimit`                                     | a number, `0` for no limit                                  | `60`         | Most requests the app makes on its own in an hour                  |

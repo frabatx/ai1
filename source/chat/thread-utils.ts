@@ -7,8 +7,8 @@ const shareLabels = {post: 'Post', reel: 'Reel', story: 'Story'};
 const withText = (name: string, text: string | undefined) =>
 	text ? `${name}: ${text}` : name;
 
-export const getMediaName = ({kind}: Media): string =>
-	kind === 'video' ? 'Video' : 'Photo';
+export const getMediaName = ({kind, isSticker}: Media): string =>
+	isSticker ? 'Sticker' : kind === 'video' ? 'Video' : 'Photo';
 
 /** `Reel by @bob` */
 export const getShareName = ({
