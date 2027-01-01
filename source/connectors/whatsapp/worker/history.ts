@@ -45,9 +45,18 @@ type Answer = {
 type Question = {
 	readonly chatId: string;
 	readonly check?: Chat['recheck'];
+	readonly range?: TimeRange;
 	readonly limit: number;
 };
-type Requested = {readonly chatId: string; readonly name: string};
+type TimeRange = {readonly start: number; readonly end: number};
+type Requested = {
+	chatId: string;
+	readonly name: string;
+	readonly range?: TimeRange;
+};
+type Lookup = Pick<Anchor, 'id' | 'fromMe' | 'participant'> & {
+	readonly range?: TimeRange;
+};
 
 /** It never gives more than these at a time */
 const MESSAGES_PER_REQUEST = 50;
@@ -81,6 +90,18 @@ const toAnchor = ({key, messageTimestamp}: WAMessage): Anchor => ({
 	time: toNumber(messageTimestamp) * 1000,
 });
 
+// An original from years ago must not move the cursor past pages we
+// haven't loaded. Only a regular history request can extend that boundary.
+const recentRange = (chat: Chat, end: number): TimeRange => ({
+	start: chat.isWhole ? 0 : (chat.messages[0]?.time ?? 0),
+	end,
+});
+
+function inRange(message: WAMessage, {start, end}: TimeRange): boolean {
+	const {time} = toAnchor(message);
+	return Number.isSafeInteger(time) && time > 0 && time >= start && time <= end;
+}
+
 /**
  * The messages from before the app was opened. WhatsApp does not have them: they
  * are asked to the phone when the user looks at them, and stay in memory.
@@ -98,6 +119,8 @@ export class History {
 	/** Our requests by id, distinct from automatic retries by the library. */
 	private readonly resends = new Map<string, Requested[]>();
 	private readonly pending = new Set<Requested[]>();
+	private readonly checkedReplies = new WeakSet<StoredMessage>();
+	private readonly lateReplies = new WeakMap<Chat, Set<string>>();
 	/** Those that were given without waiting any longer */
 	private readonly late = new Set<string>();
 	private readonly checks = new Set<() => void>();
@@ -160,7 +183,16 @@ export class History {
 		// The phone gives what came BEFORE the anchor, never the anchor itself.
 		// Ask separately even if all the older pages are already here.
 		const firstChat = this.getChat(chatId);
-		if (!cursor && recheck && firstChat.last && !firstChat.last.isGone) {
+		const hasMissingReply =
+			!cursor &&
+			!firstChat.recheck &&
+			this.getMissingReplies(firstChat, limit).length > 0;
+		if (
+			!cursor &&
+			(recheck === true || hasMissingReply) &&
+			firstChat.last &&
+			!firstChat.last.isGone
+		) {
 			// A user can spot a hole even when no event hinted at one. Walk back
 			// from the latest known message, not from the oldest cached one.
 			const first = firstChat.messages.at(-limit) ?? firstChat.messages[0];
@@ -196,29 +228,20 @@ export class History {
 			if (check && chat.recheck === check) break;
 		}
 
-		const missing = () => {
-			// A deletion can arrive while a different chat wakes the waiters.
-			const chat = this.store.lookUp(chatId);
-			return chat ? this.getMissing(chat, limit) : [];
-		};
-
 		if (!cursor && this.phone.isConnected() && Date.now() < end) {
-			const others = missing().filter(key => toName(key) !== lastName);
-			if (others.length > 0) {
-				const chat = this.getChat(chatId);
-				await this.askById(others.map(key => ({chat, key})));
-			}
-
-			await this.waitFor(
-				() => missing().length === 0,
-				Math.min(LAST_TIMEOUT_MS, Math.max(0, end - Date.now())),
-			);
+			await this.recoverRecent(chatId, {limit, recheck}, end, lastName);
 		}
 
 		const chat = this.getChat(chatId);
 		const isIncomplete =
-			!cursor && (chat.recheck !== undefined || missing().length > 0);
+			!cursor &&
+			(chat.recheck !== undefined || this.getMissing(chat, limit).length > 0);
 		if (isIncomplete) this.late.add(chat.id);
+		const pending = cursor ? [] : this.getMissingReplies(chat, limit, true);
+		if (pending.length > 0) {
+			this.lateReplies.set(chat, new Set(pending.map(({id}) => id)));
+		}
+
 		const older = this.getBefore(chat, cursor);
 		if (older.length === 0 && problem) throw new Problem(problem);
 
@@ -230,7 +253,11 @@ export class History {
 		return {
 			messages,
 			wasChecked:
-				(checking && !isIncomplete && messages.length > 0) || undefined,
+				(checking &&
+					!isIncomplete &&
+					pending.length === 0 &&
+					messages.length > 0) ||
+				undefined,
 			cursor: hasMore ? next : undefined,
 			isIncomplete: isIncomplete || undefined,
 		};
@@ -264,7 +291,18 @@ export class History {
 
 		// Emptied or deleted in the meantime: these were there before
 		const isLost = question !== undefined && !chat;
-		this.add(isLost ? [] : messages, chat);
+		const range = question?.range;
+		if (chat && range) {
+			const recent = messages.filter(
+				message =>
+					this.store.canBeOf(chat, historyAddress(message.key)) &&
+					inRange(message, range),
+			);
+			this.add(recent, chat);
+		} else {
+			this.add(isLost ? [] : messages, chat);
+		}
+
 		// Also when the wait ended before the phone answered. The rows need
 		// to be in the store before we can put them in the phone's order.
 		const answer = id && this.answers.get(id);
@@ -279,7 +317,14 @@ export class History {
 				this.questions.set(id, {chatId: NOBODY, limit: 0});
 		}
 
+		for (const batch of [...this.pending, ...this.resends.values()]) {
+			for (const item of batch) {
+				if (this.store.lookUp(item.chatId) === chat) item.chatId = NOBODY;
+			}
+		}
+
 		this.late.delete(chat.id);
+		this.lateReplies.delete(chat);
 		this.asked.delete(chat.id);
 	}
 
@@ -296,15 +341,100 @@ export class History {
 		for (const message of messages) {
 			const {key} = message;
 			const name = toName(key);
-			const chat = candidates
-				.filter(one => one.name === name)
-				.map(({chatId}) => this.store.lookUp(chatId))
-				.find(chat => chat && this.store.canBeOf(chat, key.remoteJid));
-			if (requested !== undefined || chat) this.add([message], chat);
-			else recovered.push(message);
+			const item = candidates.find(one => {
+				if (one.name !== name) return false;
+				const chat = this.store.lookUp(one.chatId);
+				return chat && this.store.canBeOf(chat, historyAddress(key));
+			});
+			if (!item) {
+				if (!requested) recovered.push(message);
+				continue;
+			}
+
+			if (item.range && !inRange(message, item.range)) continue;
+			this.add([message], this.store.lookUp(item.chatId));
 		}
 
 		return recovered;
+	}
+
+	/** Fill gaps in the recent page without paging through the whole chat. */
+	private async recoverRecent(
+		chatId: string,
+		{limit, recheck}: MessagePageOptions,
+		end: number,
+		lastName?: string,
+	): Promise<void> {
+		const chat = this.getChat(chatId);
+		const alias = this.store.getHistoryAlias(chat);
+		// A page with just one side of the conversation can already be full.
+		// Check the linked address once, before falling back to individual ids.
+		if (
+			alias &&
+			chat.last &&
+			!chat.last.isGone &&
+			this.getMissingReplies(chat, limit, recheck).length > 0
+		) {
+			await this.loadOlder(
+				chat,
+				Math.min(LIST_TIMEOUT_MS, end - Date.now()),
+				limit,
+				undefined,
+				{before: chat.last, address: alias},
+			);
+		}
+
+		const current = this.getChat(chatId);
+		const replies = this.getMissingReplies(current, limit, recheck);
+		const keys = new Map<string, Lookup>();
+		for (const {id, stored} of replies) {
+			this.checkedReplies.add(stored);
+			const key = {
+				id,
+				fromMe: true,
+				range: recentRange(current, stored.time),
+			};
+			keys.set(toName(key), key);
+		}
+
+		for (const key of this.getMissing(current, limit))
+			keys.set(toName(key), key);
+		if (lastName) keys.delete(lastName);
+		if (keys.size > 0 && Date.now() < end) {
+			await this.askById([...keys.values()].map(key => ({chat: current, key})));
+		}
+
+		// A quote can be old, deleted or wrong. A timeout on that hint alone
+		// cannot establish a gap or hold read receipts indefinitely.
+		await this.waitFor(
+			() => {
+				// A chat can merge or disappear while another chat wakes the waiters.
+				const latest = this.store.lookUp(chatId);
+				if (!latest) return true;
+				return (
+					this.getMissing(latest, limit).length === 0 &&
+					replies.every(
+						({id}) =>
+							this.store.findMessage(latest, {id, fromMe: true}) !== undefined,
+					)
+				);
+			},
+			Math.min(LAST_TIMEOUT_MS, Math.max(0, end - Date.now())),
+		);
+	}
+
+	/** Only ask about recent replies in this chat. The quote is never inserted. */
+	private getMissingReplies(chat: Chat, limit: number, retry = false) {
+		const replies = [];
+		for (const stored of chat.messages
+			.slice(-Math.min(limit, MESSAGES_PER_REQUEST))
+			.reverse()) {
+			if (!retry && this.checkedReplies.has(stored)) continue;
+			const id = this.store.missingOwnReply(chat, stored);
+			if (id) replies.push({id, stored});
+		}
+
+		return replies;
 	}
 
 	/** Known holes in the latest page, including a preview still on its way. */
@@ -312,6 +442,17 @@ export class History {
 		const first = chat.messages.at(-limit) ?? chat.messages[0];
 		const missing: Anchor[] = [];
 		if (this.store.isMissing(chat)) missing.push(chat.last!);
+		const sent = chat.restoredSent;
+		if (
+			sent &&
+			(!sent.expiresAt || sent.expiresAt > Date.now()) &&
+			(!first || chat.messages.length < limit || sent.time >= first.time) &&
+			!this.store.findMessage(chat, sent) &&
+			!missing.some(key => toName(key) === toName(sent))
+		) {
+			missing.push(sent);
+		}
+
 		if (!first) return missing;
 		// If the phone stopped early, known unread messages just before the
 		// first one still fit on this page. Ask for the most recent ones.
@@ -360,8 +501,9 @@ export class History {
 		timeout: number,
 		limit: number,
 		check?: Chat['recheck'],
+		probe?: {before: Anchor; address: string},
 	): Promise<ProblemCode | undefined> {
-		const before = check?.before ?? this.getOldest(chat);
+		const before = probe?.before ?? check?.before ?? this.getOldest(chat);
 		if (!before) {
 			// Nothing was ever written there
 			this.store.setWhole(chat);
@@ -370,20 +512,21 @@ export class History {
 
 		if (!this.phone.isConnected()) return 'not-connected';
 		try {
+			const range = probe && recentRange(chat, before.time);
+			const key = this.toKey(chat, before);
+			if (probe) key.remoteJid = probe.address;
 			const id = await inTime(
-				this.phone.askOlder(
-					this.toKey(chat, before),
-					before.time,
-					MESSAGES_PER_REQUEST,
-				),
+				this.phone.askOlder(key, before.time, MESSAGES_PER_REQUEST),
 				ASK_TIMEOUT_MS,
 				'not-told',
 			);
-			remember(this.questions, id, {chatId: chat.id, check, limit}, 100);
+			remember(this.questions, id, {chatId: chat.id, check, limit, range}, 100);
 			const hasCome = await this.waitFor(
 				() =>
 					this.answers.has(id) ||
-					(!check && toName(this.getOldest(chat) ?? {}) !== toName(before)),
+					(!check &&
+						!probe &&
+						toName(this.getOldest(chat) ?? {}) !== toName(before)),
 				timeout,
 			);
 			if (!hasCome) {
@@ -394,6 +537,8 @@ export class History {
 
 			const answer = this.answers.get(id);
 			this.answers.delete(id);
+			// An alternate page can fill holes but cannot end the main history.
+			if (probe) return undefined;
 			if (!check) this.noteEnd(chat, before, answer);
 			// A very quick answer can arrive before the question id.
 			else if (answer) this.advance(chat, check, answer, limit);
@@ -501,12 +646,13 @@ export class History {
 	}
 
 	private async askById(
-		items: ReadonlyArray<{chat: Chat; key: Anchor}>,
+		items: ReadonlyArray<{chat: Chat; key: Lookup}>,
 	): Promise<boolean> {
 		const keys = items.map(({chat, key}) => this.toKey(chat, key));
 		const requested = items.map(({chat, key}) => ({
 			chatId: chat.id,
 			name: toName(key),
+			range: key.range,
 		}));
 		this.pending.add(requested);
 		try {
@@ -524,7 +670,7 @@ export class History {
 		}
 	}
 
-	private toKey(chat: Chat, {id, fromMe, participant}: Anchor): WAMessageKey {
+	private toKey(chat: Chat, {id, fromMe, participant}: Lookup): WAMessageKey {
 		return {remoteJid: this.store.getAddress(chat), id, fromMe, participant};
 	}
 
@@ -532,7 +678,19 @@ export class History {
 		const changed = this.store.addMessages(messages, 'history', chat);
 		for (const id of changed) {
 			const chat = this.store.lookUp(id);
-			if (chat && !this.store.isMissing(chat)) this.asked.delete(id);
+			if (!chat) continue;
+			if (!this.store.isMissing(chat)) this.asked.delete(id);
+			// The phone can return one original at a time, even minutes apart.
+			const pending = this.lateReplies.get(chat);
+			if (!pending) continue;
+			for (const original of pending) {
+				if (this.store.findMessage(chat, {id: original, fromMe: true})) {
+					pending.delete(original);
+					this.late.add(id);
+				}
+			}
+
+			if (pending.size === 0) this.lateReplies.delete(chat);
 		}
 
 		for (const check of this.checks) check();

@@ -12,10 +12,13 @@ import {
 import {socketConfig} from '../source/connectors/whatsapp/worker/library.js';
 import {
 	anna,
+	annaHidden,
 	bruno,
 	inChat,
 	makeMessage,
 	makeSavedChat,
+	me,
+	mineIn,
 	skipWaits,
 	openEngine,
 	settle,
@@ -919,5 +922,416 @@ test.serial(
 			t.falsy(page.isIncomplete);
 			await engine.finish();
 		}
+	},
+);
+
+const replyToMine = (id: string, original: string, seconds: number) =>
+	makeMessage(
+		{id},
+		{
+			extendedTextMessage: {
+				text: 'Answer',
+				contextInfo: {
+					participant: me,
+					stanzaId: original,
+					quotedMessage: {conversation: 'Quoted copy'},
+				},
+			},
+		},
+		seconds,
+	);
+
+test.serial(
+	'a full inbox batch with replies checks both sides from the newest message',
+	async t => {
+		const {engine, getSocket, receive} = await openEngine();
+		const socket = getSocket();
+		const first = makeMessage({id: 'A'}, 'First', 1);
+		const other = makeMessage({id: 'B'}, 'Second', 3);
+		receive(first, other, replyToMine('C', 'MINE', 5));
+		socket.onOlderAsked = (id, before) => {
+			const history =
+				before.id === 'C'
+					? [
+							makeMessage({id: 'MINE', fromMe: true}, 'My original', 4),
+							other,
+							makeMessage({id: 'MORE', fromMe: true}, 'Not quoted', 2),
+							first,
+						]
+					: [];
+			socket.emit('messaging-history.set', {
+				chats: [
+					{
+						id: anna,
+						endOfHistoryTransferType:
+							End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+					},
+				],
+				contacts: [],
+				messages: history,
+				syncType: ON_DEMAND,
+				peerDataRequestSessionId: id,
+			});
+		};
+
+		const recent = await engine.getMessages(anna, {limit: 3});
+		t.deepEqual(
+			recent.messages.map(message => message.id),
+			[inChat(anna, 'B'), mineIn(anna, 'MINE'), inChat(anna, 'C')],
+		);
+		const full = await engine.getMessages(anna, {limit: 6});
+		t.deepEqual(
+			full.messages.map(message => message.isOutgoing),
+			[false, true, false, true, false],
+		);
+		t.deepEqual(socket.lastAsked, []);
+		t.is(socket.olderAsked[0]?.key.id, 'C');
+	},
+);
+
+test.serial(
+	'a page missing my quoted messages asks the phone for originals, once per id',
+	async t => {
+		const {engine, socket, messages, answer, getLive} = await openWithPhone(6);
+		messages[2] = makeMessage({id: 'M2', fromMe: true}, 'My original', 2);
+		messages[3] = replyToMine('M3', 'M2', 3);
+		messages[4] = replyToMine('M4', 'M2', 4);
+		socket.onOlderAsked = id => {
+			answer(
+				id,
+				[messages[0]!, messages[1]!, messages[3]!, messages[4]!],
+				End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+			);
+		};
+
+		const page = await engine.getMessages(anna, {limit: 10, recheck: true});
+		t.deepEqual(socket.lastAsked, [['M5'], ['M2']]);
+		t.like(page.messages[2], {
+			id: mineIn(anna, 'M2'),
+			isOutgoing: true,
+			text: 'My original',
+		});
+		t.is(page.messages[3]?.repliedTo?.text, 'My original');
+		t.deepEqual(getLive('message'), []);
+		t.deepEqual(socket.read, []);
+		t.true(page.wasChecked);
+	},
+);
+
+test.serial(
+	'a restarted chat still looks for its last outgoing message after a new arrival',
+	async t => {
+		const {engine, socket, messages, answer, receive} = await openWithPhone(
+			2,
+			0,
+			{
+				last: {id: 'M1', fromMe: true, time: (start + 1) * 1000},
+			},
+		);
+		messages[1] = makeMessage(
+			{id: 'M1', fromMe: true},
+			'Sent before closing',
+			1,
+		);
+		receive(makeMessage({id: 'M2'}, 'While away', 2));
+		socket.onOlderAsked = id => {
+			answer(
+				id,
+				[messages[0]!],
+				End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+			);
+		};
+
+		const page = await engine.getMessages(anna, {limit: 5});
+		t.deepEqual(
+			page.messages.map(message => message.id),
+			[inChat(anna, 'M0'), mineIn(anna, 'M1'), inChat(anna, 'M2')],
+		);
+		t.deepEqual(socket.lastAsked, [['M1']]);
+	},
+);
+
+test.serial(
+	'a linked device envelope in phone history keeps the outgoing text',
+	async t => {
+		const {engine, messages} = await openWithPhone(3);
+		messages[1] = makeMessage(
+			{id: 'M1', fromMe: true},
+			{
+				deviceSentMessage: {
+					destinationJid: anna,
+					message: {extendedTextMessage: {text: 'From my other device'}},
+				},
+			},
+			1,
+		);
+		const page = await engine.getMessages(anna, {limit: 3});
+		t.like(page.messages[1], {
+			id: mineIn(anna, 'M1'),
+			isOutgoing: true,
+			itemType: 'text',
+			text: 'From my other device',
+		});
+	},
+);
+
+test.serial(
+	'a late original refreshes the conversation without announcing it',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, messages, getLive, answer} = await openWithPhone(3);
+		messages[1] = replyToMine('M1', 'REAL', 1);
+		socket.onOlderAsked = id => {
+			answer(
+				id,
+				messages.slice(0, 2),
+				End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY,
+			);
+		};
+
+		const partial = await engine.getMessages(anna, {limit: 5, recheck: true});
+		t.is(partial.messages.length, 3);
+		t.false(partial.messages.some(message => message.isOutgoing));
+		t.falsy(partial.wasChecked);
+		t.deepEqual(socket.lastAsked, [['M2'], ['REAL']]);
+		await engine.getMessages(anna, {limit: 5});
+		t.is(socket.lastAsked.length, 2);
+		socket.emit('messages.upsert', {
+			requestId: 'last',
+			type: 'notify',
+			messages: [makeMessage({id: 'REAL', fromMe: true}, 'Original', 1)],
+		});
+		t.deepEqual(getLive('incomplete'), [anna]);
+		t.deepEqual(getLive('message'), []);
+		const page = await engine.getMessages(anna, {limit: 5});
+		t.like(page.messages[1], {id: mineIn(anna, 'REAL'), text: 'Original'});
+	},
+);
+
+test.serial(
+	'a history check retries an unresolved reply without turning the quote into my own message',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, messages} = await openWithPhone(4);
+		messages[2] = replyToMine('M2', 'REAL', 2);
+		const page = await engine.getMessages(anna, {limit: 5});
+		t.false(page.messages.some(message => message.isOutgoing));
+		socket.onLastAsked = keys => {
+			t.like(keys[0], {remoteJid: anna, id: 'REAL', fromMe: true});
+			socket.emit('messages.upsert', {
+				requestId: 'last',
+				type: 'notify',
+				messages: [
+					makeMessage({id: 'REAL', fromMe: true}, 'Recovered text', 1),
+				],
+			});
+		};
+
+		const next = await engine.getMessages(anna, {limit: 5, recheck: true});
+		t.deepEqual(
+			next.messages
+				.filter(message => message.isOutgoing)
+				.map(message => message.id),
+			[mineIn(anna, 'REAL')],
+		);
+		t.true(next.wasChecked);
+	},
+);
+
+test.serial(
+	'other chats and withdrawn messages are never fetched on the word of a reply',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, messages} = await openWithPhone(6);
+		messages[1] = replyToMine('M1', 'GONE', 1);
+		socket.emit('messages.delete', {
+			keys: [{id: 'GONE', fromMe: true, remoteJid: anna}],
+		});
+		for (const [index, remoteJid] of [bruno, 'status@broadcast'].entries()) {
+			messages[index + 2] = makeMessage(
+				{id: 'R' + index},
+				{
+					extendedTextMessage: {
+						text: 'Answer',
+						contextInfo: {
+							stanzaId: 'OTHER' + index,
+							participant: me,
+							remoteJid,
+							quotedMessage: {conversation: 'Unverified'},
+						},
+					},
+				},
+				index + 2,
+			);
+		}
+
+		const page = await engine.getMessages(anna, {limit: 10});
+		t.deepEqual(socket.lastAsked, [['M5']]);
+		t.false(page.messages.some(message => message.isOutgoing));
+	},
+);
+
+test.serial(
+	'a missing outgoing reply checks the confirmed second address for both sides',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, messages, answer} = await openWithPhone(6, 0, {
+			jids: [annaHidden, anna],
+		});
+		messages[4] = replyToMine('M4', 'M3', 4);
+		socket.onOlderAsked = (id, key) => {
+			const earlier =
+				key.remoteJid === annaHidden
+					? [
+							makeMessage(
+								{id: 'M1', fromMe: true, remoteJid: annaHidden},
+								'First sent',
+								1,
+							),
+							makeMessage(
+								{id: 'M3', fromMe: true, remoteJid: annaHidden},
+								'Second sent',
+								3,
+							),
+						]
+					: [messages[0]!, messages[2]!, messages[4]!];
+			answer(id, earlier, End.COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY);
+		};
+
+		const page = await engine.getMessages(anna, {limit: 10});
+		t.deepEqual(
+			page.messages.map(message => message.isOutgoing),
+			[false, true, false, true, false, false],
+		);
+		t.deepEqual(
+			socket.olderAsked.map(({key}) => key.remoteJid),
+			[anna, annaHidden],
+		);
+		t.deepEqual(socket.lastAsked, [['M5']]);
+	},
+);
+
+test.serial(
+	'an old quote cannot move the cursor past pages that have not loaded',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, messages} = await openWithPhone(120);
+		messages[115] = replyToMine('M115', 'M1', 115);
+		messages[1] = makeMessage({id: 'M1', fromMe: true}, 'Far earlier', 1);
+		const latest = await engine.getMessages(anna, {limit: 50});
+		const older = await engine.getMessages(anna, {
+			limit: 50,
+			cursor: latest.cursor,
+		});
+		t.is(socket.olderAsked[1]?.key.id, 'M69');
+		t.is(older.messages[0]?.id, inChat(anna, 'M20'));
+		t.is(older.messages.at(-1)?.id, inChat(anna, 'M69'));
+	},
+);
+
+test.serial(
+	'deleting a conversation cancels a late resend for an outgoing quote',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, messages, receive} = await openWithPhone(3);
+		messages[1] = replyToMine('M1', 'REAL', 1);
+		await engine.getMessages(anna, {limit: 5});
+		socket.emit('chats.delete', [anna]);
+		receive(makeMessage({id: 'NEW'}, 'New chat', 10));
+		socket.emit('messages.upsert', {
+			requestId: 'last',
+			type: 'notify',
+			messages: [makeMessage({id: 'REAL', fromMe: true}, 'Gone', 1)],
+		});
+		t.is(await engine.getMessage(anna, mineIn(anna, 'REAL')), undefined);
+	},
+);
+
+test.serial(
+	'an answer to a quote must match its chat, direction and time',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, messages} = await openWithPhone(5);
+		messages[2] = replyToMine('M2', 'REAL', 2);
+		await engine.getMessages(anna, {limit: 5});
+		socket.emit('messages.upsert', {
+			requestId: 'last',
+			type: 'notify',
+			messages: [
+				makeMessage(
+					{id: 'REAL', remoteJid: bruno, fromMe: true},
+					'Another chat',
+					1,
+				),
+				makeMessage({id: 'REAL'}, 'Different sender', 1),
+				makeMessage({id: 'REAL', fromMe: true}, 'After the reply', 10),
+			],
+		});
+		t.is(await engine.getMessage(anna, mineIn(anna, 'REAL')), undefined);
+		t.is(await engine.getMessage(anna, inChat(anna, 'REAL')), undefined);
+		const {threads} = await engine.getThreads('chats', {
+			limit: 5,
+			isNextPage: false,
+		});
+		t.deepEqual(
+			threads.map(({id}) => id),
+			[anna],
+		);
+	},
+);
+
+test.serial(
+	'an alternate address fills holes without skipping older pages in the main history',
+	async t => {
+		skipWaits(t);
+		const {engine, socket, messages, answer} = await openWithPhone(120, 0, {
+			jids: [annaHidden, anna],
+		});
+		messages[115] = replyToMine('M115', 'REAL', 115);
+		const respond = socket.onOlderAsked!;
+		socket.onOlderAsked = (id, key, time) => {
+			if (key.remoteJid !== annaHidden) {
+				respond(id, key, time);
+				return;
+			}
+
+			const sent = {remoteJid: annaHidden, fromMe: true};
+			answer(id, [
+				makeMessage({...sent, id: 'OLD'}, 'Much earlier', 1),
+				makeMessage({...sent, id: 'REAL'}, 'My original', 114),
+			]);
+		};
+
+		const latest = await engine.getMessages(anna, {limit: 50});
+		t.true(
+			latest.messages.some(message => message.id === mineIn(anna, 'REAL')),
+		);
+		const older = await engine.getMessages(anna, {
+			limit: 50,
+			cursor: latest.cursor,
+		});
+		t.is(socket.olderAsked[2]?.key.id, 'M69');
+		t.is(older.messages[0]?.id, inChat(anna, 'M21'));
+	},
+);
+
+test.serial(
+	'separate late resends both refresh the chat without announcing a new delivery',
+	async t => {
+		skipWaits(t);
+		const {engine, messages, socket, getLive} = await openWithPhone(5);
+		messages[2] = replyToMine('M2', 'ONE', 2);
+		messages[3] = replyToMine('M3', 'TWO', 3);
+		await engine.getMessages(anna, {limit: 10});
+		for (const [index, id] of ['ONE', 'TWO'].entries()) {
+			socket.emit('messages.upsert', {
+				type: 'notify',
+				requestId: 'last',
+				messages: [makeMessage({id, fromMe: true}, 'Original', index + 1)],
+			});
+			t.is(getLive('incomplete').length, index + 1);
+		}
+
+		t.deepEqual(getLive('message'), []);
 	},
 );

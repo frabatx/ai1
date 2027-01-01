@@ -82,6 +82,8 @@ export type Chat = {
 	address: string;
 	messages: StoredMessage[];
 	last?: LastMessage;
+	/** A delivery can replace the saved preview before its body has arrived. */
+	restoredSent?: LastMessage;
 	/** What is to read and is not in memory, by id */
 	missed: Map<string, Missed>;
 	unread: Unread;
@@ -313,6 +315,8 @@ export class ChatStore {
 				...this.makeChat(id),
 				wasInterrupted: true,
 				...rest,
+				restoredSent:
+					rest.last?.fromMe && !rest.last.isGone ? rest.last : undefined,
 				unread: {count, after},
 				isMarkedUnread,
 			};
@@ -429,6 +433,10 @@ export class ChatStore {
 		const jids = this.people.getJids(chat.id);
 		const isKnown = jids.length === 0 || jids.includes(chat.address);
 		return isKnown ? chat.address : jids[0]!;
+	}
+
+	public getHistoryAlias(chat: Chat): string | undefined {
+		return this.people.getHistoryAlias(chat.id, this.getAddress(chat));
 	}
 
 	/** Whether an old message can be of a chat, also if its number passed. */
@@ -694,6 +702,7 @@ export class ChatStore {
 	/** The user emptied a chat on the phone. */
 	public empty(chat: Chat): void {
 		chat.recheck = undefined;
+		chat.restoredSent = undefined;
 		chat.wasInterrupted = false;
 		for (const {id} of chat.missed.values()) {
 			this.noteRemoved(chat, {id, fromMe: false});
@@ -897,6 +906,7 @@ export class ChatStore {
 			chat.address = other.address;
 		}
 
+		chat.restoredSent ??= other.restoredSent;
 		chat.missed = new Map(
 			[...chat.missed, ...other.missed].filter(([id, {participant}]) => {
 				const key = {id, fromMe: false};
@@ -994,6 +1004,35 @@ export class ChatStore {
 
 		chat.unread = nothingUnread;
 		this.change(chat);
+	}
+
+	/** A reply can point at a missing original. Its text and author are
+	 * supplied by the other person, so only the phone can confirm the send. */
+	public missingOwnReply(
+		chat: Chat,
+		stored: StoredMessage,
+	): string | undefined {
+		if (stored.fromMe || chat.isGroup || !stored.isWritten) return undefined;
+		const context = getContextInfo(stored.raw);
+		const id = context?.stanzaId;
+		if (
+			!id ||
+			!isShortId(id) ||
+			!context.quotedMessage ||
+			!this.people.isMe(context.participant) ||
+			(context.remoteJid &&
+				(!this.canBeOf(chat, context.remoteJid) ||
+					!this.isStillOf(chat, context.remoteJid)))
+		)
+			return undefined;
+
+		const key = {id, fromMe: true};
+		if (
+			this.findMessage(chat, key) !== undefined ||
+			this.wasRemoved(chat, {...key, senderId: this.people.getOwnId()})
+		)
+			return undefined;
+		return id;
 	}
 
 	/** Whether the last message is still to be asked for. */
@@ -1207,7 +1246,8 @@ export class ChatStore {
 		this.removed.add(chat.id, id, {by}, from);
 		const missed = chat.missed.get(id);
 		const last = chat.last?.id === id ? chat.last : undefined;
-		const known = missed ? {...missed, fromMe: false} : last;
+		const sent = chat.restoredSent?.id === id ? chat.restoredSent : undefined;
+		const known = missed ? {...missed, fromMe: false} : (last ?? sent);
 		if (known) {
 			const senderId = this.getSender(chat, known);
 			if (this.canRemove(chat, {senderId}, by)) this.loseMissing(chat, known);
@@ -1221,6 +1261,7 @@ export class ChatStore {
 
 	private noteRemoved(chat: Chat, {id, fromMe}: MessageKey): void {
 		const isMine = fromMe === true;
+		if (isMine && chat.restoredSent?.id === id) chat.restoredSent = undefined;
 		this.removed.add(chat.id, id ?? '', {fromMe: isMine}, toName({fromMe}));
 	}
 
@@ -1654,6 +1695,7 @@ export class ChatStore {
 			chat.recheck !== undefined ||
 			(chat.wasInterrupted && previous !== undefined);
 		this.insert(chat, stored);
+		if (fromMe && chat.restoredSent?.id === id) chat.restoredSent = undefined;
 		if (stored.isOpened) this.setOpened(chat, id);
 		this.noteLatest(chat, stored);
 		if (!isPast) {

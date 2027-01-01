@@ -194,6 +194,15 @@ export class People {
 		return [hidden, phone].filter(value => value !== undefined);
 	}
 
+	/** Older pages can use a different address from live deliveries. Never
+	 * try this with a number that has belonged to more than one person. */
+	public getHistoryAlias(id: string, address: string): string | undefined {
+		const {hidden, phone} = this.byId.get(id) ?? {};
+		if (!hidden || !phone || this.passed.has(phone)) return undefined;
+		if (address === hidden) return phone;
+		return address === phone ? hidden : undefined;
+	}
+
 	/**
 	 * Says that two ways of calling someone are the same person.
 	 *

@@ -1,4 +1,5 @@
 import {WAMessageStubType, type proto, type WAMessage} from 'baileys';
+import {normalizeJid} from './jid.js';
 import type {Maybe} from './maybe.js';
 
 /**
@@ -71,6 +72,20 @@ export function unwrap(
 	let isGroupStatus = false;
 	while (content) {
 		const current: proto.IMessage = content;
+		// Live deliveries have already been unwrapped by the library. A page
+		// from the phone can still contain the copy for a linked device.
+		const sent = current.deviceSentMessage;
+		if (
+			sent?.message &&
+			message.key.fromMe &&
+			(!sent.destinationJid ||
+				normalizeJid(sent.destinationJid) ===
+					normalizeJid(message.key.remoteJid))
+		) {
+			content = sent.message;
+			continue;
+		}
+
 		const wrapper = WRAPPERS.find(name => Boolean(current[name]));
 		if (!wrapper) break;
 		isGroupStatus ||= GROUP_STATUS.has(wrapper);

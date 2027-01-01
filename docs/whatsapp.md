@@ -65,6 +65,10 @@ So when the app opens:
 
 After an interruption the next delivery can be on the other side of a gap. When the chat is opened or refreshed, AI1 checks back from the new deliveries to the last message before the break, even if a whole page is already in memory. It asks for missing unread messages inside the page by id. These checks use the same time and request limits as loading older messages. A late answer for one break cannot close a gap from another.
 
+When the saved last message is yours, AI1 keeps its id in memory even if a new delivery replaces the preview at startup. It can then ask for the original while it still belongs on the recent page.
+
+In a direct chat, AI1 checks up to 50 recent messages for replies to your missing messages. It can request the recent page again, try the other address once if the phone number and hidden id are linked and the number has never changed hands in AI1, and ask for each missing original by id. A quote is only a hint. AI1 never inserts the quoted text as your message. It checks the returned message against the chat, sender and time range. A late answer can refresh the chat without a notification. An unanswered hint alone does not block read receipts. Use `:check` to try again.
+
 The check looks for the earlier message in the same chat, a message from a previous second, or confirmation that the phone has reached the beginning. When several messages share a second, AI1 compares their ids and who sent them, and uses the order the phone returned. An empty reply or an access limit alone cannot close a gap. If a short page leaves room for known unread messages, AI1 requests them separately by id.
 
 Baileys can ask the phone to recover a new message before AI1 sees any sign of it. These replies count as incoming messages. Replies to AI1's own history requests stay in the history and do not produce new message notifications.
