@@ -235,6 +235,13 @@ export class FakeConnector
 		this.emit('message', message);
 	}
 
+	retract({threadId, id}: Message) {
+		this.messages[threadId] = (this.messages[threadId] ?? []).filter(
+			message => message.id !== id,
+		);
+		this.emit('removal', {threadId, messageIds: [id]});
+	}
+
 	readonly playVoice: typeof startPlayback = options => {
 		const sound = {...options, isStopped: false};
 		this.sounds.push(sound);

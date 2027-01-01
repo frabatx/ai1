@@ -5,6 +5,7 @@ import {Buffer} from 'node:buffer';
 import test from 'ava';
 import {proto, WAMessageStatus, type WAMessage} from 'baileys';
 import type {Message} from '../source/chat/types.js';
+import {parseLiveEvent} from '../source/connectors/whatsapp/protocol.js';
 import {
 	anna,
 	annaHidden,
@@ -692,4 +693,122 @@ test('the pieces of a small picture come from what is in memory', async t => {
 	await t.throwsAsync(engine.download('["nobody","A","file"]').next(), {
 		message: 'gone',
 	});
+});
+
+test('contact names survive partial sync, but a real removal still takes effect', async t => {
+	const {engine, receive, getSocket} = await openEngine();
+	const socket = getSocket();
+	receive(makeMessage({id: 'A'}, 'Hi', 0, {pushName: 'Annie'}));
+	const title = async () => {
+		const {threads} = await engine.getThreads('chats', page);
+		return threads[0]!.title;
+	};
+
+	const history = (name?: string) => {
+		socket.emit('messaging-history.set', {
+			chats: [],
+			messages: [],
+			contacts: [{id: anna, name}],
+			syncType: proto.HistorySync.HistorySyncType.ON_DEMAND,
+		});
+	};
+
+	socket.emit('contacts.upsert', [{id: anna, name: 'Anna Example'}]);
+	history();
+	t.is(await title(), 'Anna Example');
+	history('Old name');
+	socket.emit('contacts.upsert', [{id: anna, name: undefined}]);
+	socket.emit('contacts.upsert', [
+		{id: anna, name: 'annie123', username: 'annie123'},
+	]);
+	t.is(await title(), 'Anna Example');
+	socket.emit('contacts.update', [
+		{id: anna, name: undefined, notify: undefined},
+	]);
+	history('Old name');
+	t.is(await title(), '~Annie');
+	t.deepEqual(await engine.searchPeople('Old name'), []);
+	socket.emit('contacts.update', [{id: anna, name: 'New name'}]);
+	t.is(await title(), 'New name');
+});
+
+test('a late number link refreshes the open chat title and beats a history name', async t => {
+	const {engine, receive, getSocket, getLive} = await openEngine();
+	const socket = getSocket();
+	receive(
+		makeMessage({id: 'A', remoteJid: annaHidden}, 'Hi', 0, {pushName: 'Annie'}),
+	);
+	socket.emit('messaging-history.set', {
+		chats: [],
+		messages: [],
+		contacts: [{id: annaHidden, name: 'Old name'}],
+		syncType: proto.HistorySync.HistorySyncType.ON_DEMAND,
+	});
+	const {threads} = await engine.getThreads('chats', page);
+	t.is(threads[0]!.title, 'Old name');
+	socket.emit('contacts.upsert', [{id: anna, name: 'Anna Example'}]);
+	socket.emit('lid-mapping.update', {lid: annaHidden, pn: anna});
+	await settle();
+	t.is(getLive('thread').at(-1)?.title, 'Anna Example');
+	t.is(getLive('change').at(-1)?.username, 'Anna Example');
+});
+
+test('live alerts identify the group even before listing it and distinguish service notices', async t => {
+	const {getSocket, receive, getLive} = await openEngine();
+	getSocket().emit('groups.update', [{id: group, subject: 'Hiking'}]);
+	const key = {remoteJid: group, participant: anna};
+	receive(makeMessage({...key, id: 'A'}, 'Hi', 0, {pushName: 'Annie'}));
+	t.like(parseLiveEvent('message', getLive('message')[0])?.value, {
+		threadInfo: {isGroup: true, title: 'Hiking', muted: false},
+	});
+	receive(
+		makeMessage({...key, id: 'B'}, undefined, 1, {
+			messageStubType: proto.WebMessageInfo.StubType.GROUP_CHANGE_SUBJECT,
+			messageStubParameters: ['Walk'],
+		}),
+	);
+	t.like(parseLiveEvent('message', getLive('message')[1])?.value, {
+		isService: true,
+	});
+});
+
+test('phone reads reach the screen even before the first list of chats', async t => {
+	const {getSocket, receive, getLive} = await openEngine();
+	receive(makeMessage({id: 'A'}, 'Hi'));
+	getSocket().emit('chats.update', [{id: anna, unreadCount: 0}]);
+	t.like(getLive('thread').at(-1), {id: anna, unread: false});
+});
+
+test('a replay of the last read message fills the preview without a second alert', async t => {
+	const {engine, getSocket, getLive} = await openEngine({
+		chats: [makeSavedChat(anna, 'A')],
+	});
+	const socket = getSocket();
+	socket.emit('messages.upsert', {
+		type: 'append',
+		messages: [makeMessage({id: 'A'}, 'Old')],
+	});
+	const {threads} = await engine.getThreads('chats', page);
+	t.is(getText(threads[0]?.lastMessage), 'Old');
+	t.false(threads[0]?.unread);
+	t.deepEqual(getLive('message'), []);
+	// The same second does not imply the same message.
+	socket.emit('messages.upsert', {
+		type: 'append',
+		messages: [makeMessage({id: 'B'}, 'New')],
+	});
+	t.deepEqual(getTexts(getLive('message')), ['New']);
+});
+
+test('a queued message that was still unread is announced', async t => {
+	const {getSocket, getLive} = await openEngine({
+		chats: [
+			makeSavedChat(anna, 'A', 0, {missed: [{id: 'A', time: start * 1000}]}),
+		],
+	});
+	getSocket().emit('messages.upsert', {
+		type: 'append',
+		messages: [makeMessage({id: 'A'}, 'Unread')],
+	});
+	t.deepEqual(getTexts(getLive('message')), ['Unread']);
 });

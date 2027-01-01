@@ -767,3 +767,52 @@ test('a list asked before a message was changed does not bring it back', t => {
 	load([makeThread(first)]);
 	t.is(show(), 'first');
 });
+
+test.serial(
+	'chat notices keep the latest remaining message and clear on a read receipt',
+	async t => {
+		const {inbox, read} = makeInbox();
+		const {readState} = inbox;
+		const first = makeItem('first', 1);
+		const second = makeItem('second', 2, {threadId: 'b'});
+		const third = makeItem('third', 3);
+		for (const message of [first, second, third]) {
+			t.true(inbox.receive(message));
+			readState.announce(message);
+		}
+
+		const notices = () =>
+			readState.getNotices().map(({threadId, count}) => [threadId, count]);
+		t.deepEqual(notices(), [
+			['b', 1],
+			['a', 2],
+		]);
+		inbox.removeMessages('a', ['third']);
+		t.deepEqual(notices(), [
+			['a', 1],
+			['b', 1],
+		]);
+		inbox.open(makeThread(second, true, {id: 'b'}));
+		t.true(readState.isUnread('b'));
+		t.deepEqual(notices(), [['a', 1]]);
+		await read(first);
+		t.deepEqual(notices(), []);
+	},
+);
+
+test.serial(
+	'a service event stays in the chat without becoming a new unread message',
+	t => {
+		const {inbox, show} = makeInbox(makeThread(undefined));
+		const event = makeItem('event', 1, {
+			isService: true,
+			itemType: 'placeholder',
+		});
+		t.false(inbox.receive(event));
+		t.is(show(), 'event');
+		t.false(inbox.readState.isUnread('a'));
+		const pending = makeItem('waiting', 2, {itemType: 'placeholder'});
+		t.true(inbox.receive(pending));
+		t.is(show(), '*waiting');
+	},
+);

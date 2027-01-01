@@ -23,6 +23,8 @@ Two services can call different things with the same id. The `Hub` puts the name
 - **Folders**, at least one, which is there from the beginning: the others can come later, with the event `folders`. The first is also in the list with the chats of all the services. The one with `isRequests` has the chats of who waits to be accepted: nothing leaves for them before.
 - **Settings and report**: what can be changed only for that service, with keys such as `telegram.something`, and the lines about how it is doing.
 
+A live message can include `threadInfo` with the title, group flag and mute state for alerts before the chat list loads. Mark a service event such as a group rename with `isService` so it stays in history without generating an unread message or alert. A placeholder for an actual message still counts as a message.
+
 A connector can emit `typing` with `threadId`, `userId`, an optional `username` and `isTyping` when the service reports that someone else starts or stops writing. Use the same IDs as for incoming messages. Ignore the local user and avoid extra requests. The screen expires these events if a stop never arrives.
 
 ## What to respect

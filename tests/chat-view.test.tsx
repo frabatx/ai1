@@ -1311,3 +1311,67 @@ test.serial(
 		await connector.waitForCall('send alice hi there 💔!');
 	},
 );
+
+test.serial(
+	'chat alerts follow withdrawals, reads on the phone and mutes',
+	async t => {
+		const {connector, waitFor} = await openAlice(t);
+		const first = makeMessage('bob', 'first');
+		const second = makeMessage('bob', 'second');
+		connector.receive(first);
+		connector.receive(second);
+		await waitFor('bob +2');
+		connector.retract(first);
+		await waitFor('bob +1');
+		connector.emit(
+			'thread',
+			makeThread('bob', {lastMessage: second, unread: false}),
+		);
+		await waitFor(/^(?![^]*bob \+1)/);
+		const third = makeMessage('bob', 'third');
+		connector.receive(third);
+		await waitFor('bob +1');
+		connector.emit(
+			'thread',
+			makeThread('bob', {lastMessage: third, muted: true}),
+		);
+		await waitFor(/^(?![^]*bob \+1)/);
+	},
+);
+
+test.serial(
+	'chat alerts never present a group author as a private chat',
+	async t => {
+		const {connector, waitFor, getFrame} = await openAlice(t);
+		connector.receive({
+			...makeMessage('new', 'hello'),
+			username: 'bob',
+			threadInfo: {isGroup: true, title: 'Hiking', muted: false},
+		});
+		await waitFor('Group · Hiking +1');
+		t.false(getFrame().includes('@bob'));
+		connector.receive({...makeMessage('elsewhere', 'hello'), username: 'bob'});
+		await waitFor('New chat +1');
+		t.false(getFrame().includes('@bob'));
+		connector.emit(
+			'thread',
+			makeThread('elsewhere', {isGroup: true, title: 'Walking'}),
+		);
+		await waitFor('Group · Walking +1');
+	},
+);
+
+test.serial(
+	'chat alerts skip service events without hiding real messages',
+	async t => {
+		const {connector, waitFor, getFrame} = await openAlice(t);
+		connector.receive({...makeMessage('bob', 'joined'), isService: true});
+		connector.receive({
+			...makeMessage('new', 'muted'),
+			threadInfo: {isGroup: true, title: 'Muted', muted: true},
+		});
+		connector.receive(makeMessage('bob', 'hello'));
+		await waitFor('bob +1');
+		t.false(getFrame().includes('more'));
+	},
+);

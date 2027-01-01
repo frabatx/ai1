@@ -251,8 +251,10 @@ export class ChatStore {
 	private readonly chats = new Map<string, Chat>();
 	/** The screen can still have a draft or a search result without a chat. */
 	private readonly reserved = new Set<string>();
-	/** What was said of each chat the last time, to say only what changes */
-	private readonly told = new Map<string, string>();
+	/** A live alert can appear before the screen loads a row for the chat. */
+	private readonly listed = new Set<string>();
+	/** Last description sent in a list or with a message. */
+	private readonly told = new WeakMap<Chat, string>();
 	private readonly namesToRefresh = new Set<string>();
 	private readonly shownAuthors = new WeakMap<
 		StoredMessage,
@@ -520,9 +522,8 @@ export class ChatStore {
 			this.markDirty(true);
 		}
 
-		const thread = this.describe(chat);
-		this.told.set(chat.id, this.getSignature(thread));
-		return thread;
+		this.listed.add(chat.id);
+		return this.describeForScreen(chat);
 	}
 
 	public toMessage(chat: Chat, stored: StoredMessage): Message {
@@ -731,7 +732,7 @@ export class ChatStore {
 		this.chats.delete(chat.id);
 		if (!chat.isGroup) this.reserved.add(chat.id);
 		this.markDirty();
-		if (this.told.delete(chat.id)) {
+		if (this.listed.delete(chat.id)) {
 			this.emit({type: 'live', name: 'incomplete', value: chat.id});
 		}
 	}
@@ -836,6 +837,7 @@ export class ChatStore {
 				};
 
 				for (const chat of this.chats.values()) {
+					if (!chat.isGroup && changed.has(chat.id)) this.change(chat, false);
 					if (chat.members && [...chat.members.keys()].some(id => matches(id)))
 						this.change(chat, false, true);
 					for (const stored of chat.messages) {
@@ -865,7 +867,7 @@ export class ChatStore {
 		if (!chat) {
 			// Nothing was there: it only takes the other name
 			this.chats.set(kept, {...other, id: kept});
-			if (this.told.delete(dropped)) {
+			if (this.listed.delete(dropped)) {
 				this.emit({type: 'live', name: 'incomplete', value: kept});
 			}
 
@@ -930,7 +932,7 @@ export class ChatStore {
 		chat.pinnedAt = Math.max(chat.pinnedAt, other.pinnedAt);
 		chat.mutedUntil = Math.max(chat.mutedUntil, other.mutedUntil);
 		chat.isArchived &&= other.isArchived;
-		this.told.delete(dropped);
+		this.listed.delete(dropped);
 		this.emit({type: 'live', name: 'incomplete', value: kept});
 	}
 
@@ -1289,7 +1291,7 @@ export class ChatStore {
 
 		this.change(chat);
 		// It is in another list now
-		if (this.told.has(chat.id) && wasArchived !== this.isArchived(chat)) {
+		if (this.listed.has(chat.id) && wasArchived !== this.isArchived(chat)) {
 			this.emit({type: 'live', name: 'incomplete', value: chat.id});
 		}
 	}
@@ -1394,6 +1396,7 @@ export class ChatStore {
 			userId: isSafeId(author) ? author : chat.id,
 			username: this.getName(author),
 			isOutgoing: fromMe,
+			isService: !stored.isWritten || undefined,
 			reactions: reactions.length > 0 ? reactions : undefined,
 			repliedTo: this.getRepliedTo(chat, raw),
 			isEdited: stored.isEdited || undefined,
@@ -1452,6 +1455,12 @@ export class ChatStore {
 		};
 	}
 
+	private describeForScreen(chat: Chat): Thread {
+		const thread = this.describe(chat);
+		this.told.set(chat, this.getSignature(thread));
+		return thread;
+	}
+
 	private getSignature({lastActivity, users, seenAt, ...rest}: Thread): string {
 		const {lastMessage, seenId, ...thread} = rest;
 		return JSON.stringify([thread, lastMessage?.id]);
@@ -1460,13 +1469,13 @@ export class ChatStore {
 	/** Takes note of a change, and tells it if the screen knows the chat. */
 	private change(chat: Chat, isKept = true, membersChanged = false): void {
 		if (isKept) this.markDirty();
-		const before = this.told.get(chat.id);
+		const before = this.told.get(chat);
 		if (before === undefined) return;
 
 		const thread = this.describe(chat);
 		const now = this.getSignature(thread);
 		if (now === before && !membersChanged) return;
-		this.told.set(chat.id, now);
+		this.told.set(chat, now);
 		this.emit({type: 'live', name: 'thread', value: thread});
 	}
 
@@ -1592,6 +1601,16 @@ export class ChatStore {
 		const type = raw.messageStubType ?? 0;
 		const isWritten = type === 0 || type === Stub.CIPHERTEXT;
 		const isToRead = this.isToRead({fromMe, isWritten});
+		// After a restart a delivery may restore the last preview. Only an
+		// exact match in a chat with nothing left to read is a known replay.
+		const wasRead =
+			!isPast &&
+			isToRead &&
+			this.isLast(chat, key) &&
+			chat.last?.time === time &&
+			!chat.last.isGone &&
+			chat.last.participant === (key.participant ?? undefined) &&
+			!this.isUnread(chat);
 		const missed = isToRead ? this.takeMissed(chat, id, senderId) : undefined;
 		// It was already known that there was one more
 		const isOneMore =
@@ -1614,7 +1633,7 @@ export class ChatStore {
 					: this.getOrder(time, isPast, this.isLast(chat, key)),
 			isWritten,
 			isPast,
-			isRead: !isToRead || (isPast && !missed && !isOneMore),
+			isRead: !isToRead || wasRead || (isPast && !missed && !isOneMore),
 			reactions: new Map(),
 			readers: new Set(),
 			expiresAt,
@@ -1647,16 +1666,20 @@ export class ChatStore {
 			}
 		}
 
-		if (origin === 'live' || origin === 'queue') {
+		if (wasRead) {
+			this.change(chat, false);
+		} else if (origin === 'live' || origin === 'queue') {
+			// Even before the list loads, the screen needs later changes to the
+			// chat (a title, a mute or a read on another device).
+			const {title, isGroup, muted} = this.describeForScreen(chat);
 			this.emit({
 				type: 'live',
 				name: 'message',
-				value: this.toMessage(chat, stored),
+				value: {
+					...this.toMessage(chat, stored),
+					threadInfo: {title, isGroup, muted},
+				},
 			});
-			// The screen has already put it in the list
-			if (this.told.has(chat.id)) {
-				this.told.set(chat.id, this.getSignature(this.describe(chat)));
-			}
 		}
 
 		const catchUp = () => {

@@ -35,7 +35,7 @@ With more than one service the first number has the chats of all of them togethe
  1 All 3    2 Instagram [Primary 1] General ?  Requests ?    3 TG 2
 ```
 
-- **First row**: the folders, or the name of the open chat; then what arrived in the other chats, which stays there until they are opened, and the state of the connection. With more services, `Live` if they all are, or else which ones are not.
+- **First row** shows the folders or the open chat, alerts from other chats and the connection status. An alert counts new messages still unread. Opening or muting the chat clears its alert. Reading elsewhere or withdrawing a message removes it from the count. Groups show `Group · title`. When the chat is unknown, the label is `New chat` until its title arrives. The sender alone cannot identify the chat. With more services, `Live` means all are connected.
 - **Rows of the list**: `>` selected, `*` new messages, `m` muted. The number of new messages of a folder is known only after loading it; before that there is a `?`.
 - **Messages**: the name of the sender is written once for messages close to each other, and the day once per day. Photos, videos, posts, reels and stories have a thin frame (`PixelFrame`) that goes through the colours of their service; with small thumbnails there is no frame, and in narrow windows no picture. The number in brackets is the one for `:view` and never changes while the chat is open.
 - **Last row**: the keys that work at that moment, or for a few seconds the result of the last action.

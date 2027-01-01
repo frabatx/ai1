@@ -52,7 +52,11 @@ type BaseMessage = {
 	readonly userId: string;
 	readonly username: string;
 	readonly isOutgoing: boolean;
+	/** A service event shown in history, such as a change of group title. */
+	readonly isService?: boolean;
 	readonly threadId: string;
+	/** For alerts about a chat that has not appeared in the list yet. */
+	readonly threadInfo?: Pick<Thread, 'title' | 'isGroup' | 'muted'>;
 	readonly reactions?: readonly Reaction[];
 	readonly repliedTo?: RepliedToMessage;
 	/** Whether who wrote it corrected it later */

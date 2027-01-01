@@ -24,6 +24,11 @@ type Item = {
 	readonly isHidden: boolean;
 };
 
+type Notice = {
+	readonly threadId: string;
+	threadInfo?: Message['threadInfo'];
+};
+
 type News = Item & {
 	/** Where it was first told, or `page` once it is in one */
 	origin: 'page' | 'live' | 'list';
@@ -103,6 +108,8 @@ const isAfterPage = (news: News, page: {askedAt: number; end: number}) =>
  */
 export class ReadState {
 	private readonly chats = new Map<string, Chat>();
+	/** A subset of unread messages, by message id in order of arrival. */
+	private readonly notices = new Map<string, Notice>();
 	/** Ids seen in the list or in a page, and those that came live, and when */
 	private readonly told = new Map<string, number>();
 	private readonly received = new Map<string, number>();
@@ -130,6 +137,31 @@ export class ReadState {
 		return (
 			chat !== undefined && (chat.unread.size > 0 || chat.marked !== undefined)
 		);
+	}
+
+	public announce({threadId, id, threadInfo}: Message): void {
+		if (this.chats.get(threadId)?.unread.has(id)) {
+			this.notices.set(id, {threadId, threadInfo});
+		}
+	}
+
+	public dismissNotices(threadId: string): void {
+		const chat = this.chats.get(threadId);
+		if (!chat) return;
+		for (const id of chat.unread.keys()) this.notices.delete(id);
+	}
+
+	/** Recompute the order too if the latest message was taken back. */
+	public getNotices(): Array<Notice & {count: number}> {
+		const grouped = new Map<string, Notice & {count: number}>();
+		for (const notice of this.notices.values()) {
+			const {threadId} = notice;
+			const count = (grouped.get(threadId)?.count ?? 0) + 1;
+			grouped.delete(threadId);
+			grouped.set(threadId, {...notice, count});
+		}
+
+		return [...grouped.values()];
 	}
 
 	public wasReceived(itemId: string): boolean {
@@ -237,7 +269,7 @@ export class ReadState {
 			const isExpected =
 				!news.isHidden && news.time >= start && !(isOld && isAfterEnd(news));
 			if (isExpected && !ids.has(id) && isSettled(news, askedAt)) {
-				chat.unread.delete(id);
+				this.removeUnread(chat, id);
 			}
 		}
 
@@ -272,7 +304,7 @@ export class ReadState {
 	/** Takes note of what was taken back: there is nothing to read anymore. */
 	public remove(threadId: string, itemIds: readonly string[]): void {
 		const chat = this.getChat(threadId);
-		for (const id of itemIds) chat.unread.delete(id);
+		for (const id of itemIds) this.removeUnread(chat, id);
 		chat.recent = chat.recent.filter(({id}) => !itemIds.includes(id));
 		if (itemIds.includes(chat.latest?.id ?? '')) chat.latest = undefined;
 		if (itemIds.includes(chat.listed?.id ?? '')) chat.listed = undefined;
@@ -352,7 +384,7 @@ export class ReadState {
 		const chat = this.getChat(threadId);
 		for (const id of itemIds) {
 			remember(this.seenAt, id, Date.now());
-			chat.unread.delete(id);
+			this.removeUnread(chat, id);
 		}
 
 		if (chat.marked && chat.marked.at < sentAt) chat.marked = undefined;
@@ -432,7 +464,7 @@ export class ReadState {
 	}
 
 	private addThread(
-		{id, unread, lastMessage, isMarkedUnread}: Thread,
+		{id, unread, lastMessage, isMarkedUnread, muted, title, isGroup}: Thread,
 		askedAt: number,
 	): void {
 		const chat = this.getChat(id);
@@ -440,6 +472,16 @@ export class ReadState {
 		if (askedAt < chat.listedAt) return;
 
 		chat.listedAt = askedAt;
+		// The chat may still be outside the loaded folders.
+		if (this.notices.size > 0) {
+			for (const itemId of chat.unread.keys()) {
+				const notice = this.notices.get(itemId);
+				if (!notice) continue;
+				if (muted) this.notices.delete(itemId);
+				else notice.threadInfo = {title, isGroup, muted};
+			}
+		}
+
 		const last = lastMessage && toItem(lastMessage);
 		if (unread) {
 			const seenAt = last && this.seenAt.get(last.id);
@@ -447,7 +489,12 @@ export class ReadState {
 			const isOld =
 				seenAt !== undefined &&
 				(!isMarkedUnread || Date.now() - seenAt < SETTLE_MS);
-			if (seenAt === undefined && lastMessage && !lastMessage.isOutgoing) {
+			if (
+				seenAt === undefined &&
+				lastMessage &&
+				!lastMessage.isOutgoing &&
+				!lastMessage.isService
+			) {
 				this.addItem(chat, lastMessage, 'list', askedAt);
 			} else if (!isOld) {
 				chat.marked ??= {at: askedAt, clock: 0};
@@ -457,7 +504,7 @@ export class ReadState {
 			for (const [itemId, news] of chat.unread) {
 				const isKnown = last !== undefined && news.time <= last.time;
 				if (isKnown ? news.askedAt < askedAt : isSettled(news, askedAt)) {
-					chat.unread.delete(itemId);
+					this.removeUnread(chat, itemId);
 				}
 			}
 
@@ -480,6 +527,11 @@ export class ReadState {
 		}
 	}
 
+	private removeUnread(chat: Chat, id: string): void {
+		chat.unread.delete(id);
+		this.notices.delete(id);
+	}
+
 	private addItem(
 		chat: Chat,
 		message: Message,
@@ -487,7 +539,13 @@ export class ReadState {
 		askedAt?: number,
 	): void {
 		const {id, isOutgoing} = message;
-		if (isOutgoing || this.seenAt.has(id) || chat.unread.has(id)) return;
+		if (
+			isOutgoing ||
+			message.isService === true ||
+			this.seenAt.has(id) ||
+			chat.unread.has(id)
+		)
+			return;
 
 		const arrivedAt = this.now();
 		chat.unread.set(id, {

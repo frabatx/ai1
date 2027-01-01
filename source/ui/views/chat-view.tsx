@@ -19,10 +19,7 @@ import type {Message, Thread} from '../../chat/types.js';
 import AttachmentsView from '../components/attachments-view.js';
 import MessageList from '../components/message-list.js';
 import InputBox from '../components/input-box.js';
-import ChatHeader, {
-	type Notice as ChatNotice,
-	type PlaceSummary,
-} from '../components/chat-header.js';
+import ChatHeader, {type PlaceSummary} from '../components/chat-header.js';
 import KeyHelp from '../components/key-help.js';
 import FreeSpace from '../components/free-space.js';
 import Loader from '../components/loader.js';
@@ -119,6 +116,13 @@ const emptyChatTexts = {
 const describeReturned = (count: number) =>
 	`${count} message${count === 1 ? '' : 's'} waiting · Enter on an empty line brings ${count === 1 ? 'it' : 'the first'} back`;
 
+// The author may be a participant in a group we have not listed yet.
+const getNoticeTitle = (thread: Message['threadInfo']) => {
+	if (!thread?.title) return thread?.isGroup ? 'Group' : 'New chat';
+	if (!thread.isGroup || thread.title === 'Group') return thread.title;
+	return `Group · ${thread.title}`;
+};
+
 type ChatViewProps = {
 	readonly readClipboard?: typeof readSystemClipboard;
 	readonly writeClipboard?: typeof writeSystemClipboard;
@@ -145,9 +149,6 @@ export default function ChatView({
 	const history = useMemo(() => new History(hub, inbox), [hub, inbox]);
 	const {readState} = inbox;
 
-	const [notices, setNotices] = useState<ReadonlyMap<string, ChatNotice>>(
-		new Map(),
-	);
 	const markingRef = useRef(new Set<string>());
 
 	// The open chat
@@ -317,23 +318,13 @@ export default function ChatView({
 		onChange: showChanges,
 		onNews(message) {
 			const {threadId} = message;
-			const thread = inbox.getThread(threadId);
+			const thread = inbox.getThread(threadId) ?? message.threadInfo;
 			const isOpen = chat.getId() === threadId;
 			if (thread?.muted === true || (isOpen && isReadingRef.current)) return;
 
-			const title = thread?.title ?? `@${message.username}`;
-			const {name, shortName} = hub.getService(threadId);
-			if (!isOpen) {
-				setNotices(previous => {
-					// The latest goes last
-					const updated = new Map(previous);
-					updated.delete(threadId);
-					return updated.set(threadId, {
-						title: hub.hasMany ? `${shortName} ${title}` : title,
-						count: (previous.get(threadId)?.count ?? 0) + 1,
-					});
-				});
-			}
+			const title = getNoticeTitle(thread);
+			const {name} = hub.getService(threadId);
+			if (!isOpen) readState.announce(message);
 
 			sendDesktopNotification({
 				title: hub.hasMany ? `${title} (${name})` : title,
@@ -463,11 +454,6 @@ export default function ChatView({
 
 	const openThread = async (selected: Thread) => {
 		forgetPlace();
-		setNotices(previous => {
-			const others = new Map(previous);
-			others.delete(selected.id);
-			return others;
-		});
 		await chat.open(selected);
 	};
 
@@ -1235,7 +1221,11 @@ export default function ChatView({
 			thread={currentThread}
 			typing={currentThread && getTyping(currentThread)}
 			service={hub.hasMany ? shownService : undefined}
-			notices={[...notices.values()]}
+			notices={readState.getNotices().map(({threadId, threadInfo, count}) => {
+				const title = getNoticeTitle(inbox.getThread(threadId) ?? threadInfo);
+				const {shortName} = hub.getService(threadId);
+				return {title: hub.hasMany ? `${shortName} ${title}` : title, count};
+			})}
 			hasNewBelow={
 				Boolean(currentThread?.unread) && !isAtEnd && chatStatus === 'ready'
 			}

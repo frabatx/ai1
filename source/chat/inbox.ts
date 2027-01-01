@@ -152,6 +152,7 @@ export class Inbox {
 
 	/** Takes note of a chat that may not be in any list, and returns it. */
 	public open(thread: Thread): Thread {
+		this.readState.dismissNotices(thread.id);
 		const known = this.getThread(thread.id);
 		const isNewer = !known || known.lastActivity < thread.lastActivity;
 		if (isNewer) this.readState.addThreads([thread], this.now());

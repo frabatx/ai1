@@ -35,7 +35,7 @@ import {downloadMedia, makeMediaMessage} from './media.js';
 import {readRef} from './message-key.js';
 import {getDownloadable, getStill} from './message-parser.js';
 import {Outbox, type Sending} from './outbox.js';
-import {People} from './people.js';
+import {People, type ContactSource} from './people.js';
 import {getStatusCode, inTime, Problem} from './problem.js';
 import {getQuotable, unwrap} from './unwrap.js';
 
@@ -995,10 +995,10 @@ export class Engine implements WorkerMethods {
 			}
 		});
 		events.on('contacts.upsert', contacts => {
-			this.learn(contacts);
+			this.learn(contacts, 'upsert');
 		});
 		events.on('contacts.update', contacts => {
-			this.learn(contacts);
+			this.learn(contacts, 'update');
 		});
 		events.on('lid-mapping.update', ({lid, pn}) => {
 			this.people.link(lid, pn);
@@ -1027,8 +1027,11 @@ export class Engine implements WorkerMethods {
 		this.store.empty(chat);
 	}
 
-	private learn(contacts: BaileysEventMap['contacts.update']): void {
-		const changed = contacts.map(contact => this.people.learn(contact));
+	private learn(
+		contacts: BaileysEventMap['contacts.update'],
+		source: ContactSource,
+	): void {
+		const changed = contacts.map(contact => this.people.learn(contact, source));
 		this.store.tell(changed.filter(id => id !== undefined));
 	}
 
@@ -1049,7 +1052,7 @@ export class Engine implements WorkerMethods {
 		peerDataRequestSessionId: id,
 	}: BaileysEventMap['messaging-history.set']): void {
 		for (const {lid, pn} of lidPnMappings) this.people.link(lid, pn);
-		this.learn(contacts);
+		this.learn(contacts, 'history');
 		if (syncType === HistorySyncType.ON_DEMAND) {
 			this.history.receiveOlder({id, chats, messages});
 			return;

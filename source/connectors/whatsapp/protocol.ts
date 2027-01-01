@@ -105,7 +105,15 @@ const base = {
 	userId: id,
 	username: name,
 	isOutgoing: zod.boolean(),
+	isService: zod.boolean().optional(),
 	threadId: id,
+	threadInfo: zod
+		.object({
+			title: name,
+			isGroup: zod.boolean().optional(),
+			muted: zod.boolean(),
+		})
+		.optional(),
 	reactions: zod.array(reaction).max(2000).optional(),
 	repliedTo: zod
 		.object({

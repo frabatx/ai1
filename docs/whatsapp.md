@@ -83,7 +83,8 @@ In memory there are at most 5000 messages, in all the chats together. Beyond tha
 
 ## What works
 
-- A contact name or a confirmed link between a phone number and a hidden id refreshes loaded messages and quotes. A participant listed only on an older message's envelope can supply a display name. Changes and removals still require the message key.
+- Contact names come from WhatsApp at startup. A saved name takes priority over history, group details and the person's own profile name (shown with `~`). A partial sync cannot erase a saved name. A contact removal from the phone clears it. A late name or confirmed link between a number and a hidden id refreshes the chat title, loaded messages and quotes.
+- Incoming alerts identify the chat even before the list loads. A group change stays visible in the conversation without counting as a new message. A repeat of the last read message can restore its preview without a new alert when the chat has no unread messages and the id, participant and timestamp match.
 - A selected mention uses the person's current address, preferring their hidden id. The text and `mentionedJid` travel together with any reply context. Photo uploads use the chosen JPEG size, including for view once.
 
 - Texts, links, answers, reactions, photos, videos, GIFs, voice messages, files, and stickers when a picture comes with them.

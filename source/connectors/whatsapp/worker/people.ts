@@ -12,19 +12,24 @@ type Person = {
 	hidden?: string;
 	/** A number that was theirs, to tell them from who has it now */
 	formerPhone?: string;
-	/** As the user wrote it among the contacts */
+	/** Empty after an explicit removal, so old history cannot restore it. */
 	contactName?: string;
+	/** A hint from history or a group, until the contact arrives. */
+	historyName?: string;
 	/** Checked by WhatsApp, for a company */
 	businessName?: string;
 	/** As they call themselves */
 	ownName?: string;
 };
 
+export type ContactSource = 'history' | 'upsert' | 'update';
+
 export type ContactInfo = {
 	readonly id?: Maybe<string>;
 	readonly lid?: Maybe<string>;
 	readonly phoneNumber?: Maybe<string>;
 	readonly name?: Maybe<string>;
+	readonly username?: Maybe<string>;
 	readonly notify?: Maybe<string>;
 	readonly verifiedName?: Maybe<string>;
 };
@@ -235,12 +240,10 @@ export class People {
 	}
 
 	/** @returns the id, if the name shown for them changed */
-	public learn({
-		id: anyJid,
-		lid,
-		phoneNumber,
-		...names
-	}: ContactInfo): string | undefined {
+	public learn(
+		{id: anyJid, lid, phoneNumber, ...names}: ContactInfo,
+		source: ContactSource = 'history',
+	): string | undefined {
 		const jid = normalizeJid(anyJid);
 		if (!isHiddenJid(jid) && !isPhoneJid(jid)) return undefined;
 
@@ -251,8 +254,18 @@ export class People {
 		if (!isSure && this.passed.has(jid)) return undefined;
 		const person = this.byId.get(this.getId(isSure ? hidden : jid))!;
 		const before = this.getName(person.id);
-		// A name that was removed comes as nothing
-		if ('name' in names) person.contactName = names.name ?? undefined;
+		// History can contain an old label, no name, or just the profile handle.
+		// Only an explicit contacts.update can remove a saved name.
+		const name = names.name?.trim();
+		if (name && name !== names.username) {
+			if (source === 'history') person.historyName = name;
+			else person.contactName = name;
+		} else if (!name && source === 'update' && 'name' in names) {
+			person.contactName = '';
+			person.historyName = undefined;
+		}
+
+		person.ownName ??= names.username ?? undefined;
 		if (names.verifiedName) person.businessName = names.verifiedName;
 		if (names.notify) person.ownName = names.notify;
 		if (this.getName(person.id) === before) return undefined;
@@ -273,7 +286,8 @@ export class People {
 	public getName(id: string): string {
 		if (this.isMe(id)) return 'You';
 		const person = this.byId.get(id);
-		if (person?.contactName) return person.contactName;
+		const saved = person?.contactName ?? person?.historyName;
+		if (saved) return saved;
 		if (person?.businessName) return person.businessName;
 		// As WhatsApp does: anyone can call themselves as they like
 		if (person?.ownName) return `~${person.ownName}`;
@@ -301,7 +315,7 @@ export class People {
 
 		for (const person of this.byJid.values()) {
 			const {id, contactName, businessName, ownName, phone} = person;
-			const names = [contactName, businessName, ownName]
+			const names = [contactName ?? person.historyName, businessName, ownName]
 				.join(' ')
 				.toLowerCase();
 			const isNamed = words.every(word => names.includes(word));
@@ -340,6 +354,7 @@ export class People {
 	private merge(kept: Person, dropped: Person): void {
 		kept.phone = dropped.phone ?? kept.phone;
 		kept.contactName ??= dropped.contactName;
+		kept.historyName ??= dropped.historyName;
 		kept.businessName ??= dropped.businessName;
 		kept.ownName ??= dropped.ownName;
 		kept.formerIds.push(dropped.id, ...dropped.formerIds);
