@@ -16,7 +16,11 @@ import {
 	splitCharacters,
 } from '../../utils/text-utils.js';
 
+type Preview = ReadonlyArray<{segment: string; index: number}>;
+
 type TextInputProperties = {
+	/** Display characters with their offsets in the original editable string. */
+	readonly preview?: Preview;
 	/** Current text value (controlled). */
 	readonly value: string;
 	/** Ranges in the text, in order, e.g. people chosen in the composer. */
@@ -43,11 +47,28 @@ type TextInputProperties = {
 	readonly cursorOffset?: {offset: number};
 };
 
+// The characters shown in a preview may span several typed characters.
+function adjacentOffset(
+	text: string,
+	cursor: number,
+	forward: boolean,
+	preview?: Preview,
+) {
+	if (!preview)
+		return forward
+			? getNextOffset(text, cursor)
+			: getPreviousOffset(text, cursor);
+	return forward
+		? (preview.find(({index}) => index > cursor)?.index ?? text.length)
+		: (preview.findLast(({index}) => index < cursor)?.index ?? 0);
+}
+
 /** What a key deletes: a character, or more together with Ctrl. */
 const getDeletedRange = (
 	text: string,
 	cursor: number,
 	{isForward, control}: {isForward: boolean; control: string | undefined},
+	preview?: Preview,
 ): [start: number, end: number] => {
 	if (control === 'u') return [0, cursor];
 	if (control === 'w') {
@@ -57,12 +78,13 @@ const getDeletedRange = (
 	// Any other key with Ctrl does nothing
 	if (control) return [cursor, cursor];
 	return isForward
-		? [cursor, getNextOffset(text, cursor)]
-		: [getPreviousOffset(text, cursor), cursor];
+		? [cursor, adjacentOffset(text, cursor, true, preview)]
+		: [adjacentOffset(text, cursor, false, preview), cursor];
 };
 
 export default function TextInput({
 	value: originalValue,
+	preview,
 	highlights,
 	onChange,
 	onSubmit,
@@ -137,21 +159,36 @@ export default function TextInput({
 
 			if (key.leftArrow) {
 				if (showCursor) {
-					nextCursorOffset = getPreviousOffset(originalValue, nextCursorOffset);
+					nextCursorOffset = adjacentOffset(
+						originalValue,
+						nextCursorOffset,
+						false,
+						preview,
+					);
 				}
 			} else if (key.rightArrow) {
 				if (showCursor) {
-					nextCursorOffset = getNextOffset(originalValue, nextCursorOffset);
+					nextCursorOffset = adjacentOffset(
+						originalValue,
+						nextCursorOffset,
+						true,
+						preview,
+					);
 				}
 			} else if (key.home || (key.ctrl && input === 'a')) {
 				nextCursorOffset = 0;
 			} else if (key.end || (key.ctrl && input === 'e')) {
 				nextCursorOffset = originalValue.length;
 			} else if (key.backspace || key.delete || key.ctrl) {
-				const [start, end] = getDeletedRange(originalValue, nextCursorOffset, {
-					isForward: key.delete,
-					control: key.ctrl ? input : undefined,
-				});
+				const [start, end] = getDeletedRange(
+					originalValue,
+					nextCursorOffset,
+					{
+						isForward: key.delete,
+						control: key.ctrl ? input : undefined,
+					},
+					preview,
+				);
 				nextValue = originalValue.slice(0, start) + originalValue.slice(end);
 				nextCursorOffset = start;
 			} else {
@@ -184,7 +221,9 @@ export default function TextInput({
 	// If a mask character is provided, replace every character for display only.
 	// The real value is unchanged and still passed to onChange/onSubmit.
 	const displayValue = mask ? mask.repeat(graphemeLength(value)) : value;
-	let renderedValue = displayValue;
+	const characters = mask ? undefined : preview;
+	let renderedValue =
+		characters?.map(({segment}) => segment).join('') ?? displayValue;
 	let renderedPlaceholder: string | undefined = placeholder
 		? chalk.grey(placeholder)
 		: undefined;
@@ -202,17 +241,17 @@ export default function TextInput({
 			? graphemeLength(value.slice(0, internalCursorOffset))
 			: internalCursorOffset;
 		let next = 0;
-		for (const {segment, index} of splitCharacters(displayValue)) {
+		const shown = characters ?? splitCharacters(displayValue);
+		for (const [position, {segment, index}] of shown.entries()) {
+			const end = shown[position + 1]?.index ?? displayValue.length;
 			const range = highlights?.[next];
 			const isHighlighted =
 				!mask &&
 				range &&
 				index >= range.offset &&
 				index < range.offset + range.length;
-			if (range && index + segment.length >= range.offset + range.length)
-				next++;
-			const isUnderCursor =
-				index <= displayOffset && displayOffset < index + segment.length;
+			if (range && end >= range.offset + range.length) next++;
+			const isUnderCursor = index <= displayOffset && displayOffset < end;
 			// An inverted line break would not be visible
 			renderedValue += isUnderCursor
 				? segment === '\n'

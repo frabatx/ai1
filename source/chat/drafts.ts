@@ -3,6 +3,8 @@ import {
 	type MediaToSend,
 	type MediaView,
 } from '../media/to-send.js';
+import {startsWithEmoticon} from '../utils/emoticons.js';
+import {startsWithEmojiName} from '../utils/emoji.js';
 import type {Message} from './types.js';
 import {editMentions, type Mention} from './mentions.js';
 
@@ -47,7 +49,10 @@ const isEmpty = ({text, replyTo, attachments}: Draft): boolean =>
 
 /** Commands are not worth keeping, unless they carry a text for someone. */
 const isWorthKeeping = (text: string): boolean =>
-	text.trim() !== '' && !/^:(?!:|reply\s)/.test(text);
+	text.trim() !== '' &&
+	(!/^:(?!:|reply\s)/.test(text) ||
+		startsWithEmoticon(text) ||
+		startsWithEmojiName(text));
 
 /**
  * What is being written in each chat, and what could not be sent. The second

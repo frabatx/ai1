@@ -300,3 +300,39 @@ test('only complete known shortcodes can turn a leading colon into a message', t
 	t.is(emojiNames('hello 👨‍👩‍👧‍👦 ❤️ 123'), 'hello :man_woman_girl_boy: :heart: 123');
 	t.is(suggestEmoji('smi')[0]?.emoji, '😄');
 });
+
+test('emoticons become emoji in prose and can start a message', t => {
+	t.is(
+		expandEmojis("hello <3 and </3, <3<3!\n:) ;-) :D :* :-P :( :'("),
+		'hello ❤️ and 💔, ❤️❤️!\n🙂 😉 😄 😘 😛 🙁 😢',
+	);
+	t.is(expandEmojis(':) :heart: :D!'), '🙂 ❤️ 😄!');
+	for (const text of [':)', ':-) hi', ':D!', ':*', ':(']) {
+		t.false(isChatCommand(text), `Checking ${text}`);
+	}
+
+	for (const text of [':help', ':reply :)', ':download', ':Demo', ':DRAFT']) {
+		t.true(isChatCommand(text), `Checking ${text}`);
+	}
+});
+
+test('emoticons leave numbers, addresses and code alone', t => {
+	for (const text of [
+		'1<3 and x<3 and <30 and <3.14 and <3rd',
+		'12:30 https://example.test/a:) http://host/<3',
+		String.raw`abc:D xyz:* C:\tmp\file.txt`,
+		'`n <3 && ok` and `:) inside`',
+		'```\ncode :)\n<3\n```',
+	])
+		t.is(expandEmojis(text), text);
+});
+
+test('the react command accepts a heart emoticon', async t => {
+	const message = makeMessage('alice', 'hello');
+	const {connector, context} = makeContext({
+		messages: [message],
+		selectedMessageId: message.id,
+	});
+	await parseAndDispatchChatCommand(':react <3', context);
+	t.deepEqual(connector.names(), [`react alice ${message.id} ❤️`]);
+});

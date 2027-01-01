@@ -92,6 +92,8 @@ The copy keeps line breaks, blank lines, links, captions and emoji in reading or
 
 ### Emoji in messages
 
+Type `<3` for ❤️, `</3` for 💔, `:)` for 🙂, `;)` for 😉, `:D` for 😄 or `:*` for 😘. Use them on their own or after a space. The preview updates as you type, so `<30` stays a number. Press `Enter` to send the emoji. AI1 also displays these shortcuts as emoji in older messages. Copying an older message keeps its original spelling.
+
 Type `:smi` and choose with ↑ or ↓. `Tab` or `Enter` inserts the emoji. Press `Enter` again to send, or `Esc` to close the suggestions before choosing. You can also type a complete name like `:heart:`, `:smile:` or `:+1:`, even as the first word. Only known names between colons expand. Commands like `:reply` keep priority while their names match.
 
 If your terminal shows empty boxes, choose **Emoji → names** in settings or run `ai1 config chat.emoji names`. You will see names like `:heart:` in the conversation. Your contacts receive the actual emoji and copying keeps it too. Use `ai1 config chat.emoji symbols` to see the symbols again.
@@ -131,7 +133,7 @@ In the chat list, press `r` to retry the connection and reload the list. `Sync d
 
 While WhatsApp is connected, AI1 checks up to three recently visited chats, starting with the open one. It schedules at most one chat per minute. A chat becomes eligible five minutes after the last request for its latest page. A closed chat drops out after 30 minutes. Background checks never mark a closed chat as read.
 
-`Live` describes the connection. When space permits, `Checked 14:32` shows when the phone last answered a history check successfully. Keep the phone connected and type `:check` in the chat, then press Enter, to check immediately. The command sends no chat text. If the check fails, AI1 keeps the messages, warns you and pauses automatic read receipts.
+`Live` describes the connection. When space permits, `Checked 14:32` shows when the phone last answered a history check successfully. Keep the phone connected and type `:check` in the chat, then press Enter, to check immediately. The command sends no chat text. While a check is pending or incomplete, AI1 keeps the messages and pauses automatic read receipts. The header shows `Sync delayed` and the shortcuts stay visible below.
 
 AI1 asks for history before the latest message it knows about. It cannot detect a message omitted from both live updates and the phone's reply, including a newer message never announced here. Compare important conversations with WhatsApp on your phone.
 

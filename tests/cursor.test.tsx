@@ -9,6 +9,7 @@ import InputBox, {
 } from '../source/ui/components/input-box.js';
 import {MouseProvider} from '../source/ui/context/mouse-context.js';
 import {ESC} from '../source/utils/mouse.js';
+import {LEFT} from './_fake-chat.js';
 
 // Force chalk to emit ANSI color codes so the cursor highlight is visible in
 // the captured frame output. This must be set before any rendering occurs.
@@ -348,5 +349,24 @@ test.serial(
 			`Expected cursor on "wo[r]ld" but got: ${JSON.stringify(frameAfterSecondClick)}`,
 		);
 		unmount();
+	},
+);
+
+test.serial(
+	'a mouse click after an emoticon lands on the original text boundary',
+	async t => {
+		const {lastFrame, stdin, unmount} = render(
+			<MouseProvider>
+				<InputBox initialValue="</3 <3 ok" onSend={() => {}} />
+			</MouseProvider>,
+		);
+		t.teardown(unmount);
+		await delay(100);
+		stdin.write(clickAt(0, 5));
+		await delay(100);
+		t.true(lastFrame()!.includes('💔 ❤️\u001B[7m \u001B[27mok'));
+		stdin.write(LEFT);
+		await delay(100);
+		t.true(lastFrame()!.includes('💔 \u001B[7m❤️\u001B[27m ok'));
 	},
 );

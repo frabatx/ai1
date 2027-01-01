@@ -56,7 +56,7 @@ The messages of the chats opened so far stay in `History`, outside of React, and
 
 AI1 reloads the chat after an interruption, after an event that did not say everything (`incomplete`), when the list reports something newer, or half an hour after the last load. Some changes arrive only on refresh and photo addresses expire. Meanwhile what is there can be read. If more than a page is missing, the chat starts again from the latest one to avoid joining two separate stretches of history. A service can still omit a message from both the live updates and the page. A live message received after an interruption or just before an `incomplete` event (`loose`) cannot establish what arrived earlier.
 
-A partial latest page (`isIncomplete`) adds what did arrive, keeps the messages already shown and warns that some may be missing. Automatic read receipts wait for a complete page. The chat is checked again when it is opened, if the connection returns or when a late answer is announced.
+A partial latest page (`isIncomplete`) adds what did arrive, keeps the messages already shown and sets `Sync delayed` in the header. Pending checks use the same header status and leave the keyboard hints visible. Automatic read receipts wait for a complete page. The chat is checked again when it is opened, if the connection returns or when a late answer is announced.
 
 If a whole page was taken back, the app follows its cursor for up to three pages in a row. This also applies to the first page, when there is nothing to scroll yet.
 
@@ -122,6 +122,8 @@ The composer looks up people in the open chat when the user types `@` at a word 
 
 ### Emoji in messages
 
+The composer previews standalone emoticons such as `<3`, `:-)` and `:D`. The preview keeps the offsets in the original draft for mentions, cursor movement and mouse clicks. The sender expands them before delivery. Older messages, previews and replies use the same local translation for display only. Text inside backticks keeps its emoticons.
+
 The composer suggests emoji after a colon and two characters at a word boundary. Commands have priority at the start of the message. Suggestions can include near matches, but only a complete known name between colons expands on send. The outbox uses the same Unicode text for the pending message and for the service. `chat.emoji` changes the rendering of chat text and the suggestions. A copy always uses the original text.
 
 ### Photos to send
@@ -172,7 +174,7 @@ A big photo takes a second or two to prepare, so it is done on a thread of its o
 
 ### Commands
 
-A single `:` at the start of a text, unless it starts a complete emoji name, introduces a command (`chat/chat-commands.ts`). A handler returns a text to show, nothing, or `{notDone: reason}`: then the command goes back to the composer so that it can be corrected, and the reason is shown. In a request not accepted yet only those with `isQuiet` work, and so while the chat is loading: the ones that the other person would notice must leave it out.
+A single `:` at the start of a text, unless it starts a complete emoji name or emoticon, introduces a command (`chat/chat-commands.ts`). A handler returns a text to show, nothing, or `{notDone: reason}`: then the command goes back to the composer so that it can be corrected, and the reason is shown. In a request not accepted yet only those with `isQuiet` work, and so while the chat is loading: the ones that the other person would notice must leave it out.
 
 `:` and `#` open the suggestions for commands and paths, chosen with the arrows and `Tab` or `Enter`. A complete command is sent by `Enter` at once.
 

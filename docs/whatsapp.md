@@ -69,7 +69,7 @@ The check looks for the earlier message in the same chat, a message from a previ
 
 Baileys can ask the phone to recover a new message before AI1 sees any sign of it. These replies count as incoming messages. Replies to AI1's own history requests stay in the history and do not produce new message notifications.
 
-If a check is still pending, the chat shows “Some messages may be missing” and automatic read receipts wait. Type `:check` or reopen the chat to retry. The phone can omit a message without saying so. In that case there may be no way to detect the gap.
+While a check is pending or incomplete, the header shows `Sync delayed` and automatic read receipts wait. The bottom row stays available for shortcuts. Type `:check` or reopen the chat to retry. The phone can omit a message without saying so. In that case there may be no way to detect the gap.
 
 After reconnection the open chat checks its recent page even without a new delivery. The same check runs on `:check` and on a timer while connected. It starts at the latest known message and asks the phone for earlier messages down to the start of the recent page, subject to the usual request limits. A restarted worker with no earlier boundary stops once it has filled the requested page. This can recover a missing middle message. It cannot discover a newer message that left no trace on this device or verify the entire account.
 

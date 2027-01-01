@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {ConfigManager} from '../config.js';
 import {createContextualLogger} from '../utils/logger.js';
+import {expandEmoticons, startsWithEmoticon} from '../utils/emoticons.js';
 import {getEmojiByName, startsWithEmojiName} from '../utils/emoji.js';
 import {getErrorText, notLoadedMessage} from '../utils/error-text.js';
 import {getChatSettings} from '../utils/chat-settings.js';
@@ -149,7 +150,7 @@ export const chatCommands: Record<string, ChatCommand> = {
 		description:
 			'React to the selected message. Usage: :react [emoji|:emoji_name:]',
 		async handler(argument, context) {
-			let emojiInput = argument || '❤️';
+			let emojiInput = expandEmoticons(argument) || '❤️';
 
 			const messageToReactTo = getSelected(context);
 			if (!messageToReactTo) return selectFirstMessage;
@@ -330,7 +331,8 @@ export const isChatCommand = (text: string): boolean =>
 	isSettings(text) ||
 	(text.startsWith(':') &&
 		!text.startsWith('::') &&
-		!startsWithEmojiName(text));
+		!startsWithEmojiName(text) &&
+		!startsWithEmoticon(text));
 
 export async function parseAndDispatchChatCommand(
 	text: string,

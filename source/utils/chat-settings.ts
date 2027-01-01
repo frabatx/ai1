@@ -1,3 +1,4 @@
+import {expandEmoticons} from './emoticons.js';
 import {emojiNames} from './emoji.js';
 import {getAppSetting} from './app-settings.js';
 
@@ -34,3 +35,7 @@ export const getChatSettings = (): ChatSettings => ({
 /** Display only. The draft, sent text and clipboard keep the original Unicode. */
 export const formatChatText = (text: string): string =>
 	getAppSetting('chat.emoji') === 'names' ? emojiNames(text) : text;
+
+/** Historic text keeps its original spelling when copied. Leave names alone. */
+export const formatMessageText = (text: string): string =>
+	formatChatText(expandEmoticons(text));

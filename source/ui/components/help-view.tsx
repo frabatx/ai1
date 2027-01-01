@@ -39,6 +39,7 @@ function sections(vim: boolean): Section[] {
 						: 'Cancel suggestions, attachments or reply, then go to the list',
 				],
 				['@name', 'Mention someone in this chat'],
+				['<3  :)  ;)', 'Preview and send a heart, smile or wink'],
 				[':smi', 'Find emoji. A full name like :smile: works too'],
 				['↑ / ↓', 'Move through suggestions'],
 				['Tab / Enter', 'Insert a suggestion. Enter runs a complete command'],

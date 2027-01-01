@@ -1,6 +1,7 @@
 import emojiData from 'unicode-emoji-json/data-by-emoji.json' with {type: 'json'};
 import EmojiNameMap from 'emoji-name-map';
 import Fuse from 'fuse.js';
+import {expandEmoticons} from './emoticons.js';
 import {splitCharacters} from './text-utils.js';
 
 const byName = new Map<string, string>();
@@ -51,7 +52,7 @@ export function startsWithEmojiName(text: string): boolean {
 }
 
 export const expandEmojis = (text: string): string =>
-	text.replaceAll(
+	expandEmoticons(text).replaceAll(
 		/:([\w+-]+):/g,
 		(tag, name: string) => getEmojiByName(name) ?? tag,
 	);

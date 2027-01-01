@@ -1,6 +1,6 @@
 import React from 'react';
 import {Box, Text} from 'ink';
-import {formatChatText} from '../../utils/chat-settings.js';
+import {formatChatText, formatMessageText} from '../../utils/chat-settings.js';
 import type {ServiceInfo} from '../../chat/connector.js';
 import type {Thread} from '../../chat/types.js';
 import {getMessagePreviewText} from '../../chat/thread-utils.js';
@@ -38,6 +38,10 @@ export default function ThreadItem({
 			? lastMessage?.username
 			: undefined;
 	const text = draft ?? (lastMessage ? getMessagePreviewText(lastMessage) : '');
+	const preview =
+		!draft && lastMessage?.itemType === 'file'
+			? formatChatText(text)
+			: formatMessageText(text);
 
 	return (
 		<Box
@@ -85,7 +89,7 @@ export default function ThreadItem({
 						) : (
 							<Text color="yellow">Draft{'  '}</Text>
 						)}
-						{formatChatText(text.replaceAll(/\s+/g, ' '))}
+						{preview.replaceAll(/\s+/g, ' ')}
 					</Text>
 				)}
 			</Box>

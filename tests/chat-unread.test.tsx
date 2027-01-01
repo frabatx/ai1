@@ -704,7 +704,7 @@ test.serial(
 );
 
 test.serial(
-	'an incomplete page warns, keeps the chat unread and tries again on opening',
+	'an incomplete page keeps shortcuts visible and waits to mark the chat read',
 	async t => {
 		const connector = makeConnector();
 		const first = makeMessage('alice', 'First line');
@@ -721,7 +721,12 @@ test.serial(
 		await waitFor(/>\* +alice/);
 		await press(ENTER);
 		await waitFor('First line');
-		await waitFor('Some messages may be missing');
+		await waitFor('Sync delayed');
+		t.false(getFrame().includes('Some messages may be missing'));
+		t.true(getFrame().includes('Enter send'));
+		await press(TAB);
+		await waitFor('j/k move');
+		await press('i');
 		t.true(getFrame().includes('Last line'));
 		await delay(700);
 		t.deepEqual(connector.names(), []);

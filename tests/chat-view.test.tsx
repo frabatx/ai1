@@ -12,6 +12,8 @@ import {
 	ESCAPE,
 	FOCUS_IN,
 	FOCUS_OUT,
+	LEFT,
+	RIGHT,
 	TAB,
 	UP,
 	delay,
@@ -1228,5 +1230,84 @@ test.serial(
 		await waitFor('Second is typing...');
 		await waitFor(/^(?![^]*typing\.{3})/);
 		t.is(connector.messageRequests, 0);
+	},
+);
+
+test.serial(
+	'emoticons preview immediately and send the same symbols',
+	async t => {
+		const {press, waitFor, connector} = await openAlice(t);
+		await press('hello ', '<', '3');
+		await waitFor('> hello ❤️');
+		await press('0');
+		await waitFor('> hello <30');
+		await press('\u007F', ' and :-)', ENTER);
+		await connector.waitForCall('send alice hello ❤️ and 🙂');
+		await waitFor(/You +hello ❤️ and 🙂 +\d\d:\d\d/);
+		await press(':', ')', ' hi', ESCAPE);
+		await waitFor('Draft  🙂 hi');
+		await press(ENTER);
+		await waitFor('> 🙂 hi');
+		await press(ENTER);
+		await connector.waitForCall('send alice 🙂 hi');
+		t.is(connector.textOptions.length, 2);
+	},
+);
+
+test.serial(
+	'emoticons in older messages render in the list and chat but copy as originally written',
+	async t => {
+		const connector = makeConnector();
+		const old = makeMessage('alice', 'hello <3 everyone');
+		connector.messages['alice'] = [old];
+		connector.threads['primary']![0] = makeThread('alice', {lastMessage: old});
+		let copied = '';
+		const {press, waitFor} = await openApp(t, makeHub(connector), {
+			async writeClipboard(text) {
+				copied = text;
+			},
+		});
+		await waitFor('hello ❤️ everyone');
+		await press(ENTER);
+		await waitFor('Today');
+		await waitFor('hello ❤️ everyone');
+		await press(TAB, 'v');
+		await waitFor('VISUAL 1');
+		await waitFor('hello ❤️ everyone');
+		await press('y');
+		await waitFor('Copied 1 line');
+		t.is(copied, 'hello <3 everyone');
+		t.is(connector.textOptions.length, 0);
+	},
+);
+
+test.serial(
+	'emoticons edit as one symbol and keep the tag in a reply',
+	async t => {
+		const {press, waitFor, connector} = await openAlice(t);
+		await press('hi </3', '\u007F', ':-) @al', TAB);
+		await waitFor('> hi 🙂 @alice');
+		await press(TAB, 'r');
+		await waitFor('> hi 🙂 @alice');
+		await press(ENTER);
+		await connector.waitForCall('reply alice hi 🙂 @alice');
+		t.deepEqual(connector.textOptions[0]?.mentions, [
+			{userId: 'alice', offset: 6, length: 6},
+		]);
+	},
+);
+
+test.serial(
+	'emoticons keep the cursor at the right position and never trigger emoji search',
+	async t => {
+		const {press, waitFor, connector} = await openAlice(t);
+		await press(':-D');
+		await waitFor('> 😄');
+		await press(ENTER);
+		await connector.waitForCall('send alice 😄');
+		await press('hi </3', LEFT, 'there ', RIGHT, '!');
+		await waitFor('> hi there 💔!');
+		await press(ENTER);
+		await connector.waitForCall('send alice hi there 💔!');
 	},
 );

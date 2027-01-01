@@ -1,7 +1,9 @@
-import React, {useState, useEffect, useRef, useCallback} from 'react';
+import React, {useState, useEffect, useRef, useCallback, useMemo} from 'react';
 import {Box, Text, useInput, usePaste, type DOMElement} from 'ink';
 import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
+import {emoticons, startsWithEmoticon} from '../../utils/emoticons.js';
+import {splitCharacters} from '../../utils/text-utils.js';
 import {suggestEmoji} from '../../utils/emoji.js';
 import {getAppSetting} from '../../utils/app-settings.js';
 import {isChatCommand} from '../../chat/chat-commands.js';
@@ -23,13 +25,13 @@ import TextInput from './text-input.js';
 
 /**
  * Convert a click position (line index + column within that line) into a
- * character (code-point) index in `text`.
+ * character index in the displayed text.
  *
  * Uses the same wrapping strategy as Ink (`wrap-ansi` with hard wrapping)
  * so cursor placement matches visual line breaks for unicode text.
  */
 export function clickToCharOffset(
-	text: string,
+	text: string | readonly string[],
 	lineWidth: number,
 	lineIndex: number,
 	colInLine: number,
@@ -37,8 +39,8 @@ export function clickToCharOffset(
 	const safeWidth = Math.max(1, lineWidth);
 	const safeLineIndex = Math.max(0, lineIndex);
 	const safeColInLine = Math.max(0, colInLine);
-	const chars = [...text];
-	const wrappedLines = wrapAnsi(text, safeWidth, {
+	const chars = typeof text === 'string' ? [...text] : text;
+	const wrappedLines = wrapAnsi(chars.join(''), safeWidth, {
 		trim: false,
 		hard: true,
 	}).split('\n');
@@ -94,6 +96,39 @@ export function clickToCharOffset(
 	}
 
 	return chars.length;
+}
+
+// Preserve the draft and its UTF-16 offsets. A preview can change back to
+// literal text as soon as the user types another character, e.g. <3 → <30.
+function previewEmoticons(text: string, mentions?: readonly Mention[]) {
+	if (isChatCommand(text) && !/^:(?:reply|react)\s/.test(text))
+		return undefined;
+	const matches = [...emoticons(text)].filter(
+		({offset}) =>
+			!mentions?.some(
+				tag => offset >= tag.offset && offset < tag.offset + tag.length,
+			),
+	);
+	if (matches.length === 0 || getAppSetting('chat.emoji') === 'names')
+		return undefined;
+
+	const characters = [];
+	let next = 0;
+	let skipUntil = 0;
+	for (const character of splitCharacters(text)) {
+		const {index} = character;
+		if (index < skipUntil) continue;
+		const match = matches[next];
+		if (match?.offset === index) {
+			characters.push({index, segment: match.emoji});
+			skipUntil = index + match.length;
+			next++;
+		} else {
+			characters.push(character);
+		}
+	}
+
+	return characters;
 }
 
 type InputBoxProperties = {
@@ -193,8 +228,12 @@ export default function InputBox({
 	// eslint-disable-next-line @typescript-eslint/no-restricted-types
 	const boxRef = useRef<DOMElement | null>(null);
 
-	// Keep a ref to the current message so the memoized mouse handler always
-	// sees the latest value without being recreated on every keystroke.
+	const mentions = getMentions?.();
+	const preview = useMemo(
+		() => previewEmoticons(message, mentions),
+		[message, mentions],
+	);
+	// A paste may finish after the next keypress.
 	const messageRef = useRef(message);
 	messageRef.current = message;
 
@@ -351,6 +390,7 @@ export default function InputBox({
 			/(?:^|[\s(]):([\w+-]{2,})$/.exec(value.slice(0, cursor));
 		if (
 			match &&
+			!startsWithEmoticon(':' + match[1]!) &&
 			(match.index === 0 ||
 				!isChatCommand(value) ||
 				/^:(?:reply|react)\s/.test(value))
@@ -602,19 +642,20 @@ export default function InputBox({
 				const lineWidth = Math.max(1, layout.width - PROMPT_WIDTH);
 				const lineIndex = clickY - layout.y;
 				const colInLine = Math.max(0, clickX - layout.x - PROMPT_WIDTH);
+				const characters = preview ?? splitCharacters(message);
 				const cursorPos = clickToCharOffset(
-					messageRef.current,
+					characters.map(({segment}) => segment),
 					lineWidth,
 					lineIndex,
 					colInLine,
 				);
-				// From characters to a position in the string
-				const before = [...messageRef.current].slice(0, cursorPos).join('');
 				setAutocomplete(initialAutocompleteState);
-				setCursorOffset({offset: before.length});
+				setCursorOffset({
+					offset: characters[cursorPos]?.index ?? message.length,
+				});
 				return true;
 			},
-			[isDisabled],
+			[isDisabled, message, preview],
 		),
 	);
 
@@ -630,7 +671,8 @@ export default function InputBox({
 					<TextInput
 						key={inputKey}
 						cursorOffset={cursorOffset}
-						highlights={getMentions?.()}
+						highlights={mentions}
+						preview={preview}
 						focus={!isDisabled}
 						showCursor={!isDisabled}
 						value={message}

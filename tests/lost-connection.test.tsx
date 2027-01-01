@@ -332,7 +332,8 @@ test('a live chat checks the phone in the background without any sign of a gap',
 	await waitFor('hello from alice');
 	await press(ENTER);
 	await waitFor('After');
-	await waitFor('Checking recent messages');
+	await waitFor('Sync delayed');
+	await waitFor('Enter send');
 	t.false(getFrame().includes('Checked '));
 	await press('unfinished draft');
 	t.is(checks, 1);
@@ -439,7 +440,8 @@ test('automatic read receipts wait while a requested check is in progress', asyn
 	const {gate, open: answer} = makeGate();
 	connector.delays['alice'] = gate;
 	await press(':check', ENTER);
-	await waitFor('Checking recent messages');
+	await waitFor('Sync delayed');
+	await waitFor('Enter send');
 	const arrived = makeMessage('alice', 'New during check');
 	connector.receive(arrived);
 	await waitFor('New during check');

@@ -2,7 +2,11 @@ import React, {useMemo} from 'react';
 import {Box, Text, useWindowSize, type DOMElement} from 'ink';
 import type {Message, Thread} from '../../chat/types.js';
 import {getCopyText, type Highlight} from '../../chat/selection.js';
-import {getChatSettings, formatChatText} from '../../utils/chat-settings.js';
+import {
+	getChatSettings,
+	formatChatText,
+	formatMessageText,
+} from '../../utils/chat-settings.js';
 import {isHiddenReel, isViewable} from '../../chat/viewable.js';
 import {
 	countReactions,
@@ -62,10 +66,11 @@ export default function MessageList({
 
 	const renderBody = (message: Message, text: string) => {
 		const range = highlights?.get(message.id);
-		if (!range) return <Text>{formatChatText(text)}</Text>;
+		const rendered = formatMessageText(text);
+		if (!range) return <Text>{rendered}</Text>;
 		return (
 			<Box flexDirection="column">
-				{text.split('\n').map((line, index) => {
+				{rendered.split('\n').map((line, index) => {
 					const selected = index >= range.first && index <= range.last;
 					const atCursor = index === range.cursor;
 					return (
@@ -77,7 +82,7 @@ export default function MessageList({
 							}
 						>
 							<Text bold={atCursor} underline={atCursor}>
-								{formatChatText(line) || ' '}
+								{line || ' '}
 							</Text>
 						</Box>
 					);
@@ -91,7 +96,7 @@ export default function MessageList({
 		return (
 			<MediaPreview
 				label={formatChatText(label)}
-				caption={caption && formatChatText(caption)}
+				caption={caption && formatMessageText(caption)}
 				colors={colors}
 				image={getThumbnail(message)}
 				viewNumber={
@@ -155,7 +160,7 @@ export default function MessageList({
 					return renderBody(message, getCopyText(message, settings.reels)!);
 				return (
 					<Text>
-						{formatChatText(message.link.text)}
+						{formatMessageText(message.link.text)}
 						{!message.link.text.includes(message.link.url) && (
 							<Text dimColor> ({formatChatText(message.link.url)})</Text>
 						)}
@@ -224,7 +229,7 @@ export default function MessageList({
 										↪ {formatChatText(message.repliedTo.username)}:{' '}
 										{message.repliedTo.itemType === 'text'
 											? truncateText(
-													formatChatText(message.repliedTo.text ?? ''),
+													formatMessageText(message.repliedTo.text ?? ''),
 													40,
 												)
 											: `[A ${message.repliedTo.itemType}]`}

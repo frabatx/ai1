@@ -48,6 +48,8 @@ export const ESCAPE = '\u001B';
 export const TAB = '\t';
 export const UP = '\u001B[A';
 export const DOWN = '\u001B[B';
+export const RIGHT = '\u001B[C';
+export const LEFT = '\u001B[D';
 export const PASTE = '\u0016';
 export const paste = (text: string) => `\u001B[200~${text}\u001B[201~`;
 export const FOCUS_IN = '\u001B[I';

@@ -87,7 +87,11 @@ import {describeMedia} from '../../media/to-send.js';
 import {sendDesktopNotification} from '../../utils/desktop-notifier.js';
 import {appColors} from '../../utils/colors.js';
 import {getErrorText} from '../../utils/error-text.js';
-import {formatChatText, getChatSettings} from '../../utils/chat-settings.js';
+import {
+	formatChatText,
+	formatMessageText,
+	getChatSettings,
+} from '../../utils/chat-settings.js';
 import {getKeyHints, getSelectionStep} from '../../utils/key-hints.js';
 import type {startPlayback} from '../../media/video-player.js';
 import {
@@ -1049,7 +1053,7 @@ export default function ChatView({
 				{replyTo && (
 					<Text color="magenta" wrap="truncate">
 						↪ {replyTo.isOutgoing ? 'You' : formatChatText(replyTo.username)}:{' '}
-						{formatChatText(getMessagePreviewText(replyTo)).replaceAll(
+						{formatMessageText(getMessagePreviewText(replyTo)).replaceAll(
 							/\s+/g,
 							' ',
 						)}
@@ -1179,10 +1183,6 @@ export default function ChatView({
 		const liveProblem = getLiveProblem();
 		if (!currentThread) return list.problem ?? liveProblem;
 
-		if (history.isIncomplete(currentThread.id)) {
-			return 'Some messages may be missing. Type :check to retry.';
-		}
-
 		// Something may have arrived all the same: then the text is not there
 		const isPartial = messages.length > 0;
 		if (isPartial && chatStatus === 'lost') return emptyChatTexts.lost;
@@ -1193,10 +1193,7 @@ export default function ChatView({
 
 	const problem = getProblem();
 	const getStatusMessage = () => {
-		if (chat.isChecking && currentThread && !notice?.isError) {
-			return {text: 'Checking recent messages...', isError: false};
-		}
-
+		// The header already shows pending and incomplete history checks.
 		if (notice) return notice;
 		if (problem) return {text: problem, isError: true};
 		if (chat.isLoadingOlder && currentThread) {
